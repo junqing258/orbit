@@ -1,0 +1,165 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import type {
+  AppSettings,
+  ApprovalDecisionKind,
+  ApprovalRequestPayload,
+  CodexBinaryInfo,
+  MessageItem,
+  Provider,
+  ProviderListPayload,
+  ProviderTestResult,
+  RuntimeInfo,
+  Session,
+  StreamDelta,
+  StructuredFileDiff,
+  TaskStatus,
+  WorkingTreeEntry,
+  Workspace,
+} from "./types";
+
+export function isTauriRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in window
+  );
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前在纯浏览器预览模式，请通过 `pnpm tauri:dev` 启动完整桌面能力。");
+  }
+  return invoke<T>(cmd, args);
+}
+
+export const ipc = {
+  pickDirectory: async (): Promise<string | null> => {
+    if (!isTauriRuntime()) return null;
+    const selected = await openDialog({ directory: true, multiple: false });
+    return typeof selected === "string" ? selected : null;
+  },
+
+  // Workspaces
+  workspaceList: () => call<Workspace[]>("workspace_list"),
+  workspaceAdd: (rootPath: string, name?: string) =>
+    call<Workspace>("workspace_add", { rootPath, name }),
+  workspaceRename: (id: string, name: string) =>
+    call<void>("workspace_rename", { id, name }),
+  workspaceRemove: (id: string) => call<void>("workspace_remove", { id }),
+
+  // Sessions
+  sessionList: (workspaceId: string, includeArchived = false) =>
+    call<Session[]>("session_list", { workspaceId, includeArchived }),
+  sessionCreate: (params: {
+    workspaceId: string;
+    title?: string;
+    providerId?: string | null;
+    model?: string | null;
+    reasoningEffort?: string | null;
+  }) => call<Session>("session_create", params),
+  sessionRename: (sessionId: string, title: string) =>
+    call<void>("session_rename", { sessionId, title }),
+  sessionArchive: (sessionId: string, archived: boolean) =>
+    call<void>("session_archive", { sessionId, archived }),
+  sessionGetMessages: (sessionId: string, afterSeq?: number, limit = 200) =>
+    call<MessageItem[]>("session_get_messages", { sessionId, afterSeq, limit }),
+
+  // Providers
+  providerList: () => call<ProviderListPayload>("provider_list"),
+  providerRefresh: () => call<ProviderListPayload>("provider_refresh"),
+  providerSetDefault: (providerId: string | null) =>
+    call<AppSettings>("provider_set_default", { providerId }),
+  providerUpsertCustom: (input: {
+    id?: string;
+    name: string;
+    baseUrl: string;
+    apiKey?: string;
+    defaultModel?: string;
+  }) => call<Provider>("provider_upsert_custom", { input }),
+  providerDeleteCustom: (providerId: string) =>
+    call<void>("provider_delete_custom", { providerId }),
+  providerTest: (providerId: string) =>
+    call<ProviderTestResult>("provider_test", { providerId }),
+
+  // Agent & Runtime
+  agentSendTurn: (input: {
+    sessionId: string;
+    prompt: string;
+    providerId?: string | null;
+    model?: string | null;
+    reasoningEffort?: string | null;
+  }) =>
+    call<{ taskId: string; runtimeId: string; userMessage: MessageItem }>(
+      "agent_send_turn",
+      { input },
+    ),
+  agentInterruptTurn: (sessionId: string) =>
+    call<void>("agent_interrupt_turn", { sessionId }),
+  agentRespondApproval: (
+    runtimeId: string,
+    approvalId: string,
+    decision: ApprovalDecisionKind,
+  ) => call<void>("agent_respond_approval", { runtimeId, approvalId, decision }),
+  runtimeList: () => call<RuntimeInfo[]>("runtime_list"),
+  runtimeStop: (runtimeId: string) => call<void>("runtime_stop", { runtimeId }),
+
+  // Git & Diff
+  diffWorkspaceStatus: (workspaceId: string) =>
+    call<WorkingTreeEntry[]>("diff_workspace_status", { workspaceId }),
+  diffGetFileHunks: (workspaceId: string, relPath: string) =>
+    call<StructuredFileDiff>("diff_get_file_hunks", { workspaceId, relPath }),
+
+  // Settings & Codex detection
+  settingsGet: () => call<AppSettings>("settings_get"),
+  settingsUpdate: (settings: AppSettings) =>
+    call<AppSettings>("settings_update", { settings }),
+  codexDetect: (customPath?: string | null) =>
+    call<CodexBinaryInfo>("codex_detect", { customPath }),
+
+  // Event subscriptions
+  onStreamBatch: (cb: (batch: StreamDelta[]) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<StreamDelta[]>("agent:stream_batch", (e) => cb(e.payload))
+      : Promise.resolve(() => {}),
+  onItemUpsert: (cb: (item: MessageItem) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<MessageItem>("agent:item_upsert", (e) => cb(e.payload))
+      : Promise.resolve(() => {}),
+  onApprovalRequested: (
+    cb: (req: ApprovalRequestPayload) => void,
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<ApprovalRequestPayload>("agent:approval_requested", (e) =>
+          cb(e.payload),
+        )
+      : Promise.resolve(() => {}),
+  onTaskStatusChanged: (
+    cb: (payload: {
+      sessionId: string;
+      taskId: string;
+      status: TaskStatus;
+      errorMessage: string | null;
+    }) => void,
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen("task:status_changed", (e) =>
+          cb(
+            e.payload as {
+              sessionId: string;
+              taskId: string;
+              status: TaskStatus;
+              errorMessage: string | null;
+            },
+          ),
+        )
+      : Promise.resolve(() => {}),
+  onProviderRefreshed: (
+    cb: (payload: { providers: Provider[]; ccswitchDetected: boolean }) => void,
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen("provider:config_refreshed", (e) =>
+          cb(e.payload as { providers: Provider[]; ccswitchDetected: boolean }),
+        )
+      : Promise.resolve(() => {}),
+};

@@ -1,0 +1,99 @@
+pub const MIGRATION_001_INIT: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA synchronous = NORMAL;
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version     INTEGER PRIMARY KEY,
+    applied_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspaces (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    root_path       TEXT NOT NULL UNIQUE,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL,
+    last_opened_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS providers (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    source          TEXT NOT NULL,
+    agent_type      TEXT NOT NULL,
+    base_url        TEXT NOT NULL,
+    credential_ref  TEXT,
+    default_model   TEXT,
+    config_version  TEXT NOT NULL,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    extra_json      TEXT,
+    updated_at      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id                  TEXT PRIMARY KEY,
+    workspace_id        TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    native_session_id   TEXT,
+    agent_type          TEXT NOT NULL,
+    provider_id         TEXT,
+    model               TEXT,
+    reasoning_effort    TEXT,
+    title               TEXT NOT NULL,
+    status              TEXT NOT NULL,
+    is_archived         INTEGER NOT NULL DEFAULT 0,
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_workspace_updated
+    ON sessions(workspace_id, is_archived, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id              TEXT PRIMARY KEY,
+    session_id      TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    native_turn_id  TEXT,
+    runtime_id      TEXT,
+    provider_id     TEXT,
+    config_version  TEXT,
+    status          TEXT NOT NULL,
+    error_message   TEXT,
+    started_at      INTEGER NOT NULL,
+    completed_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_session_started
+    ON tasks(session_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS message_cache (
+    id              TEXT PRIMARY KEY,
+    session_id      TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    task_id         TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    native_item_id  TEXT,
+    seq             INTEGER NOT NULL,
+    role            TEXT NOT NULL,
+    msg_type        TEXT NOT NULL,
+    content_json    TEXT NOT NULL,
+    created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session_seq
+    ON message_cache(session_id, seq ASC);
+
+CREATE TABLE IF NOT EXISTS task_file_changes (
+    id              TEXT PRIMARY KEY,
+    task_id         TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    session_id      TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    rel_path        TEXT NOT NULL,
+    change_type     TEXT NOT NULL,
+    additions       INTEGER NOT NULL DEFAULT 0,
+    deletions       INTEGER NOT NULL DEFAULT 0,
+    base_hash       TEXT,
+    updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_changes_task
+    ON task_file_changes(task_id);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key             TEXT PRIMARY KEY,
+    value_json      TEXT NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+"#;

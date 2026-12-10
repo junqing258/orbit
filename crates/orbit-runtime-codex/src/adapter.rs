@@ -1,0 +1,584 @@
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use orbit_core::{
+    redact_secrets, AgentAdapter, AgentCapabilities, AgentEvent, AgentType, ApprovalDecision,
+    ApprovalDecisionKind, CreateSessionReq, MessageItem, NativeSessionInfo, NativeSessionSnapshot,
+    OrbitError, Result, RuntimeHandle, RuntimeSpawnSpec, RuntimeStatus, SendTurnReq, StreamDelta,
+    StreamDeltaKind, TaskStatus, TurnStarted,
+};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
+use tracing::{debug, error, warn};
+use uuid::Uuid;
+
+struct RuntimeProcess {
+    spec: RuntimeSpawnSpec,
+    stdin_tx: mpsc::Sender<String>,
+    pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>>,
+    pending_approvals: Arc<Mutex<HashMap<String, Value>>>,
+    next_rpc_id: AtomicI64,
+    child: Arc<Mutex<Child>>,
+}
+
+/// Manages isolated `codex app-server --stdio` child processes communicating via JSON-RPC 2.0.
+pub struct CodexAppServerAdapter {
+    runtimes: Arc<RwLock<HashMap<String, Arc<RuntimeProcess>>>>,
+    events_tx: broadcast::Sender<AgentEvent>,
+}
+
+impl Default for CodexAppServerAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CodexAppServerAdapter {
+    pub fn new() -> Self {
+        let (events_tx, _) = broadcast::channel(1024);
+        Self {
+            runtimes: Arc::new(RwLock::new(HashMap::new())),
+            events_tx,
+        }
+    }
+
+    async fn get_runtime(&self, runtime_id: &str) -> Result<Arc<RuntimeProcess>> {
+        self.runtimes
+            .read()
+            .await
+            .get(runtime_id)
+            .cloned()
+            .ok_or_else(|| OrbitError::NotFound(format!("codex runtime {runtime_id}")))
+    }
+
+    async fn rpc_call(&self, rt: &Arc<RuntimeProcess>, method: &str, params: Value) -> Result<Value> {
+        let id = rt.next_rpc_id.fetch_add(1, Ordering::SeqCst);
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        });
+        let line = serde_json::to_string(&payload)
+            .map_err(|e| OrbitError::Protocol(format!("serialize rpc request failed: {e}")))?;
+
+        let (resp_tx, resp_rx) = oneshot::channel();
+        rt.pending.lock().await.insert(id, resp_tx);
+
+        if let Err(err) = rt.stdin_tx.send(line).await {
+            rt.pending.lock().await.remove(&id);
+            return Err(OrbitError::Runtime(format!(
+                "codex stdin channel closed: {err}"
+            )));
+        }
+
+        match tokio::time::timeout(Duration::from_secs(30), resp_rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(OrbitError::Runtime("codex runtime exited while awaiting RPC response".into())),
+            Err(_) => {
+                rt.pending.lock().await.remove(&id);
+                Err(OrbitError::Protocol(format!("RPC timeout calling {method}")))
+            }
+        }
+    }
+
+    async fn send_raw_message(rt: &Arc<RuntimeProcess>, payload: Value) -> Result<()> {
+        let line = serde_json::to_string(&payload)
+            .map_err(|e| OrbitError::Protocol(format!("serialize rpc payload failed: {e}")))?;
+        rt.stdin_tx
+            .send(line)
+            .await
+            .map_err(|e| OrbitError::Runtime(format!("codex stdin closed: {e}")))
+    }
+}
+
+#[async_trait]
+impl AgentAdapter for CodexAppServerAdapter {
+    fn agent_type(&self) -> AgentType {
+        AgentType::Codex
+    }
+
+    fn capabilities(&self) -> AgentCapabilities {
+        AgentCapabilities {
+            supports_resume: true,
+            supports_interrupt: true,
+            supports_approval: true,
+            supports_reasoning_effort: true,
+            supports_dynamic_config_reload: false,
+            supports_attachments: true,
+        }
+    }
+
+    async fn start(&self, spec: RuntimeSpawnSpec) -> Result<RuntimeHandle> {
+        let mut cmd = Command::new(&spec.executable_path);
+        cmd.args(["app-server", "--stdio"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        if let Some(base_url) = &spec.base_url {
+            if !base_url.trim().is_empty() {
+                cmd.env("OPENAI_BASE_URL", base_url.trim());
+            }
+        }
+        if let Some(api_key) = &spec.api_key {
+            if !api_key.trim().is_empty() {
+                cmd.env("OPENAI_API_KEY", api_key.trim());
+            }
+        }
+        for (k, v) in &spec.env_overrides {
+            cmd.env(k, v);
+        }
+
+        let mut child = cmd.spawn().map_err(|e| {
+            OrbitError::Runtime(format!(
+                "failed to spawn codex app-server ({}): {e}",
+                spec.executable_path
+            ))
+        })?;
+        let pid = child.id();
+
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| OrbitError::Runtime("codex stdin pipe unavailable".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| OrbitError::Runtime("codex stdout pipe unavailable".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| OrbitError::Runtime("codex stderr pipe unavailable".into()))?;
+
+        let (stdin_tx, mut stdin_rx) = mpsc::channel::<String>(256);
+        let pending = Arc::new(Mutex::new(HashMap::<i64, oneshot::Sender<Result<Value>>>::new()));
+        let pending_approvals = Arc::new(Mutex::new(HashMap::<String, Value>::new()));
+
+        let rt = Arc::new(RuntimeProcess {
+            spec: spec.clone(),
+            stdin_tx,
+            pending: pending.clone(),
+            pending_approvals: pending_approvals.clone(),
+            next_rpc_id: AtomicI64::new(1),
+            child: Arc::new(Mutex::new(child)),
+        });
+
+        // Writer task
+        let runtime_id_w = spec.runtime_id.clone();
+        tokio::spawn(async move {
+            while let Some(line) = stdin_rx.recv().await {
+                if let Err(err) = stdin.write_all(line.as_bytes()).await {
+                    warn!("codex [{runtime_id_w}] stdin write failed: {err}");
+                    break;
+                }
+                if let Err(err) = stdin.write_all(b"\n").await {
+                    warn!("codex [{runtime_id_w}] stdin newline failed: {err}");
+                    break;
+                }
+                let _ = stdin.flush().await;
+            }
+        });
+
+        // Stderr monitor task (always redacted)
+        let runtime_id_err = spec.runtime_id.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                debug!("codex [{runtime_id_err}] stderr: {}", redact_secrets(&line));
+            }
+        });
+
+        // Stdout JSON-RPC reader task
+        let events_tx = self.events_tx.clone();
+        let runtimes_ref = self.runtimes.clone();
+        let runtime_id_r = spec.runtime_id.clone();
+        let provider_id_r = spec.provider_id.clone();
+        let config_version_r = spec.config_version.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Value>(&line) {
+                    Ok(msg) => {
+                        handle_incoming_rpc(
+                            &runtime_id_r,
+                            msg,
+                            &pending,
+                            &pending_approvals,
+                            &events_tx,
+                        )
+                        .await;
+                    }
+                    Err(err) => {
+                        warn!(
+                            "codex [{runtime_id_r}] non-json stdout: {} ({err})",
+                            redact_secrets(&line)
+                        );
+                    }
+                }
+            }
+
+            // Process stdout EOF => fail pending calls and emit runtime crash/stop event.
+            let mut waiters = pending.lock().await;
+            for (_, tx) in waiters.drain() {
+                let _ = tx.send(Err(OrbitError::Runtime(
+                    "codex app-server exited unexpectedly".into(),
+                )));
+            }
+            runtimes_ref.write().await.remove(&runtime_id_r);
+            let _ = events_tx.send(AgentEvent::RuntimeStatusChanged {
+                runtime_id: runtime_id_r,
+                provider_id: provider_id_r,
+                config_version: config_version_r,
+                status: RuntimeStatus::Failed,
+                message: Some("Codex App Server 进程已退出".into()),
+            });
+        });
+
+        self.runtimes
+            .write()
+            .await
+            .insert(spec.runtime_id.clone(), rt.clone());
+
+        // Perform JSON-RPC initialize handshake
+        let init_result = self
+            .rpc_call(
+                &rt,
+                "initialize",
+                json!({
+                    "clientInfo": {
+                        "name": "orbit",
+                        "title": "Orbit Desktop",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+            )
+            .await;
+
+        if let Err(err) = init_result {
+            let _ = self.stop(&spec.runtime_id).await;
+            return Err(err);
+        }
+
+        let _ = Self::send_raw_message(
+            &rt,
+            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        )
+        .await;
+
+        let _ = self.events_tx.send(AgentEvent::RuntimeStatusChanged {
+            runtime_id: spec.runtime_id.clone(),
+            provider_id: spec.provider_id.clone(),
+            config_version: spec.config_version.clone(),
+            status: RuntimeStatus::Ready,
+            message: None,
+        });
+
+        Ok(RuntimeHandle {
+            runtime_id: spec.runtime_id,
+            process_id: pid,
+        })
+    }
+
+    async fn stop(&self, runtime_id: &str) -> Result<()> {
+        if let Some(rt) = self.runtimes.write().await.remove(runtime_id) {
+            let mut child = rt.child.lock().await;
+            let _ = child.kill().await;
+            let _ = self.events_tx.send(AgentEvent::RuntimeStatusChanged {
+                runtime_id: rt.spec.runtime_id.clone(),
+                provider_id: rt.spec.provider_id.clone(),
+                config_version: rt.spec.config_version.clone(),
+                status: RuntimeStatus::Stopped,
+                message: None,
+            });
+        }
+        Ok(())
+    }
+
+    async fn create_session(
+        &self,
+        runtime_id: &str,
+        req: CreateSessionReq,
+    ) -> Result<NativeSessionInfo> {
+        let rt = self.get_runtime(runtime_id).await?;
+        let resp = self
+            .rpc_call(
+                &rt,
+                "thread/start",
+                json!({
+                    "cwd": req.cwd,
+                    "model": req.model,
+                    "approvalPolicy": req.approval_policy,
+                    "sandbox": req.sandbox_mode,
+                }),
+            )
+            .await?;
+
+        let native_id = resp
+            .pointer("/thread/id")
+            .or_else(|| resp.get("threadId"))
+            .or_else(|| resp.get("id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| OrbitError::Protocol(format!("missing thread id in response: {resp}")))?
+            .to_string();
+
+        Ok(NativeSessionInfo {
+            native_session_id: native_id,
+        })
+    }
+
+    async fn resume_session(
+        &self,
+        runtime_id: &str,
+        native_session_id: &str,
+    ) -> Result<NativeSessionSnapshot> {
+        let rt = self.get_runtime(runtime_id).await?;
+        let _resp = self
+            .rpc_call(
+                &rt,
+                "thread/resume",
+                json!({ "threadId": native_session_id }),
+            )
+            .await?;
+
+        Ok(NativeSessionSnapshot {
+            native_session_id: native_session_id.to_string(),
+            messages: Vec::new(),
+        })
+    }
+
+    async fn send_turn(&self, runtime_id: &str, req: SendTurnReq) -> Result<TurnStarted> {
+        let rt = self.get_runtime(runtime_id).await?;
+        let resp = self
+            .rpc_call(
+                &rt,
+                "turn/start",
+                json!({
+                    "threadId": req.native_session_id,
+                    "input": [{ "type": "text", "text": req.prompt }],
+                    "model": req.model,
+                    "effort": req.reasoning_effort,
+                }),
+            )
+            .await?;
+
+        let turn_id = resp
+            .pointer("/turn/id")
+            .or_else(|| resp.get("turnId"))
+            .and_then(Value::as_str)
+            .unwrap_or(&req.task_id)
+            .to_string();
+
+        Ok(TurnStarted {
+            native_turn_id: turn_id,
+        })
+    }
+
+    async fn interrupt_turn(&self, runtime_id: &str, native_turn_id: &str) -> Result<()> {
+        let rt = self.get_runtime(runtime_id).await?;
+        let _ = self
+            .rpc_call(&rt, "turn/interrupt", json!({ "turnId": native_turn_id }))
+            .await?;
+        Ok(())
+    }
+
+    async fn respond_approval(&self, runtime_id: &str, req: ApprovalDecision) -> Result<()> {
+        let rt = self.get_runtime(runtime_id).await?;
+        let rpc_id = rt
+            .pending_approvals
+            .lock()
+            .await
+            .remove(&req.approval_id)
+            .ok_or_else(|| OrbitError::NotFound(format!("approval {}", req.approval_id)))?;
+
+        let decision_str = match req.decision {
+            ApprovalDecisionKind::Accept => "accept",
+            ApprovalDecisionKind::AcceptForSession => "acceptForSession",
+            ApprovalDecisionKind::Decline => "decline",
+        };
+
+        Self::send_raw_message(
+            &rt,
+            json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": { "decision": decision_str }
+            }),
+        )
+        .await
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent> {
+        self.events_tx.subscribe()
+    }
+}
+
+async fn handle_incoming_rpc(
+    runtime_id: &str,
+    msg: Value,
+    pending: &Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>>,
+    pending_approvals: &Arc<Mutex<HashMap<String, Value>>>,
+    events_tx: &broadcast::Sender<AgentEvent>,
+) {
+    // 1. Response to client-initiated request
+    if msg.get("method").is_none() {
+        if let Some(id) = msg.get("id").and_then(Value::as_i64) {
+            if let Some(tx) = pending.lock().await.remove(&id) {
+                if let Some(err) = msg.get("error") {
+                    let text = redact_secrets(&err.to_string());
+                    let _ = tx.send(Err(OrbitError::Protocol(text)));
+                } else {
+                    let _ = tx.send(Ok(msg.get("result").cloned().unwrap_or(Value::Null)));
+                }
+            }
+        }
+        return;
+    }
+
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+
+    // 2. Server-initiated approval request (has both `id` and `method`)
+    if let Some(rpc_id) = msg.get("id").cloned() {
+        let approval_id = Uuid::new_v4().to_string();
+        pending_approvals.lock().await.insert(approval_id.clone(), rpc_id);
+        let session_id = params
+            .get("threadId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let task_id = params
+            .get("turnId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let summary = params
+            .get("reason")
+            .or_else(|| params.get("command"))
+            .and_then(Value::as_str)
+            .unwrap_or(method)
+            .to_string();
+
+        let _ = events_tx.send(AgentEvent::ApprovalRequested(
+            orbit_core::events::ApprovalRequestPayload {
+                approval_id,
+                runtime_id: runtime_id.to_string(),
+                session_id,
+                task_id,
+                kind: method.to_string(),
+                summary,
+                detail: params,
+            },
+        ));
+        return;
+    }
+
+    // 3. Server-initiated streaming / lifecycle notification
+    let session_id = params
+        .get("threadId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let task_id = params
+        .get("turnId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let item_id = params
+        .get("itemId")
+        .or_else(|| params.pointer("/item/id"))
+        .and_then(Value::as_str)
+        .unwrap_or("stream")
+        .to_string();
+
+    match method {
+        "item/agentMessage/delta" => {
+            if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                let _ = events_tx.send(AgentEvent::StreamDelta(StreamDelta {
+                    session_id,
+                    task_id,
+                    item_id,
+                    kind: StreamDeltaKind::Text,
+                    delta: delta.to_string(),
+                }));
+            }
+        }
+        "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+            if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                let _ = events_tx.send(AgentEvent::StreamDelta(StreamDelta {
+                    session_id,
+                    task_id,
+                    item_id,
+                    kind: StreamDeltaKind::Reasoning,
+                    delta: delta.to_string(),
+                }));
+            }
+        }
+        "item/commandExecution/outputDelta" => {
+            if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                let _ = events_tx.send(AgentEvent::StreamDelta(StreamDelta {
+                    session_id,
+                    task_id,
+                    item_id,
+                    kind: StreamDeltaKind::CommandOutput,
+                    delta: delta.to_string(),
+                }));
+            }
+        }
+        "item/started" | "item/completed" => {
+            if let Some(item) = params.get("item") {
+                let msg_type = item
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("status")
+                    .to_string();
+                let _ = events_tx.send(AgentEvent::ItemUpsert(MessageItem {
+                    id: item_id.clone(),
+                    session_id,
+                    task_id: Some(task_id),
+                    native_item_id: Some(item_id),
+                    seq: 0,
+                    role: "assistant".into(),
+                    msg_type,
+                    content: item.clone(),
+                    created_at: Utc::now().timestamp_millis(),
+                }));
+            }
+        }
+        "turn/completed" => {
+            let status_str = params
+                .pointer("/turn/status")
+                .and_then(Value::as_str)
+                .unwrap_or("completed");
+            let status = match status_str {
+                "interrupted" => TaskStatus::Interrupted,
+                "failed" => TaskStatus::Failed,
+                _ => TaskStatus::Completed,
+            };
+            let error_message = params
+                .pointer("/turn/error/message")
+                .and_then(Value::as_str)
+                .map(redact_secrets);
+            let _ = events_tx.send(AgentEvent::TaskStatusChanged {
+                session_id,
+                task_id,
+                status,
+                error_message,
+            });
+        }
+        other => {
+            error!(target: "codex_protocol", "unhandled codex notification: {other}");
+        }
+    }
+}

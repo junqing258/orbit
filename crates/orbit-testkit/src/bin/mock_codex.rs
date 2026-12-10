@@ -1,0 +1,314 @@
+//! Deterministic mock `codex` binary for integration tests.
+//!
+//! Supports:
+//! - `mock-codex --version`
+//! - `mock-codex app-server --stdio` speaking newline-delimited JSON-RPC 2.0:
+//!   - `initialize` / `initialized`
+//!   - `thread/start` / `thread/resume`
+//!   - `turn/start` (streams deltas; supports `[APPROVAL]`, `[SLOW]`, `[CRASH]`, `[ENV]` markers)
+//!   - `turn/interrupt`
+
+use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+fn write_json(stdout: &Arc<Mutex<io::Stdout>>, val: &Value) {
+    let mut out = stdout.lock().unwrap();
+    let line = serde_json::to_string(val).unwrap();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("codex-cli 0.175.0-mock");
+        return;
+    }
+
+    let stdin = io::stdin();
+    let stdout = Arc::new(Mutex::new(io::stdout()));
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let approval_waiter: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>> =
+        Arc::new(Mutex::new(None));
+
+    let mut thread_counter = 0u64;
+    let mut turn_counter = 0u64;
+
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+
+        // Handle response from client to our server-initiated approval request
+        if msg.get("method").is_none() {
+            if let Some(decision) = msg.pointer("/result/decision").and_then(Value::as_str) {
+                if let Some(tx) = approval_waiter.lock().unwrap().take() {
+                    let _ = tx.send(decision.to_string());
+                }
+            }
+            continue;
+        }
+
+        let id = msg.get("id").cloned();
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+
+        match method {
+            "initialize" => {
+                if let Some(id) = id {
+                    write_json(
+                        &stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "serverInfo": { "name": "mock-codex", "version": "0.175.0-mock" } }
+                        }),
+                    );
+                }
+            }
+            "initialized" => {}
+            "thread/start" => {
+                thread_counter += 1;
+                let tid = format!("thread-mock-{}-{thread_counter}", std::process::id());
+                if let Some(id) = id {
+                    write_json(
+                        &stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "thread": { "id": tid } }
+                        }),
+                    );
+                }
+            }
+            "thread/resume" => {
+                let tid = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("thread-mock-resumed");
+                if let Some(id) = id {
+                    write_json(
+                        &stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "thread": { "id": tid } }
+                        }),
+                    );
+                }
+            }
+            "turn/interrupt" => {
+                interrupted.store(true, Ordering::SeqCst);
+                if let Some(id) = id {
+                    write_json(
+                        &stdout,
+                        &json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } }),
+                    );
+                }
+            }
+            "turn/start" => {
+                turn_counter += 1;
+                interrupted.store(false, Ordering::SeqCst);
+                let thread_id = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("thread-mock-1")
+                    .to_string();
+                let turn_id = format!("turn-mock-{turn_counter}");
+                let prompt = params
+                    .pointer("/input/0/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+
+                if let Some(id) = id {
+                    write_json(
+                        &stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "turn": { "id": turn_id } }
+                        }),
+                    );
+                }
+
+                if prompt.contains("[CRASH]") {
+                    std::process::exit(42);
+                }
+
+                let out_ref = stdout.clone();
+                let interrupted_ref = interrupted.clone();
+                let waiter_ref = approval_waiter.clone();
+                std::thread::spawn(move || {
+                    let item_id = format!("item-{turn_id}");
+
+                    if prompt.contains("[ENV]") {
+                        let base = std::env::var("OPENAI_BASE_URL").unwrap_or_default();
+                        let key_len = std::env::var("OPENAI_API_KEY")
+                            .map(|k| k.len())
+                            .unwrap_or(0);
+                        write_json(
+                            &out_ref,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": thread_id,
+                                    "turnId": turn_id,
+                                    "itemId": item_id,
+                                    "delta": format!("base={base};key_len={key_len}")
+                                }
+                            }),
+                        );
+                        write_json(
+                            &out_ref,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "turn/completed",
+                                "params": {
+                                    "threadId": thread_id,
+                                    "turnId": turn_id,
+                                    "turn": { "status": "completed" }
+                                }
+                            }),
+                        );
+                        return;
+                    }
+
+                    if prompt.contains("[APPROVAL]") {
+                        let (tx, rx) = std::sync::mpsc::channel::<String>();
+                        *waiter_ref.lock().unwrap() = Some(tx);
+                        write_json(
+                            &out_ref,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": 9001,
+                                "method": "item/commandExecution/requestApproval",
+                                "params": {
+                                    "threadId": thread_id,
+                                    "turnId": turn_id,
+                                    "command": "rm -rf ./tmp-cache",
+                                    "reason": "Need permission to run cleanup command"
+                                }
+                            }),
+                        );
+                        let decision = rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .unwrap_or_else(|_| "timeout".into());
+                        write_json(
+                            &out_ref,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": thread_id,
+                                    "turnId": turn_id,
+                                    "itemId": item_id,
+                                    "delta": format!("approval={decision}")
+                                }
+                            }),
+                        );
+                        write_json(
+                            &out_ref,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "turn/completed",
+                                "params": {
+                                    "threadId": thread_id,
+                                    "turnId": turn_id,
+                                    "turn": { "status": "completed" }
+                                }
+                            }),
+                        );
+                        return;
+                    }
+
+                    if prompt.contains("[SLOW]") {
+                        for i in 0..40 {
+                            if interrupted_ref.load(Ordering::SeqCst) {
+                                write_json(
+                                    &out_ref,
+                                    &json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "turn/completed",
+                                        "params": {
+                                            "threadId": thread_id,
+                                            "turnId": turn_id,
+                                            "turn": { "status": "interrupted" }
+                                        }
+                                    }),
+                                );
+                                return;
+                            }
+                            write_json(
+                                &out_ref,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "item/agentMessage/delta",
+                                    "params": {
+                                        "threadId": thread_id,
+                                        "turnId": turn_id,
+                                        "itemId": item_id,
+                                        "delta": format!("chunk-{i} ")
+                                    }
+                                }),
+                            );
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                    } else {
+                        for chunk in ["Hello ", "from ", "mock Codex!"] {
+                            write_json(
+                                &out_ref,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "item/agentMessage/delta",
+                                    "params": {
+                                        "threadId": thread_id,
+                                        "turnId": turn_id,
+                                        "itemId": item_id,
+                                        "delta": chunk
+                                    }
+                                }),
+                            );
+                        }
+                    }
+
+                    write_json(
+                        &out_ref,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": thread_id,
+                                "turnId": turn_id,
+                                "turn": { "status": "completed" }
+                            }
+                        }),
+                    );
+                });
+            }
+            _ => {
+                if let Some(id) = id {
+                    write_json(
+                        &stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": format!("method not found: {method}") }
+                        }),
+                    );
+                }
+            }
+        }
+    }
+}

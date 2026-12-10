@@ -1,0 +1,161 @@
+export type AgentType = "codex" | "claude_code" | "gemini_cli" | "open_code";
+export type ProviderSource = "ccswitch" | "custom";
+export type SessionStatus =
+  | "idle"
+  | "running"
+  | "waiting_approval"
+  | "archived"
+  | "error";
+export type TaskStatus = "running" | "completed" | "interrupted" | "failed";
+export type RuntimeStatus =
+  | "created"
+  | "starting"
+  | "ready"
+  | "running"
+  | "idle"
+  | "failed"
+  | "stopped";
+export type ApprovalDecisionKind = "accept" | "accept_for_session" | "decline";
+
+export interface Workspace {
+  id: string;
+  name: string;
+  rootPath: string;
+  createdAt: number;
+  updatedAt: number;
+  lastOpenedAt: number;
+}
+
+export interface Provider {
+  id: string;
+  name: string;
+  source: ProviderSource;
+  agentType: AgentType;
+  baseUrl: string;
+  credentialRef: string | null;
+  hasCredential: boolean;
+  defaultModel: string | null;
+  configVersion: string;
+  enabled: boolean;
+  updatedAt: number;
+}
+
+export interface CcSwitchStatus {
+  installed: boolean;
+  configDir: string | null;
+  sourceFormat: string | null;
+  providerCount: number;
+  lastError: string | null;
+}
+
+export interface ProviderListPayload {
+  providers: Provider[];
+  ccswitchStatus: CcSwitchStatus;
+  defaultProviderId: string | null;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  statusCode: number | null;
+  latencyMs: number;
+  message: string;
+}
+
+export interface Session {
+  id: string;
+  workspaceId: string;
+  nativeSessionId: string | null;
+  agentType: AgentType;
+  providerId: string | null;
+  model: string | null;
+  reasoningEffort: string | null;
+  title: string;
+  status: SessionStatus;
+  isArchived: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MessageItem {
+  id: string;
+  sessionId: string;
+  taskId: string | null;
+  nativeItemId: string | null;
+  seq: number;
+  role: string;
+  msgType: string;
+  content: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface StreamDelta {
+  sessionId: string;
+  taskId: string;
+  itemId: string;
+  kind: "text" | "reasoning" | "command_output";
+  delta: string;
+}
+
+export interface ApprovalRequestPayload {
+  approvalId: string;
+  runtimeId: string;
+  sessionId: string;
+  taskId: string;
+  kind: string;
+  summary: string;
+  detail: Record<string, unknown>;
+}
+
+export interface RuntimeInfo {
+  id: string;
+  agentType: AgentType;
+  providerId: string;
+  configVersion: string;
+  processId: number | null;
+  status: RuntimeStatus;
+  activeTasks: number;
+  createdAt: number;
+  lastActiveAt: number;
+}
+
+export interface WorkingTreeEntry {
+  relPath: string;
+  statusCode: string;
+}
+
+export interface DiffLine {
+  kind: "context" | "add" | "delete";
+  oldLine: number | null;
+  newLine: number | null;
+  content: string;
+}
+
+export interface DiffHunk {
+  header: string;
+  lines: DiffLine[];
+}
+
+export interface StructuredFileDiff {
+  relPath: string;
+  changeType: string;
+  additions: number;
+  deletions: number;
+  hunks: DiffHunk[];
+}
+
+export interface AppSettings {
+  codexPath: string | null;
+  defaultProviderId: string | null;
+  defaultModel: string | null;
+  defaultReasoningEffort: string;
+  approvalPolicy: string;
+  sandboxMode: string;
+  theme: string;
+}
+
+export interface CodexBinaryInfo {
+  found: boolean;
+  path: string | null;
+  version: string | null;
+  message: string;
+}

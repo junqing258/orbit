@@ -1,0 +1,340 @@
+use std::path::{Path, PathBuf};
+
+use chrono::Utc;
+use orbit_core::{AgentType, OrbitError, Provider, ProviderSource, Result};
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CcSwitchStatus {
+    pub installed: bool,
+    pub config_dir: Option<String>,
+    pub source_format: Option<String>,
+    pub provider_count: usize,
+    pub last_error: Option<String>,
+}
+
+/// Internal provider record including resolved secret for runtime spawning only.
+/// Never serialize `api_key` to IPC or logs.
+#[derive(Debug, Clone)]
+pub struct CcSwitchProviderRecord {
+    pub provider: Provider,
+    pub api_key: Option<String>,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CcSwitchLoadResult {
+    pub status: CcSwitchStatus,
+    pub records: Vec<CcSwitchProviderRecord>,
+}
+
+pub fn default_ccswitch_dir() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".cc-switch"))
+}
+
+pub fn compute_config_version(base_url: &str, model: Option<&str>, api_key: Option<&str>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(base_url.as_bytes());
+    hasher.update(b"|");
+    hasher.update(model.unwrap_or_default().as_bytes());
+    hasher.update(b"|");
+    hasher.update(api_key.unwrap_or_default().as_bytes());
+    let full = format!("{:x}", hasher.finalize());
+    full[..12].to_string()
+}
+
+pub fn detect_ccswitch_status() -> CcSwitchStatus {
+    load_ccswitch_codex_providers().status
+}
+
+/// Loads Codex providers from CC Switch in strict read-only mode.
+/// Supports both SQLite (`~/.cc-switch/cc-switch.db`) and legacy JSON (`~/.cc-switch/config.json`).
+pub fn load_ccswitch_codex_providers() -> CcSwitchLoadResult {
+    let Some(dir) = default_ccswitch_dir() else {
+        return CcSwitchLoadResult {
+            status: CcSwitchStatus {
+                installed: false,
+                config_dir: None,
+                source_format: None,
+                provider_count: 0,
+                last_error: None,
+            },
+            records: Vec::new(),
+        };
+    };
+
+    load_ccswitch_from_dir(&dir)
+}
+
+pub fn load_ccswitch_from_dir(dir: &Path) -> CcSwitchLoadResult {
+    if !dir.exists() {
+        return CcSwitchLoadResult {
+            status: CcSwitchStatus {
+                installed: false,
+                config_dir: Some(dir.display().to_string()),
+                source_format: None,
+                provider_count: 0,
+                last_error: None,
+            },
+            records: Vec::new(),
+        };
+    }
+
+    let db_path = dir.join("cc-switch.db");
+    if db_path.is_file() {
+        return match read_from_sqlite(&db_path) {
+            Ok(records) => CcSwitchLoadResult {
+                status: CcSwitchStatus {
+                    installed: true,
+                    config_dir: Some(dir.display().to_string()),
+                    source_format: Some("sqlite".into()),
+                    provider_count: records.len(),
+                    last_error: None,
+                },
+                records,
+            },
+            Err(err) => CcSwitchLoadResult {
+                status: CcSwitchStatus {
+                    installed: true,
+                    config_dir: Some(dir.display().to_string()),
+                    source_format: Some("sqlite".into()),
+                    provider_count: 0,
+                    last_error: Some(err.to_string()),
+                },
+                records: Vec::new(),
+            },
+        };
+    }
+
+    let json_path = dir.join("config.json");
+    if json_path.is_file() {
+        return match read_from_json(&json_path) {
+            Ok(records) => CcSwitchLoadResult {
+                status: CcSwitchStatus {
+                    installed: true,
+                    config_dir: Some(dir.display().to_string()),
+                    source_format: Some("json".into()),
+                    provider_count: records.len(),
+                    last_error: None,
+                },
+                records,
+            },
+            Err(err) => CcSwitchLoadResult {
+                status: CcSwitchStatus {
+                    installed: true,
+                    config_dir: Some(dir.display().to_string()),
+                    source_format: Some("json".into()),
+                    provider_count: 0,
+                    last_error: Some(err.to_string()),
+                },
+                records: Vec::new(),
+            },
+        };
+    }
+
+    CcSwitchLoadResult {
+        status: CcSwitchStatus {
+            installed: true,
+            config_dir: Some(dir.display().to_string()),
+            source_format: None,
+            provider_count: 0,
+            last_error: Some("CC Switch directory exists, but no cc-switch.db or config.json found".into()),
+        },
+        records: Vec::new(),
+    }
+}
+
+fn read_from_sqlite(db_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| OrbitError::Provider(format!("open cc-switch.db failed: {e}")))?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, name, settings_config, is_current
+             FROM providers
+             WHERE LOWER(app_type) = 'codex'
+             ORDER BY COALESCE(sort_index, 0) ASC, name ASC",
+        )
+        .map_err(|e| OrbitError::Provider(format!("query cc-switch providers failed: {e}")))?;
+
+    let now = Utc::now().timestamp_millis();
+    let rows = stmt
+        .query_map([], |row| {
+            let id: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let settings_raw: String = row.get(2)?;
+            let is_current: i64 = row.get::<_, i64>(3).unwrap_or(0);
+            Ok((id, name, settings_raw, is_current != 0))
+        })
+        .map_err(|e| OrbitError::Provider(format!("read cc-switch rows failed: {e}")))?;
+
+    let mut records = Vec::new();
+    for row in rows {
+        let (id, name, settings_raw, is_current) =
+            row.map_err(|e| OrbitError::Provider(format!("decode cc-switch row failed: {e}")))?;
+        let parsed: Value = serde_json::from_str(&settings_raw).unwrap_or(Value::Null);
+        let (base_url, default_model, api_key) = extract_codex_fields(&parsed);
+        let version = compute_config_version(&base_url, default_model.as_deref(), api_key.as_deref());
+
+        records.push(CcSwitchProviderRecord {
+            provider: Provider {
+                id: format!("ccswitch:{id}"),
+                name,
+                source: ProviderSource::CcSwitch,
+                agent_type: AgentType::Codex,
+                base_url,
+                credential_ref: Some(format!("ccswitch:readonly:{id}")),
+                has_credential: api_key.as_deref().map(|k| !k.is_empty()).unwrap_or(false),
+                default_model,
+                config_version: version,
+                enabled: true,
+                updated_at: now,
+            },
+            api_key,
+            is_current,
+        });
+    }
+
+    Ok(records)
+}
+
+fn read_from_json(json_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
+    let raw = std::fs::read_to_string(json_path)
+        .map_err(|e| OrbitError::Provider(format!("read cc-switch config.json failed: {e}")))?;
+    let root: Value = serde_json::from_str(&raw)
+        .map_err(|e| OrbitError::Provider(format!("invalid cc-switch config.json: {e}")))?;
+
+    let codex_section = root
+        .get("codex")
+        .or_else(|| root.get("apps").and_then(|a| a.get("codex")));
+
+    let Some(codex) = codex_section else {
+        return Ok(Vec::new());
+    };
+
+    let current_id = codex
+        .get("current")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let now = Utc::now().timestamp_millis();
+    let mut records = Vec::new();
+
+    if let Some(providers_obj) = codex.get("providers").and_then(Value::as_object) {
+        for (id, entry) in providers_obj {
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(id.as_str())
+                .to_string();
+            let settings = entry.get("settingsConfig").unwrap_or(entry);
+            let (base_url, default_model, api_key) = extract_codex_fields(settings);
+            let version =
+                compute_config_version(&base_url, default_model.as_deref(), api_key.as_deref());
+
+            records.push(CcSwitchProviderRecord {
+                provider: Provider {
+                    id: format!("ccswitch:{id}"),
+                    name,
+                    source: ProviderSource::CcSwitch,
+                    agent_type: AgentType::Codex,
+                    base_url,
+                    credential_ref: Some(format!("ccswitch:readonly:{id}")),
+                    has_credential: api_key.as_deref().map(|k| !k.is_empty()).unwrap_or(false),
+                    default_model,
+                    config_version: version,
+                    enabled: true,
+                    updated_at: now,
+                },
+                api_key,
+                is_current: current_id == id,
+            });
+        }
+    }
+
+    Ok(records)
+}
+
+/// Extracts `base_url`, `default_model`, and `api_key` from CC Switch Codex settingsConfig
+/// (supports `{ auth: { OPENAI_API_KEY }, config: "<toml string>" }` or flat JSON fields).
+fn extract_codex_fields(settings: &Value) -> (String, Option<String>, Option<String>) {
+    let mut base_url = settings
+        .get("baseUrl")
+        .or_else(|| settings.get("base_url"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let mut default_model = settings
+        .get("model")
+        .or_else(|| settings.get("defaultModel"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+
+    let mut api_key = settings
+        .get("auth")
+        .and_then(|a| a.get("OPENAI_API_KEY").or_else(|| a.get("apiKey")))
+        .or_else(|| settings.get("apiKey"))
+        .or_else(|| settings.get("api_key"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+
+    if let Some(config_toml_str) = settings.get("config").and_then(Value::as_str) {
+        if let Ok(doc) = config_toml_str.parse::<toml::Table>() {
+            if default_model.is_none() {
+                default_model = doc
+                    .get("model")
+                    .and_then(toml::Value::as_str)
+                    .map(ToString::to_string);
+            }
+            if base_url.is_empty() {
+                if let Some(provider_key) = doc.get("model_provider").and_then(toml::Value::as_str)
+                {
+                    if let Some(url) = doc
+                        .get("model_providers")
+                        .and_then(toml::Value::as_table)
+                        .and_then(|m| m.get(provider_key))
+                        .and_then(toml::Value::as_table)
+                        .and_then(|p| p.get("base_url"))
+                        .and_then(toml::Value::as_str)
+                    {
+                        base_url = url.to_string();
+                    }
+                }
+            }
+            if api_key.is_none() {
+                api_key = doc
+                    .get("api_key")
+                    .and_then(toml::Value::as_str)
+                    .map(ToString::to_string);
+            }
+        }
+    }
+
+    if base_url.is_empty() {
+        base_url = "https://api.openai.com/v1".to_string();
+    }
+
+    (base_url, default_model, api_key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extracts_codex_toml_and_auth_fields() {
+        let settings = json!({
+            "auth": { "OPENAI_API_KEY": "sk-test-123" },
+            "config": "model = \"gpt-5.3-codex\"\nmodel_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://proxy.example.com/v1\"\n"
+        });
+        let (base_url, model, key) = extract_codex_fields(&settings);
+        assert_eq!(base_url, "https://proxy.example.com/v1");
+        assert_eq!(model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(key.as_deref(), Some("sk-test-123"));
+    }
+}
