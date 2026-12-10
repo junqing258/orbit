@@ -5,22 +5,24 @@ use std::sync::Arc;
 use chrono::Utc;
 use orbit_core::{
     AgentAdapter, AgentType, AppSettings, ApprovalDecision, ApprovalDecisionKind, CreateSessionReq,
-    MessageItem, Provider, ProviderSource, RuntimeInfo, RuntimePoolKey, RuntimeSpawnSpec,
-    RuntimeStatus, SendTurnReq, Session, SessionStatus, Task, TaskStatus, Workspace,
+    MessageItem, Provider, ProviderModel, ProviderSource, RuntimeInfo, RuntimePoolKey,
+    RuntimeSpawnSpec, RuntimeStatus, SendTurnReq, Session, SessionStatus, Task, TaskStatus,
+    Workspace,
 };
 use orbit_git::{
     compute_structured_diff, git_show_head_file, list_git_status, StructuredFileDiff,
     WorkingTreeEntry,
 };
 use orbit_provider_ccswitch::{
-    compute_config_version, load_ccswitch_codex_providers, test_provider_connection,
-    CcSwitchStatus, ProviderTestResult,
+    compute_config_version, fetch_provider_models, load_ccswitch_codex_providers,
+    load_default_env_codex_models, test_provider_connection, CcSwitchStatus, ProviderTestResult,
 };
 use orbit_runtime_codex::{detect_codex_binary, CodexBinaryInfo};
 use orbit_storage::CredentialStore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::state::{ActiveTaskRef, AppState};
@@ -255,6 +257,17 @@ pub fn provider_upsert_custom(
         effective_key.as_deref(),
     );
 
+    let default_model = input.default_model.filter(|m| !m.trim().is_empty());
+    let models = default_model
+        .clone()
+        .into_iter()
+        .map(|id| ProviderModel {
+            id,
+            display_name: None,
+            reasoning_levels: Vec::new(),
+        })
+        .collect();
+
     let provider = Provider {
         id,
         name: input.name.trim().to_string(),
@@ -263,7 +276,8 @@ pub fn provider_upsert_custom(
         base_url: input.base_url.trim().to_string(),
         has_credential: effective_key.is_some(),
         credential_ref: Some(cred_ref),
-        default_model: input.default_model.filter(|m| !m.trim().is_empty()),
+        default_model,
+        models,
         config_version,
         enabled: true,
         updated_at: Utc::now().timestamp_millis(),
@@ -303,6 +317,61 @@ pub async fn provider_test(
     };
 
     Ok(test_provider_connection(&provider.base_url, secret.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn provider_list_models(
+    state: State<'_, Arc<AppState>>,
+    provider_id: Option<String>,
+) -> CmdResult<Vec<ProviderModel>> {
+    let Some(pid) = provider_id.filter(|s| !s.trim().is_empty() && s != "default") else {
+        return Ok(load_default_env_codex_models());
+    };
+
+    let Some((provider, secret)) = state
+        .resolve_provider_with_secret(&pid)
+        .await
+        .map_err(map_err)?
+    else {
+        return Ok(load_default_env_codex_models());
+    };
+
+    let mut models = provider.models.clone();
+    if let Some(def) = provider
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !models.iter().any(|m| m.id == def) {
+            models.insert(
+                0,
+                ProviderModel {
+                    id: def.to_string(),
+                    display_name: None,
+                    reasoning_levels: Vec::new(),
+                },
+            );
+        }
+    }
+
+    // Attempt live `/models` discovery and merge any extra models behind configured catalog items.
+    let remote = fetch_provider_models(&provider.base_url, secret.as_deref()).await;
+    for rm in remote {
+        if let Some(existing) = models.iter_mut().find(|m| m.id == rm.id) {
+            if existing.display_name.is_none() && rm.display_name.is_some() {
+                existing.display_name = rm.display_name;
+            }
+        } else {
+            models.push(rm);
+        }
+    }
+
+    if models.is_empty() {
+        return Ok(load_default_env_codex_models());
+    }
+
+    Ok(models)
 }
 
 // ---- Agent Runtime Execution ----
@@ -422,12 +491,51 @@ pub async fn agent_send_turn(
         .or(session.reasoning_effort.clone())
         .or(Some(settings.default_reasoning_effort.clone()));
 
-    let native_session_id = if let Some(native_id) = session.native_session_id.clone() {
-        let _ = state
-            .codex_adapter
-            .resume_session(&runtime_id, &native_id)
-            .await;
-        native_id
+    let already_attached = state
+        .session_runtime_map
+        .read()
+        .await
+        .get(&session.id)
+        .map(|rid| rid == &runtime_id)
+        .unwrap_or(false);
+
+    let mut native_session_id = if let Some(native_id) = session.native_session_id.clone() {
+        if already_attached {
+            native_id
+        } else {
+            match state
+                .codex_adapter
+                .resume_session(&runtime_id, &native_id)
+                .await
+            {
+                Ok(_) => native_id,
+                Err(err) => {
+                    warn!(
+                        "resume_session failed for session {} (thread {}): {err}; creating fresh Codex thread",
+                        session.id, native_id
+                    );
+                    let created = state
+                        .codex_adapter
+                        .create_session(
+                            &runtime_id,
+                            CreateSessionReq {
+                                session_id: session.id.clone(),
+                                cwd: workspace.root_path.clone(),
+                                model: chosen_model.clone(),
+                                approval_policy: Some(settings.approval_policy.clone()),
+                                sandbox_mode: Some(settings.sandbox_mode.clone()),
+                            },
+                        )
+                        .await
+                        .map_err(map_err)?;
+                    state
+                        .db
+                        .update_session_native_id(&session.id, &created.native_session_id)
+                        .map_err(map_err)?;
+                    created.native_session_id
+                }
+            }
+        }
     } else {
         let created = state
             .codex_adapter
@@ -462,6 +570,22 @@ pub async fn agent_send_turn(
         .insert(session.id.clone(), runtime_id.clone());
 
     let task_id = Uuid::new_v4().to_string();
+    state
+        .db
+        .insert_task(&Task {
+            id: task_id.clone(),
+            session_id: session.id.clone(),
+            native_turn_id: None,
+            runtime_id: Some(runtime_id.clone()),
+            provider_id: Some(chosen_provider_id),
+            config_version: Some(config_version),
+            status: TaskStatus::Running,
+            error_message: None,
+            started_at: Utc::now().timestamp_millis(),
+            completed_at: None,
+        })
+        .map_err(map_err)?;
+
     let user_message = state
         .db
         .append_message(
@@ -474,38 +598,108 @@ pub async fn agent_send_turn(
         )
         .map_err(map_err)?;
 
-    let turn = state
+    state.active_tasks_by_session.write().await.insert(
+        session.id.clone(),
+        ActiveTaskRef {
+            task_id: task_id.clone(),
+            runtime_id: runtime_id.clone(),
+            native_turn_id: String::new(),
+        },
+    );
+
+    let first_attempt = state
         .codex_adapter
         .send_turn(
             &runtime_id,
             SendTurnReq {
                 session_id: session.id.clone(),
-                native_session_id,
+                native_session_id: native_session_id.clone(),
                 task_id: task_id.clone(),
-                prompt: input.prompt,
-                model: chosen_model,
-                reasoning_effort: chosen_effort,
+                prompt: input.prompt.clone(),
+                model: chosen_model.clone(),
+                reasoning_effort: chosen_effort.clone(),
             },
         )
-        .await
-        .map_err(map_err)?;
+        .await;
+
+    let turn_result = match first_attempt {
+        Ok(turn) => Ok(turn),
+        Err(err) if err.to_string().to_lowercase().contains("thread not found") => {
+            warn!(
+                "send_turn failed with stale thread {} for session {}; recreating thread and retrying once",
+                native_session_id, session.id
+            );
+            match state
+                .codex_adapter
+                .create_session(
+                    &runtime_id,
+                    CreateSessionReq {
+                        session_id: session.id.clone(),
+                        cwd: workspace.root_path.clone(),
+                        model: chosen_model.clone(),
+                        approval_policy: Some(settings.approval_policy.clone()),
+                        sandbox_mode: Some(settings.sandbox_mode.clone()),
+                    },
+                )
+                .await
+            {
+                Ok(created) => {
+                    native_session_id = created.native_session_id;
+                    let _ = state
+                        .db
+                        .update_session_native_id(&session.id, &native_session_id);
+                    state
+                        .native_to_orbit_session
+                        .write()
+                        .await
+                        .insert(native_session_id.clone(), session.id.clone());
+                    state
+                        .codex_adapter
+                        .send_turn(
+                            &runtime_id,
+                            SendTurnReq {
+                                session_id: session.id.clone(),
+                                native_session_id,
+                                task_id: task_id.clone(),
+                                prompt: input.prompt,
+                                model: chosen_model,
+                                reasoning_effort: chosen_effort,
+                            },
+                        )
+                        .await
+                }
+                Err(create_err) => Err(create_err),
+            }
+        }
+        Err(err) => Err(err),
+    };
+
+    let turn = match turn_result {
+        Ok(turn) => turn,
+        Err(err) => {
+            let err_msg = err.to_string();
+            state
+                .active_tasks_by_session
+                .write()
+                .await
+                .remove(&session.id);
+            let _ = state
+                .db
+                .update_task_status(&task_id, TaskStatus::Failed, Some(&err_msg));
+            let _ = state
+                .db
+                .update_session_status(&session.id, SessionStatus::Error);
+            return Err(err_msg);
+        }
+    };
 
     state.runtime_pool.increment_active_tasks(&runtime_id).await;
     let _ = state
         .db
+        .update_task_native_turn_id(&task_id, &turn.native_turn_id);
+    let _ = state
+        .db
         .update_session_status(&session.id, SessionStatus::Running);
-    let _ = state.db.insert_task(&Task {
-        id: task_id.clone(),
-        session_id: session.id.clone(),
-        native_turn_id: Some(turn.native_turn_id.clone()),
-        runtime_id: Some(runtime_id.clone()),
-        provider_id: Some(chosen_provider_id),
-        config_version: Some(config_version),
-        status: TaskStatus::Running,
-        error_message: None,
-        started_at: Utc::now().timestamp_millis(),
-        completed_at: None,
-    });
 
     state.active_tasks_by_session.write().await.insert(
         session.id.clone(),
@@ -572,6 +766,11 @@ pub async fn runtime_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<Runt
 pub async fn runtime_stop(state: State<'_, Arc<AppState>>, runtime_id: String) -> CmdResult<()> {
     state.codex_adapter.stop(&runtime_id).await.map_err(map_err)?;
     state.runtime_pool.remove(&runtime_id).await;
+    state
+        .session_runtime_map
+        .write()
+        .await
+        .retain(|_, rid| rid != &runtime_id);
     Ok(())
 }
 

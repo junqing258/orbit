@@ -8,6 +8,7 @@ import { Sidebar } from "@/features/workspace/Sidebar";
 import { ipc } from "@/lib/ipc/client";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chatStore";
+import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useUiStore } from "@/stores/uiStore";
@@ -70,16 +71,8 @@ export function App() {
           addApproval(req);
           updateSessionStatus(req.sessionId, "waiting_approval");
         }),
-        ipc.onTaskStatusChanged(({ sessionId, status, errorMessage }) => {
-          updateSessionStatus(
-            sessionId,
-            status === "failed"
-              ? "error"
-              : status === "running"
-                ? "running"
-                : "idle",
-          );
-          if (errorMessage) setError(errorMessage);
+        ipc.onTaskStatusChanged((event) => {
+          void useMessageQueueStore.getState().handleTaskStatus(event);
         }),
         ipc.onProviderRefreshed(({ providers, ccswitchDetected }) => {
           applyRefreshed(providers, ccswitchDetected);

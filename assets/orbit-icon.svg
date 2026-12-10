@@ -1,109 +1,108 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <!-- Deep warm-obsidian twilight squircle -->
+    <!-- Crisp light warm-white ceramic squircle tile -->
     <linearGradient id="tile-bg" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#26202B"/>
-      <stop offset="52%" stop-color="#17141C"/>
-      <stop offset="100%" stop-color="#0E0C12"/>
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="58%" stop-color="#FFF9F5"/>
+      <stop offset="100%" stop-color="#FFEDE3"/>
     </linearGradient>
 
-    <!-- Warm ember halo behind the fox -->
-    <radialGradient id="ambient-glow" cx="512" cy="485" r="350" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FF6038" stop-opacity="0.32"/>
-      <stop offset="56%" stop-color="#D92E20" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#0E0C12" stop-opacity="0"/>
+    <!-- Gentle warm sunrise halo behind fox so snowy cheeks & tail tip pop cleanly -->
+    <radialGradient id="ambient-glow" cx="512" cy="520" r="345" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF7F58" stop-opacity="0.22"/>
+      <stop offset="58%" stop-color="#FFA585" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#FFEDE3" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Luminous orbital ring arc -->
+    <!-- Refined coral-vermilion orbital ring -->
     <linearGradient id="orbit-arc" x1="165" y1="620" x2="855" y2="270" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FF8E66" stop-opacity="0.16"/>
-      <stop offset="32%" stop-color="#FF7852" stop-opacity="0.62"/>
-      <stop offset="76%" stop-color="#FFBF7D" stop-opacity="0.80"/>
-      <stop offset="100%" stop-color="#FFE6AD" stop-opacity="0.20"/>
+      <stop offset="0%" stop-color="#E63928" stop-opacity="0.10"/>
+      <stop offset="32%" stop-color="#E83E27" stop-opacity="0.44"/>
+      <stop offset="76%" stop-color="#F7633B" stop-opacity="0.54"/>
+      <stop offset="100%" stop-color="#FF9062" stop-opacity="0.14"/>
     </linearGradient>
 
     <!-- Vibrant red-fox coat gradient -->
     <linearGradient id="fox-fur" x1="512" y1="220" x2="512" y2="675" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FF6B42"/>
-      <stop offset="42%" stop-color="#EC3F26"/>
-      <stop offset="100%" stop-color="#C62219"/>
+      <stop offset="0%" stop-color="#FF6842"/>
+      <stop offset="44%" stop-color="#EA3D26"/>
+      <stop offset="100%" stop-color="#C42119"/>
     </linearGradient>
 
-    <!-- Outer ear fur with rich crimson depth -->
+    <!-- Outer ear fur -->
     <linearGradient id="ear-fur-l" x1="278" y1="175" x2="435" y2="390" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FF5E3A"/>
-      <stop offset="55%" stop-color="#E73923"/>
-      <stop offset="100%" stop-color="#C42119"/>
+      <stop offset="0%" stop-color="#F75232"/>
+      <stop offset="100%" stop-color="#C6221A"/>
     </linearGradient>
     <linearGradient id="ear-fur-r" x1="746" y1="175" x2="589" y2="390" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FF5E3A"/>
-      <stop offset="55%" stop-color="#E73923"/>
-      <stop offset="100%" stop-color="#C42119"/>
+      <stop offset="0%" stop-color="#F75232"/>
+      <stop offset="100%" stop-color="#C6221A"/>
     </linearGradient>
 
-    <!-- Rich burgundy-crimson ear tip accent (clearly distinct from obsidian background) -->
+    <!-- Classic deep espresso-crimson red fox ear tips (crisp on warm-white tile) -->
     <linearGradient id="ear-tip-l" x1="276" y1="175" x2="345" y2="255" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#9A1B1E"/>
-      <stop offset="100%" stop-color="#6E1117"/>
+      <stop offset="0%" stop-color="#2E181B"/>
+      <stop offset="100%" stop-color="#4A1A1D"/>
     </linearGradient>
     <linearGradient id="ear-tip-r" x1="748" y1="175" x2="679" y2="255" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#9A1B1E"/>
-      <stop offset="100%" stop-color="#6E1117"/>
+      <stop offset="0%" stop-color="#2E181B"/>
+      <stop offset="100%" stop-color="#4A1A1D"/>
     </linearGradient>
 
-    <!-- Inner ear warm blush-cream -->
+    <!-- Inner ear soft blush-cream -->
     <linearGradient id="ear-inner" x1="512" y1="238" x2="512" y2="396" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFEAD9"/>
-      <stop offset="100%" stop-color="#FFC5A8"/>
+      <stop offset="100%" stop-color="#FFC2A6"/>
     </linearGradient>
 
-    <!-- Forehead sunlit volume highlight -->
+    <!-- Forehead sunlit highlight -->
     <radialGradient id="forehead-sheen" cx="512" cy="356" r="162" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FF9C73" stop-opacity="0.58"/>
-      <stop offset="100%" stop-color="#FF6B42" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#FF9A72" stop-opacity="0.56"/>
+      <stop offset="100%" stop-color="#FF6842" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Crisp snowy-cream cheeks & muzzle -->
-    <linearGradient id="cheek-cream" x1="512" y1="480" x2="512" y2="672" gradientUnits="userSpaceOnUse">
+    <!-- Snowy cheeks & muzzle with subtle warm underside shading for crisp contrast -->
+    <linearGradient id="cheek-cream" x1="512" y1="485" x2="512" y2="672" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="72%" stop-color="#FFF7F2"/>
-      <stop offset="100%" stop-color="#F6DDD0"/>
+      <stop offset="68%" stop-color="#FFF7F2"/>
+      <stop offset="100%" stop-color="#F2D7C8"/>
     </linearGradient>
 
     <!-- Tucked chest under chin -->
     <linearGradient id="chest-fur" x1="512" y1="600" x2="512" y2="758" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#AB1A14"/>
-      <stop offset="55%" stop-color="#D62A1E"/>
+      <stop offset="0%" stop-color="#AC1A14"/>
+      <stop offset="55%" stop-color="#D72A1E"/>
       <stop offset="100%" stop-color="#E73D26"/>
     </linearGradient>
 
     <!-- Fluffy sweeping orbital tail -->
     <linearGradient id="tail-fur" x1="278" y1="736" x2="812" y2="572" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#C9221A"/>
-      <stop offset="36%" stop-color="#EC3F26"/>
-      <stop offset="76%" stop-color="#FF663F"/>
-      <stop offset="100%" stop-color="#FF8359"/>
+      <stop offset="0%" stop-color="#C8221A"/>
+      <stop offset="36%" stop-color="#EB3E26"/>
+      <stop offset="76%" stop-color="#FF643E"/>
+      <stop offset="100%" stop-color="#FF8158"/>
     </linearGradient>
 
-    <!-- Snowy pointed tail tip -->
-    <linearGradient id="tail-tip" x1="722" y1="526" x2="814" y2="725" gradientUnits="userSpaceOnUse">
+    <!-- Snowy pointed tail tip with subtle warm contour shading -->
+    <linearGradient id="tail-tip" x1="726" y1="530" x2="812" y2="725" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#F7E1D4"/>
+      <stop offset="65%" stop-color="#FFF6F0"/>
+      <stop offset="100%" stop-color="#F0D4C4"/>
     </linearGradient>
 
-    <!-- Golden-coral satellite orb -->
-    <radialGradient id="sat-orb" cx="804" cy="264" r="26" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFF4D4"/>
-      <stop offset="45%" stop-color="#FFBC6B"/>
-      <stop offset="100%" stop-color="#F26336"/>
+    <!-- Orbiting coral-vermilion planet dot -->
+    <radialGradient id="sat-orb" cx="803" cy="264" r="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFB18E"/>
+      <stop offset="48%" stop-color="#F24B2E"/>
+      <stop offset="100%" stop-color="#C8221A"/>
     </radialGradient>
 
-    <!-- Soft shadows for sculpted depth -->
+    <!-- Soft warm contact shadows -->
     <filter id="fox-shadow" x="-15%" y="-15%" width="130%" height="135%">
-      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.46"/>
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#9E2B1C" flood-opacity="0.22"/>
     </filter>
     <filter id="head-shadow" x="-15%" y="-15%" width="130%" height="140%">
-      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#6B100C" flood-opacity="0.34"/>
+      <feDropShadow dx="0" dy="9" stdDeviation="9" flood-color="#8A1B12" flood-opacity="0.24"/>
     </filter>
 
     <clipPath id="clip-tile">
@@ -142,24 +141,19 @@
     </clipPath>
   </defs>
 
-  <!-- Squircle Tile -->
+  <!-- Crisp Light Warm-White Squircle Tile -->
   <path d="M 924.00,512.00 L 923.92,609.43 L 923.66,642.02 L 923.24,665.90 L 922.64,685.42 L 921.88,702.20 L 920.94,717.05 L 919.84,730.46 L 918.56,742.72 L 917.10,754.04 L 915.47,764.57 L 913.67,774.43 L 911.69,783.68 L 909.53,792.41 L 907.18,800.66 L 904.66,808.48 L 901.95,815.91 L 899.04,822.96 L 895.95,829.68 L 892.66,836.08 L 889.18,842.17 L 885.49,847.98 L 881.59,853.51 L 877.48,858.79 L 873.15,863.82 L 868.60,868.60 L 863.82,873.15 L 858.79,877.48 L 853.51,881.59 L 847.98,885.49 L 842.17,889.18 L 836.08,892.66 L 829.68,895.95 L 822.96,899.04 L 815.91,901.95 L 808.48,904.66 L 800.66,907.18 L 792.41,909.53 L 783.68,911.69 L 774.43,913.67 L 764.57,915.47 L 754.04,917.10 L 742.72,918.56 L 730.46,919.84 L 717.05,920.94 L 702.20,921.88 L 685.42,922.64 L 665.90,923.24 L 642.02,923.66 L 609.43,923.92 L 512.00,924.00 L 414.57,923.92 L 381.98,923.66 L 358.10,923.24 L 338.58,922.64 L 321.80,921.88 L 306.95,920.94 L 293.54,919.84 L 281.28,918.56 L 269.96,917.10 L 259.43,915.47 L 249.57,913.67 L 240.32,911.69 L 231.59,909.53 L 223.34,907.18 L 215.52,904.66 L 208.09,901.95 L 201.04,899.04 L 194.32,895.95 L 187.92,892.66 L 181.83,889.18 L 176.02,885.49 L 170.49,881.59 L 165.21,877.48 L 160.18,873.15 L 155.40,868.60 L 150.85,863.82 L 146.52,858.79 L 142.41,853.51 L 138.51,847.98 L 134.82,842.17 L 131.34,836.08 L 128.05,829.68 L 124.96,822.96 L 122.05,815.91 L 119.34,808.48 L 116.82,800.66 L 114.47,792.41 L 112.31,783.68 L 110.33,774.43 L 108.53,764.57 L 106.90,754.04 L 105.44,742.72 L 104.16,730.46 L 103.06,717.05 L 102.12,702.20 L 101.36,685.42 L 100.76,665.90 L 100.34,642.02 L 100.08,609.43 L 100.00,512.00 L 100.08,414.57 L 100.34,381.98 L 100.76,358.10 L 101.36,338.58 L 102.12,321.80 L 103.06,306.95 L 104.16,293.54 L 105.44,281.28 L 106.90,269.96 L 108.53,259.43 L 110.33,249.57 L 112.31,240.32 L 114.47,231.59 L 116.82,223.34 L 119.34,215.52 L 122.05,208.09 L 124.96,201.04 L 128.05,194.32 L 131.34,187.92 L 134.82,181.83 L 138.51,176.02 L 142.41,170.49 L 146.52,165.21 L 150.85,160.18 L 155.40,155.40 L 160.18,150.85 L 165.21,146.52 L 170.49,142.41 L 176.02,138.51 L 181.83,134.82 L 187.92,131.34 L 194.32,128.05 L 201.04,124.96 L 208.09,122.05 L 215.52,119.34 L 223.34,116.82 L 231.59,114.47 L 240.32,112.31 L 249.57,110.33 L 259.43,108.53 L 269.96,106.90 L 281.28,105.44 L 293.54,104.16 L 306.95,103.06 L 321.80,102.12 L 338.58,101.36 L 358.10,100.76 L 381.98,100.34 L 414.57,100.08 L 512.00,100.00 L 609.43,100.08 L 642.02,100.34 L 665.90,100.76 L 685.42,101.36 L 702.20,102.12 L 717.05,103.06 L 730.46,104.16 L 742.72,105.44 L 754.04,106.90 L 764.57,108.53 L 774.43,110.33 L 783.68,112.31 L 792.41,114.47 L 800.66,116.82 L 808.48,119.34 L 815.91,122.05 L 822.96,124.96 L 829.68,128.05 L 836.08,131.34 L 842.17,134.82 L 847.98,138.51 L 853.51,142.41 L 858.79,146.52 L 863.82,150.85 L 868.60,155.40 L 873.15,160.18 L 877.48,165.21 L 881.59,170.49 L 885.49,176.02 L 889.18,181.83 L 892.66,187.92 L 895.95,194.32 L 899.04,201.04 L 901.95,208.09 L 904.66,215.52 L 907.18,223.34 L 909.53,231.59 L 911.69,240.32 L 913.67,249.57 L 915.47,259.43 L 917.10,269.96 L 918.56,281.28 L 919.84,293.54 L 920.94,306.95 L 921.88,321.80 L 922.64,338.58 L 923.24,358.10 L 923.66,381.98 L 923.92,414.57 Z" fill="url(#tile-bg)"/>
 
   <g clip-path="url(#clip-tile)">
-    <!-- Subtle warm radial glow behind fox -->
-    <circle cx="512" cy="485" r="350" fill="url(#ambient-glow)"/>
-
-    <!-- Tiny ambient starlight dots -->
-    <circle cx="206" cy="244" r="7.5" fill="#FFE8CC" opacity="0.48"/>
-    <circle cx="822" cy="744" r="6" fill="#FFA07A" opacity="0.42"/>
-    <circle cx="222" cy="774" r="5" fill="#FFE8CC" opacity="0.30"/>
+    <!-- Soft warm halo behind fox -->
+    <circle cx="512" cy="520" r="345" fill="url(#ambient-glow)"/>
 
     <!-- Sleek tilted orbital ring behind fox -->
     <g transform="rotate(-24 512 518)">
       <ellipse cx="512" cy="518" rx="358" ry="150" fill="none" stroke="url(#orbit-arc)" stroke-width="15" stroke-linecap="round"/>
     </g>
 
-    <!-- Orbiting golden-coral planet dot at upper right -->
+    <!-- Orbiting satellite dot at upper right -->
     <circle cx="810" cy="272" r="22" fill="url(#sat-orb)"/>
 
     <!-- Little Red Fox Character -->
@@ -170,7 +164,7 @@
                C 374,638 386,712 442,744
                C 486,766 544,764 590,738
                C 632,714 644,650 622,596 Z" fill="url(#chest-fur)"/>
-      <path d="M 462,644 C 458,690 482,728 512,732 C 542,728 566,690 562,644 Z" fill="#FFF4EC" opacity="0.96"/>
+      <path d="M 462,644 C 458,690 482,728 512,732 C 542,728 566,690 562,644 Z" fill="#FFF6F0" opacity="0.96"/>
 
       <!-- Sweeping fluffy orbital tail -->
       <path d="M 382,608
@@ -184,9 +178,9 @@
                C 394,720 374,684 382,646
                C 386,626 392,614 382,608 Z" fill="url(#tail-fur)"/>
 
-      <!-- Tail highlight & organic fur transition to snowy pointed tip -->
+      <!-- Tail highlight & organic snowy pointed tip -->
       <g clip-path="url(#clip-tail)">
-        <path d="M 326,770 C 432,838 602,834 714,760" fill="none" stroke="#FF9168" stroke-width="26" stroke-linecap="round" opacity="0.24"/>
+        <path d="M 326,770 C 432,838 602,834 714,760" fill="none" stroke="#FF926A" stroke-width="24" stroke-linecap="round" opacity="0.22"/>
         <path d="M 678,644
                  C 696,658 712,650 724,664
                  C 734,678 724,696 742,708
@@ -194,6 +188,17 @@
                  L 864,696 L 854,492 L 716,492 Z"
               fill="url(#tail-tip)"/>
       </g>
+      <!-- Delicate warm edge contour on tail so snowy tip reads crisply on warm-white tile -->
+      <path d="M 382,608
+               C 298,636 254,704 298,768
+               C 348,840 498,870 632,834
+               C 742,804 818,718 818,610
+               C 818,574 805,542 785,526
+               C 776,558 750,582 722,606
+               C 692,632 674,668 644,696
+               C 598,738 514,752 444,734
+               C 394,720 374,684 382,646
+               C 386,626 392,614 382,608 Z" fill="none" stroke="#D9A894" stroke-width="3.5" stroke-opacity="0.48"/>
 
       <!-- Head & Ears -->
       <g filter="url(#head-shadow)">
@@ -201,8 +206,6 @@
         <path d="M 306,424 C 274,344 264,252 286,192 C 292,175 310,171 329,182 C 388,215 438,268 468,326 Z" fill="url(#ear-fur-l)"/>
         <g clip-path="url(#clip-ear-l)">
           <path d="M 244,154 L 382,154 L 336,238 C 306,244 278,258 250,278 Z" fill="url(#ear-tip-l)"/>
-          <!-- Crisp warm top rim on ear tip so silhouette always pops on dark tile -->
-          <path d="M 284,196 C 292,176 310,172 330,183" fill="none" stroke="#FF8C66" stroke-width="6" stroke-linecap="round" opacity="0.55"/>
         </g>
         <path d="M 332,392 C 310,336 302,280 316,242 C 320,232 330,230 340,236 C 378,260 410,296 430,340 C 394,350 360,368 332,392 Z"
               fill="url(#ear-inner)"/>
@@ -211,7 +214,6 @@
         <path d="M 718,424 C 750,344 760,252 738,192 C 732,175 714,171 695,182 C 636,215 586,268 556,326 Z" fill="url(#ear-fur-r)"/>
         <g clip-path="url(#clip-ear-r)">
           <path d="M 780,154 L 642,154 L 688,238 C 718,244 746,258 774,278 Z" fill="url(#ear-tip-r)"/>
-          <path d="M 740,196 C 732,176 714,172 694,183" fill="none" stroke="#FF8C66" stroke-width="6" stroke-linecap="round" opacity="0.55"/>
         </g>
         <path d="M 692,392 C 714,336 722,280 708,242 C 704,232 694,230 684,236 C 646,260 614,296 594,340 C 630,350 664,368 692,392 Z"
               fill="url(#ear-inner)"/>
@@ -248,6 +250,10 @@
           <ellipse cx="660" cy="564" rx="35" ry="17" fill="#FF6E54" opacity="0.24"/>
         </g>
 
+        <!-- Whisper-thin warm contour along lower white cheeks for crisp light-tile readability -->
+        <path d="M 764,518 C 772,530 766,544 750,552 C 702,575 650,606 604,636 C 568,659 538,672 512,672 C 486,672 456,659 420,636 C 374,606 322,575 274,552 C 258,544 252,530 260,518"
+              fill="none" stroke="#DBA995" stroke-width="3.5" stroke-linecap="round" stroke-opacity="0.52"/>
+
         <!-- Bright, smart, expressive eyes -->
         <g>
           <ellipse cx="416" cy="486" rx="30" ry="35" transform="rotate(-7 416 486)" fill="#1B1115"/>
@@ -276,6 +282,6 @@
     </g>
   </g>
 
-  <!-- Refined luminous hairline border on squircle -->
-  <path d="M 921.50,512.00 L 921.42,608.84 L 921.16,641.23 L 920.74,664.97 L 920.15,684.36 L 919.39,701.04 L 918.46,715.81 L 917.36,729.13 L 916.09,741.32 L 914.64,752.57 L 913.03,763.04 L 911.23,772.83 L 909.26,782.03 L 907.11,790.71 L 904.79,798.91 L 902.28,806.68 L 899.58,814.06 L 896.70,821.08 L 893.62,827.75 L 890.35,834.11 L 886.89,840.17 L 883.22,845.94 L 879.35,851.44 L 875.26,856.69 L 870.96,861.68 L 866.44,866.44 L 861.68,870.96 L 856.69,875.26 L 851.44,879.35 L 845.94,883.22 L 840.17,886.89 L 834.11,890.35 L 827.75,893.62 L 821.08,896.70 L 814.06,899.58 L 806.68,902.28 L 798.91,904.79 L 790.71,907.11 L 782.03,909.26 L 772.83,911.23 L 763.04,913.03 L 752.57,914.64 L 741.32,916.09 L 729.13,917.36 L 715.81,918.46 L 701.04,919.39 L 684.36,920.15 L 664.97,920.74 L 641.23,921.16 L 608.84,921.42 L 512.00,921.50 L 415.16,921.42 L 382.77,921.16 L 359.03,920.74 L 339.64,920.15 L 322.96,919.39 L 308.19,918.46 L 294.87,917.36 L 282.68,916.09 L 271.43,914.64 L 260.96,913.03 L 251.17,911.23 L 241.97,909.26 L 233.29,907.11 L 225.09,904.79 L 217.32,902.28 L 209.94,899.58 L 202.92,896.70 L 196.25,893.62 L 189.89,890.35 L 183.83,886.89 L 178.06,883.22 L 172.56,879.35 L 167.31,875.26 L 162.32,870.96 L 157.56,866.44 L 153.04,861.68 L 148.74,856.69 L 144.65,851.44 L 140.78,845.94 L 137.11,840.17 L 133.65,834.11 L 130.38,827.75 L 127.30,821.08 L 124.42,814.06 L 121.72,806.68 L 119.21,798.91 L 116.89,790.71 L 114.74,782.03 L 112.77,772.83 L 110.97,763.04 L 109.36,752.57 L 107.91,741.32 L 106.64,729.13 L 105.54,715.81 L 104.61,701.04 L 103.85,684.36 L 103.26,664.97 L 102.84,641.23 L 102.58,608.84 L 102.50,512.00 L 102.58,415.16 L 102.84,382.77 L 103.26,359.03 L 103.85,339.64 L 104.61,322.96 L 105.54,308.19 L 106.64,294.87 L 107.91,282.68 L 109.36,271.43 L 110.97,260.96 L 112.77,251.17 L 114.74,241.97 L 116.89,233.29 L 119.21,225.09 L 121.72,217.32 L 124.42,209.94 L 127.30,202.92 L 130.38,196.25 L 133.65,189.89 L 137.11,183.83 L 140.78,178.06 L 144.65,172.56 L 148.74,167.31 L 153.04,162.32 L 157.56,157.56 L 162.32,153.04 L 167.31,148.74 L 172.56,144.65 L 178.06,140.78 L 183.83,137.11 L 189.89,133.65 L 196.25,130.38 L 202.92,127.30 L 209.94,124.42 L 217.32,121.72 L 225.09,119.21 L 233.29,116.89 L 241.97,114.74 L 251.17,112.77 L 260.96,110.97 L 271.43,109.36 L 282.68,107.91 L 294.87,106.64 L 308.19,105.54 L 322.96,104.61 L 339.64,103.85 L 359.03,103.26 L 382.77,102.84 L 415.16,102.58 L 512.00,102.50 L 608.84,102.58 L 641.23,102.84 L 664.97,103.26 L 684.36,103.85 L 701.04,104.61 L 715.81,105.54 L 729.13,106.64 L 741.32,107.91 L 752.57,109.36 L 763.04,110.97 L 772.83,112.77 L 782.03,114.74 L 790.71,116.89 L 798.91,119.21 L 806.68,121.72 L 814.06,124.42 L 821.08,127.30 L 827.75,130.38 L 834.11,133.65 L 840.17,137.11 L 845.94,140.78 L 851.44,144.65 L 856.69,148.74 L 861.68,153.04 L 866.44,157.56 L 870.96,162.32 L 875.26,167.31 L 879.35,172.56 L 883.22,178.06 L 886.89,183.83 L 890.35,189.89 L 893.62,196.25 L 896.70,202.92 L 899.58,209.94 L 902.28,217.32 L 904.79,225.09 L 907.11,233.29 L 909.26,241.97 L 911.23,251.17 L 913.03,260.96 L 914.64,271.43 L 916.09,282.68 L 917.36,294.87 L 918.46,308.19 L 919.39,322.96 L 920.15,339.64 L 920.74,359.03 L 921.16,382.77 L 921.42,415.16 Z" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="4"/>
+  <!-- Crisp warm hairline border -->
+  <path d="M 921.50,512.00 L 921.42,608.84 L 921.16,641.23 L 920.74,664.97 L 920.15,684.36 L 919.39,701.04 L 918.46,715.81 L 917.36,729.13 L 916.09,741.32 L 914.64,752.57 L 913.03,763.04 L 911.23,772.83 L 909.26,782.03 L 907.11,790.71 L 904.79,798.91 L 902.28,806.68 L 899.58,814.06 L 896.70,821.08 L 893.62,827.75 L 890.35,834.11 L 886.89,840.17 L 883.22,845.94 L 879.35,851.44 L 875.26,856.69 L 870.96,861.68 L 866.44,866.44 L 861.68,870.96 L 856.69,875.26 L 851.44,879.35 L 845.94,883.22 L 840.17,886.89 L 834.11,890.35 L 827.75,893.62 L 821.08,896.70 L 814.06,899.58 L 806.68,902.28 L 798.91,904.79 L 790.71,907.11 L 782.03,909.26 L 772.83,911.23 L 763.04,913.03 L 752.57,914.64 L 741.32,916.09 L 729.13,917.36 L 715.81,918.46 L 701.04,919.39 L 684.36,920.15 L 664.97,920.74 L 641.23,921.16 L 608.84,921.42 L 512.00,921.50 L 415.16,921.42 L 382.77,921.16 L 359.03,920.74 L 339.64,920.15 L 322.96,919.39 L 308.19,918.46 L 294.87,917.36 L 282.68,916.09 L 271.43,914.64 L 260.96,913.03 L 251.17,911.23 L 241.97,909.26 L 233.29,907.11 L 225.09,904.79 L 217.32,902.28 L 209.94,899.58 L 202.92,896.70 L 196.25,893.62 L 189.89,890.35 L 183.83,886.89 L 178.06,883.22 L 172.56,879.35 L 167.31,875.26 L 162.32,870.96 L 157.56,866.44 L 153.04,861.68 L 148.74,856.69 L 144.65,851.44 L 140.78,845.94 L 137.11,840.17 L 133.65,834.11 L 130.38,827.75 L 127.30,821.08 L 124.42,814.06 L 121.72,806.68 L 119.21,798.91 L 116.89,790.71 L 114.74,782.03 L 112.77,772.83 L 110.97,763.04 L 109.36,752.57 L 107.91,741.32 L 106.64,729.13 L 105.54,715.81 L 104.61,701.04 L 103.85,684.36 L 103.26,664.97 L 102.84,641.23 L 102.58,608.84 L 102.50,512.00 L 102.58,415.16 L 102.84,382.77 L 103.26,359.03 L 103.85,339.64 L 104.61,322.96 L 105.54,308.19 L 106.64,294.87 L 107.91,282.68 L 109.36,271.43 L 110.97,260.96 L 112.77,251.17 L 114.74,241.97 L 116.89,233.29 L 119.21,225.09 L 121.72,217.32 L 124.42,209.94 L 127.30,202.92 L 130.38,196.25 L 133.65,189.89 L 137.11,183.83 L 140.78,178.06 L 144.65,172.56 L 148.74,167.31 L 153.04,162.32 L 157.56,157.56 L 162.32,153.04 L 167.31,148.74 L 172.56,144.65 L 178.06,140.78 L 183.83,137.11 L 189.89,133.65 L 196.25,130.38 L 202.92,127.30 L 209.94,124.42 L 217.32,121.72 L 225.09,119.21 L 233.29,116.89 L 241.97,114.74 L 251.17,112.77 L 260.96,110.97 L 271.43,109.36 L 282.68,107.91 L 294.87,106.64 L 308.19,105.54 L 322.96,104.61 L 339.64,103.85 L 359.03,103.26 L 382.77,102.84 L 415.16,102.58 L 512.00,102.50 L 608.84,102.58 L 641.23,102.84 L 664.97,103.26 L 684.36,103.85 L 701.04,104.61 L 715.81,105.54 L 729.13,106.64 L 741.32,107.91 L 752.57,109.36 L 763.04,110.97 L 772.83,112.77 L 782.03,114.74 L 790.71,116.89 L 798.91,119.21 L 806.68,121.72 L 814.06,124.42 L 821.08,127.30 L 827.75,130.38 L 834.11,133.65 L 840.17,137.11 L 845.94,140.78 L 851.44,144.65 L 856.69,148.74 L 861.68,153.04 L 866.44,157.56 L 870.96,162.32 L 875.26,167.31 L 879.35,172.56 L 883.22,178.06 L 886.89,183.83 L 890.35,189.89 L 893.62,196.25 L 896.70,202.92 L 899.58,209.94 L 902.28,217.32 L 904.79,225.09 L 907.11,233.29 L 909.26,241.97 L 911.23,251.17 L 913.03,260.96 L 914.64,271.43 L 916.09,282.68 L 917.36,294.87 L 918.46,308.19 L 919.39,322.96 L 920.15,339.64 L 920.74,359.03 L 921.16,382.77 L 921.42,415.16 Z" fill="none" stroke="#E8D8CE" stroke-width="4"/>
 </svg>

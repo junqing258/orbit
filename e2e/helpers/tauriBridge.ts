@@ -1,0 +1,485 @@
+import type { Page } from "@playwright/test";
+
+export interface E2ESeedOptions {
+  /** Number of historical messages to pre-populate into the initial session (for virtual list testing). */
+  seedMessageCount?: number;
+  /** Directory returned when clicking "添加本地项目". */
+  nextPickedDirectory?: string;
+}
+
+/**
+ * Installs a faithful Tauri v2 IPC runtime (`__TAURI_INTERNALS__`) inside the page
+ * before the app boots, backed by an in-memory Orbit backend state machine.
+ *
+ * Also exposes `window.__ORBIT_E2E__` so Playwright specs can emit asynchronous backend events
+ * (`provider:config_refreshed`, `agent:stream_batch`, `agent:approval_requested`, etc.)
+ * and assert exact command calls.
+ */
+export async function installOrbitTauriE2E(
+  page: Page,
+  options: E2ESeedOptions = {},
+) {
+  await page.addInitScript((opts: E2ESeedOptions) => {
+    let callbackSeq = 1;
+    let idSeq = 1;
+    const callbacks = new Map<number, (payload: unknown) => void>();
+    const eventListeners = new Map<string, Map<number, number>>();
+
+    const now = Date.now();
+    const workspaces = [
+      {
+        id: "ws-orbit",
+        name: "orbit",
+        rootPath: "/Users/dev/orbit",
+        createdAt: now,
+        updatedAt: now,
+        lastOpenedAt: now,
+      },
+    ];
+
+    const sessionsByWorkspace: Record<string, Array<Record<string, unknown>>> = {
+      "ws-orbit": [
+        {
+          id: "sess-initial",
+          workspaceId: "ws-orbit",
+          nativeSessionId: "thread-e2e-1",
+          agentType: "codex",
+          providerId: "ccswitch:openrouter",
+          model: "gpt-5.3-codex",
+          reasoningEffort: "medium",
+          title: "初始研发会话",
+          status: "idle",
+          isArchived: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    };
+
+    const messagesBySession: Record<string, Array<Record<string, unknown>>> = {
+      "sess-initial": [],
+    };
+
+    if (opts.seedMessageCount && opts.seedMessageCount > 0) {
+      for (let i = 1; i <= opts.seedMessageCount; i++) {
+        messagesBySession["sess-initial"].push({
+          id: `seed-msg-${i}`,
+          sessionId: "sess-initial",
+          taskId: null,
+          nativeItemId: `seed-msg-${i}`,
+          seq: i,
+          role: i % 2 === 0 ? "assistant" : "user",
+          msgType: "text",
+          content: { text: `历史压测消息 #${i} — 用于验证虚拟滚动性能` },
+          createdAt: now + i,
+        });
+      }
+    }
+
+    let providers = [
+      {
+        id: "ccswitch:openrouter",
+        name: "OpenRouter",
+        source: "ccswitch",
+        agentType: "codex",
+        baseUrl: "https://openrouter.ai/api/v1",
+        credentialRef: "ccswitch:readonly:openrouter",
+        hasCredential: true,
+        defaultModel: "gpt-5.3-codex",
+        configVersion: "v1a2b3c",
+        enabled: true,
+        updatedAt: now,
+      },
+      {
+        id: "ccswitch:relay",
+        name: "Backup Relay",
+        source: "ccswitch",
+        agentType: "codex",
+        baseUrl: "https://relay.example.com/v1",
+        credentialRef: "ccswitch:readonly:relay",
+        hasCredential: true,
+        defaultModel: "gpt-5.3-codex",
+        configVersion: "v9z8y7x",
+        enabled: true,
+        updatedAt: now,
+      },
+    ];
+
+    const settings: Record<string, unknown> = {
+      codexPath: null,
+      defaultProviderId: "ccswitch:openrouter",
+      defaultModel: "gpt-5.3-codex",
+      defaultReasoningEffort: "medium",
+      approvalPolicy: "on-request",
+      sandboxMode: "workspace-write",
+      theme: "dark",
+    };
+
+    const runtimes = [
+      {
+        id: "rt-e2e-1",
+        agentType: "codex",
+        providerId: "ccswitch:openrouter",
+        configVersion: "v1a2b3c",
+        processId: 42420,
+        status: "ready",
+        activeTasks: 0,
+        createdAt: now,
+        lastActiveAt: now,
+      },
+    ];
+
+    const pendingApprovals = new Map<
+      string,
+      { sessionId: string; taskId: string }
+    >();
+    const commandLog: Array<{ cmd: string; args: unknown }> = [];
+
+    function emitEvent(event: string, payload: unknown) {
+      const map = eventListeners.get(event);
+      if (!map) return;
+      for (const [eventId, cbId] of map.entries()) {
+        const fn = callbacks.get(cbId);
+        if (fn) {
+          fn({ event, id: eventId, payload });
+        }
+      }
+    }
+
+    async function handleInvoke(
+      cmd: string,
+      args: Record<string, unknown> = {},
+    ): Promise<unknown> {
+      commandLog.push({ cmd, args });
+
+      switch (cmd) {
+        case "plugin:event|listen": {
+          const eventName = String(args.event);
+          const handlerId = Number(args.handler);
+          const eventId = callbackSeq++;
+          let map = eventListeners.get(eventName);
+          if (!map) {
+            map = new Map();
+            eventListeners.set(eventName, map);
+          }
+          map.set(eventId, handlerId);
+          return eventId;
+        }
+        case "plugin:event|unlisten": {
+          const eventName = String(args.event);
+          const eventId = Number(args.eventId);
+          eventListeners.get(eventName)?.delete(eventId);
+          return null;
+        }
+        case "plugin:dialog|open": {
+          return opts.nextPickedDirectory ?? "/Users/dev/new-project";
+        }
+        case "workspace_list":
+          return [...workspaces];
+        case "workspace_add": {
+          const rootPath = String(args.rootPath);
+          const name =
+            (args.name as string | undefined) ??
+            rootPath.split("/").filter(Boolean).pop() ??
+            "Workspace";
+          const ws = {
+            id: `ws-${idSeq++}`,
+            name,
+            rootPath,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            lastOpenedAt: Date.now(),
+          };
+          workspaces.unshift(ws);
+          sessionsByWorkspace[ws.id] = [];
+          return ws;
+        }
+        case "workspace_remove": {
+          const idx = workspaces.findIndex((w) => w.id === args.id);
+          if (idx >= 0) workspaces.splice(idx, 1);
+          return null;
+        }
+        case "session_list": {
+          const wsId = String(args.workspaceId);
+          return [...(sessionsByWorkspace[wsId] ?? [])];
+        }
+        case "session_create": {
+          const wsId = String(args.workspaceId);
+          const count = (sessionsByWorkspace[wsId]?.length ?? 0) + 1;
+          const sess = {
+            id: `sess-${idSeq++}`,
+            workspaceId: wsId,
+            nativeSessionId: `thread-e2e-${idSeq}`,
+            agentType: "codex",
+            providerId: (args.providerId as string | null) ?? settings.defaultProviderId,
+            model: (args.model as string | null) ?? settings.defaultModel,
+            reasoningEffort: "medium",
+            title: (args.title as string | undefined) ?? `新会话 #${count}`,
+            status: "idle",
+            isArchived: false,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          };
+          sessionsByWorkspace[wsId] = [sess, ...(sessionsByWorkspace[wsId] ?? [])];
+          messagesBySession[sess.id] = [];
+          return sess;
+        }
+        case "session_get_messages": {
+          const sid = String(args.sessionId);
+          return [...(messagesBySession[sid] ?? [])];
+        }
+        case "provider_list":
+          return {
+            providers: [...providers],
+            ccswitchStatus: {
+              installed: true,
+              configDir: "/Users/dev/.cc-switch",
+              sourceFormat: "sqlite",
+              providerCount: providers.filter((p) => p.source === "ccswitch").length,
+              lastError: null,
+            },
+            defaultProviderId: settings.defaultProviderId,
+          };
+        case "provider_refresh": {
+          providers = providers.map((p) =>
+            p.id === "ccswitch:openrouter"
+              ? { ...p, configVersion: "v2refreshed" }
+              : p,
+          );
+          const payload = {
+            providers: [...providers],
+            ccswitchDetected: true,
+          };
+          emitEvent("provider:config_refreshed", payload);
+          return {
+            providers: [...providers],
+            ccswitchStatus: {
+              installed: true,
+              configDir: "/Users/dev/.cc-switch",
+              sourceFormat: "sqlite",
+              providerCount: providers.filter((p) => p.source === "ccswitch").length,
+              lastError: null,
+            },
+            defaultProviderId: settings.defaultProviderId,
+          };
+        }
+        case "provider_set_default": {
+          settings.defaultProviderId = args.providerId ?? null;
+          return { ...settings };
+        }
+        case "provider_upsert_custom": {
+          const input = args.input as Record<string, string>;
+          const created = {
+            id: `custom:${idSeq++}`,
+            name: input.name,
+            source: "custom",
+            agentType: "codex",
+            baseUrl: input.baseUrl,
+            credentialRef: `orbit:provider:custom:${idSeq}`,
+            hasCredential: Boolean(input.apiKey),
+            defaultModel: input.defaultModel ?? "gpt-5.3-codex",
+            configVersion: "vcustom1",
+            enabled: true,
+            updatedAt: Date.now(),
+          };
+          providers.push(created);
+          return created;
+        }
+        case "provider_test": {
+          return {
+            ok: true,
+            statusCode: 200,
+            latencyMs: 42,
+            message: "连接成功 (HTTP 200)",
+          };
+        }
+        case "provider_list_models": {
+          const pid = (args.providerId as string | null) ?? null;
+          const found = pid ? providers.find((p) => p.id === pid) : undefined;
+          const baseModel = found?.defaultModel ?? "gpt-5.3-codex";
+          return [
+            { id: baseModel, displayName: null, reasoningLevels: [] },
+            { id: "gpt-5.4", displayName: null, reasoningLevels: [] },
+            { id: "o3", displayName: null, reasoningLevels: [] },
+          ];
+        }
+        case "agent_send_turn": {
+          const input = args.input as Record<string, string>;
+          const sessionId = input.sessionId;
+          const prompt = input.prompt;
+          const taskId = `task-${idSeq++}`;
+          const itemId = `assistant-item-${idSeq++}`;
+          const list = (messagesBySession[sessionId] ??= []);
+
+          const userMessage = {
+            id: `user-msg-${idSeq++}`,
+            sessionId,
+            taskId,
+            nativeItemId: null,
+            seq: list.length + 1,
+            role: "user",
+            msgType: "text",
+            content: { text: prompt },
+            createdAt: Date.now(),
+          };
+          list.push(userMessage);
+
+          if (prompt.includes("[APPROVAL]")) {
+            const approvalId = `ap-${idSeq++}`;
+            pendingApprovals.set(approvalId, { sessionId, taskId });
+            setTimeout(() => {
+              emitEvent("agent:approval_requested", {
+                approvalId,
+                runtimeId: "rt-e2e-1",
+                sessionId,
+                taskId,
+                kind: "item/commandExecution/requestApproval",
+                summary: "pnpm test:rust",
+                detail: { command: "pnpm test:rust" },
+              });
+            }, 30);
+          } else {
+            const chunks = [
+              "### 诊断结果\n\n已分析项目结构，示例修复代码：\n\n",
+              "```rust\nfn orbit_ready() -> bool {\n    true\n}\n```\n",
+            ];
+            let fullText = "";
+            chunks.forEach((delta, idx) => {
+              setTimeout(() => {
+                fullText += delta;
+                emitEvent("agent:stream_batch", [
+                  {
+                    sessionId,
+                    taskId,
+                    itemId,
+                    kind: "text",
+                    delta,
+                  },
+                ]);
+                if (idx === chunks.length - 1) {
+                  list.push({
+                    id: itemId,
+                    sessionId,
+                    taskId,
+                    nativeItemId: itemId,
+                    seq: list.length + 1,
+                    role: "assistant",
+                    msgType: "text",
+                    content: { text: fullText },
+                    createdAt: Date.now(),
+                  });
+                  emitEvent("task:status_changed", {
+                    sessionId,
+                    taskId,
+                    status: "completed",
+                    errorMessage: null,
+                  });
+                }
+              }, 25 * (idx + 1));
+            });
+          }
+
+          return { taskId, runtimeId: "rt-e2e-1", userMessage };
+        }
+        case "agent_respond_approval": {
+          const approvalId = String(args.approvalId);
+          const decision = String(args.decision);
+          const ctx = pendingApprovals.get(approvalId);
+          pendingApprovals.delete(approvalId);
+          if (ctx) {
+            const itemId = `approved-item-${idSeq++}`;
+            emitEvent("agent:stream_batch", [
+              {
+                sessionId: ctx.sessionId,
+                taskId: ctx.taskId,
+                itemId,
+                kind: "text",
+                delta: `审批已处理：${decision}`,
+              },
+            ]);
+            emitEvent("task:status_changed", {
+              sessionId: ctx.sessionId,
+              taskId: ctx.taskId,
+              status: "completed",
+              errorMessage: null,
+            });
+          }
+          return null;
+        }
+        case "agent_interrupt_turn": {
+          emitEvent("task:status_changed", {
+            sessionId: args.sessionId,
+            taskId: "interrupted",
+            status: "interrupted",
+            errorMessage: null,
+          });
+          return null;
+        }
+        case "runtime_list":
+          return [...runtimes];
+        case "diff_workspace_status":
+          return [
+            { relPath: "src/App.tsx", statusCode: "M" },
+            { relPath: "crates/orbit-core/src/lib.rs", statusCode: "M" },
+          ];
+        case "diff_get_file_hunks":
+          return {
+            relPath: String(args.relPath),
+            changeType: "modified",
+            additions: 2,
+            deletions: 1,
+            hunks: [
+              {
+                header: "@@ -10,4 +10,5 @@",
+                lines: [
+                  { kind: "context", oldLine: 10, newLine: 10, content: "export function App() {" },
+                  { kind: "delete", oldLine: 11, newLine: null, content: "  const mode = 'legacy';" },
+                  { kind: "add", oldLine: null, newLine: 11, content: "  const mode = 'orbit-v2';" },
+                  { kind: "add", oldLine: null, newLine: 12, content: "  const fast = true;" },
+                ],
+              },
+            ],
+          };
+        case "settings_get":
+          return { ...settings };
+        case "settings_update": {
+          Object.assign(settings, args.settings ?? {});
+          return { ...settings };
+        }
+        case "codex_detect":
+          return {
+            found: true,
+            path: "/usr/local/bin/codex",
+            version: "codex-cli 0.175.0",
+            message: "已检测到可用 Codex CLI",
+          };
+        default:
+          throw new Error(`Unhandled E2E mock command: ${cmd}`);
+      }
+    }
+
+    const w = window as unknown as Record<string, unknown>;
+    w.isTauri = true;
+    w.__TAURI_INTERNALS__ = {
+      invoke: handleInvoke,
+      transformCallback: (cb: (payload: unknown) => void) => {
+        const id = callbackSeq++;
+        callbacks.set(id, cb);
+        return id;
+      },
+      unregisterCallback: (id: number) => {
+        callbacks.delete(id);
+      },
+      convertFileSrc: (filePath: string) => filePath,
+    };
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener: (event: string, eventId: number) => {
+        eventListeners.get(event)?.delete(eventId);
+      },
+    };
+    w.__ORBIT_E2E__ = {
+      emitEvent,
+      getCommandLog: () => commandLog,
+    };
+  }, options);
+}

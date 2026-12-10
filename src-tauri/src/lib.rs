@@ -76,6 +76,7 @@ pub fn run() {
             commands::provider_upsert_custom,
             commands::provider_delete_custom,
             commands::provider_test,
+            commands::provider_list_models,
             commands::agent_send_turn,
             commands::agent_interrupt_turn,
             commands::agent_respond_approval,

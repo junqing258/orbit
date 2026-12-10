@@ -26,6 +26,12 @@ export interface Workspace {
   lastOpenedAt: number;
 }
 
+export interface ProviderModel {
+  id: string;
+  displayName?: string | null;
+  reasoningLevels?: string[];
+}
+
 export interface Provider {
   id: string;
   name: string;
@@ -35,6 +41,7 @@ export interface Provider {
   credentialRef: string | null;
   hasCredential: boolean;
   defaultModel: string | null;
+  models?: ProviderModel[];
   configVersion: string;
   enabled: boolean;
   updatedAt: number;

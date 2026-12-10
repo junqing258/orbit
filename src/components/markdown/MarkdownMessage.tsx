@@ -116,12 +116,12 @@ const REHYPE_PLUGINS: Parameters<typeof ReactMarkdown>[0]["rehypePlugins"] = [
 function createMarkdownComponents(variant: "default" | "human"): Components {
   const inlineCodeClass =
     variant === "human"
-      ? "rounded-[4px] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[0.86em] text-ink"
-      : "rounded-[4px] bg-soft-cloud px-1.5 py-0.5 font-mono text-[0.86em] text-ink";
+      ? "rounded-[6px] bg-canvas px-1.5 py-0.5 font-mono text-[0.92em] text-ink [overflow-wrap:anywhere]"
+      : "rounded-[6px] bg-soft-cloud px-1.5 py-0.5 font-mono text-[0.92em] text-ink [overflow-wrap:anywhere]";
 
   return {
     p: ({ children }) => (
-      <p className="my-2 break-words leading-[1.65] first:mt-0 last:mb-0">
+      <p className="my-3 break-words leading-[1.8] first:mt-0 last:mb-0">
         {children}
       </p>
     ),
@@ -160,8 +160,8 @@ function createMarkdownComponents(variant: "default" | "human"): Components {
       return (
         <ul
           className={cn(
-            "my-2 space-y-1 first:mt-0 last:mb-0",
-            isTaskList ? "list-none pl-1" : "list-disc pl-5",
+            "my-3 space-y-1.5 first:mt-0 last:mb-0",
+            isTaskList ? "list-none pl-1" : "list-disc pl-7",
           )}
         >
           {children}
@@ -169,7 +169,7 @@ function createMarkdownComponents(variant: "default" | "human"): Components {
       );
     },
     ol: ({ children }) => (
-      <ol className="my-2 list-decimal space-y-1 pl-5 first:mt-0 last:mb-0">
+      <ol className="my-3 list-decimal space-y-1.5 pl-7 first:mt-0 last:mb-0">
         {children}
       </ol>
     ),
@@ -178,7 +178,7 @@ function createMarkdownComponents(variant: "default" | "human"): Components {
       return (
         <li
           className={cn(
-            "break-words leading-[1.6]",
+            "break-words leading-[1.8]",
             isTaskItem && "flex items-start gap-2",
           )}
         >
@@ -305,7 +305,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   return (
     <div
       className={cn(
-        "orbit-markdown min-w-0 text-[13.5px] tracking-[-0.005em]",
+        "orbit-markdown min-w-0 text-[15px] leading-[1.8] tracking-normal",
         className,
       )}
     >

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use orbit_core::{AgentType, OrbitError, Provider, ProviderSource, Result};
+use orbit_core::{AgentType, OrbitError, Provider, ProviderModel, ProviderSource, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -177,7 +177,7 @@ fn read_from_sqlite(db_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
         let (id, name, settings_raw, is_current) =
             row.map_err(|e| OrbitError::Provider(format!("decode cc-switch row failed: {e}")))?;
         let parsed: Value = serde_json::from_str(&settings_raw).unwrap_or(Value::Null);
-        let (base_url, default_model, api_key) = extract_codex_fields(&parsed);
+        let (base_url, default_model, api_key, models) = extract_codex_fields(&parsed);
         let version = compute_config_version(&base_url, default_model.as_deref(), api_key.as_deref());
 
         records.push(CcSwitchProviderRecord {
@@ -190,6 +190,7 @@ fn read_from_sqlite(db_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
                 credential_ref: Some(format!("ccswitch:readonly:{id}")),
                 has_credential: api_key.as_deref().map(|k| !k.is_empty()).unwrap_or(false),
                 default_model,
+                models,
                 config_version: version,
                 enabled: true,
                 updated_at: now,
@@ -231,7 +232,7 @@ fn read_from_json(json_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
                 .unwrap_or(id.as_str())
                 .to_string();
             let settings = entry.get("settingsConfig").unwrap_or(entry);
-            let (base_url, default_model, api_key) = extract_codex_fields(settings);
+            let (base_url, default_model, api_key, models) = extract_codex_fields(settings);
             let version =
                 compute_config_version(&base_url, default_model.as_deref(), api_key.as_deref());
 
@@ -245,6 +246,7 @@ fn read_from_json(json_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
                     credential_ref: Some(format!("ccswitch:readonly:{id}")),
                     has_credential: api_key.as_deref().map(|k| !k.is_empty()).unwrap_or(false),
                     default_model,
+                    models,
                     config_version: version,
                     enabled: true,
                     updated_at: now,
@@ -258,9 +260,146 @@ fn read_from_json(json_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
     Ok(records)
 }
 
-/// Extracts `base_url`, `default_model`, and `api_key` from CC Switch Codex settingsConfig
-/// (supports `{ auth: { OPENAI_API_KEY }, config: "<toml string>" }` or flat JSON fields).
-fn extract_codex_fields(settings: &Value) -> (String, Option<String>, Option<String>) {
+/// Loads fallback models for the default Codex environment by reading `~/.codex/config.toml`
+/// (if available) and appending standard Codex presets.
+pub fn load_default_env_codex_models() -> Vec<ProviderModel> {
+    let mut models = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        let cfg_path = home.join(".codex").join("config.toml");
+        if let Ok(raw) = std::fs::read_to_string(cfg_path) {
+            if let Ok(doc) = raw.parse::<toml::Table>() {
+                if let Some(m) = doc
+                    .get("model")
+                    .and_then(toml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    push_unique_model(
+                        &mut models,
+                        ProviderModel {
+                            id: m.to_string(),
+                            display_name: None,
+                            reasoning_levels: Vec::new(),
+                        },
+                    );
+                }
+                extract_toml_nux_models(&doc, &mut models);
+            }
+        }
+    }
+
+    for preset in ["gpt-5.3-codex", "gpt-5.4", "o3"] {
+        push_unique_model(
+            &mut models,
+            ProviderModel {
+                id: preset.to_string(),
+                display_name: None,
+                reasoning_levels: Vec::new(),
+            },
+        );
+    }
+    models
+}
+
+fn push_unique_model(models: &mut Vec<ProviderModel>, candidate: ProviderModel) {
+    let trimmed = candidate.id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(existing) = models.iter_mut().find(|m| m.id == trimmed) {
+        if existing.display_name.is_none() && candidate.display_name.is_some() {
+            existing.display_name = candidate.display_name;
+        }
+        if existing.reasoning_levels.is_empty() && !candidate.reasoning_levels.is_empty() {
+            existing.reasoning_levels = candidate.reasoning_levels;
+        }
+        return;
+    }
+    models.push(ProviderModel {
+        id: trimmed.to_string(),
+        display_name: candidate
+            .display_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        reasoning_levels: candidate.reasoning_levels,
+    });
+}
+
+fn parse_model_entry(entry: &Value) -> Option<ProviderModel> {
+    if let Some(id) = entry.as_str() {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        return Some(ProviderModel {
+            id: trimmed.to_string(),
+            display_name: None,
+            reasoning_levels: Vec::new(),
+        });
+    }
+    let obj = entry.as_object()?;
+    let id = obj
+        .get("model")
+        .or_else(|| obj.get("id"))
+        .and_then(Value::as_str)?
+        .trim();
+    if id.is_empty() {
+        return None;
+    }
+    let display_name = obj
+        .get("displayName")
+        .or_else(|| obj.get("display_name"))
+        .or_else(|| obj.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let reasoning_levels = obj
+        .get("reasoningLevels")
+        .or_else(|| obj.get("reasoning_levels"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Some(ProviderModel {
+        id: id.to_string(),
+        display_name,
+        reasoning_levels,
+    })
+}
+
+fn extract_toml_nux_models(doc: &toml::Table, models: &mut Vec<ProviderModel>) {
+    if let Some(nux) = doc
+        .get("tui")
+        .and_then(toml::Value::as_table)
+        .and_then(|t| t.get("model_availability_nux"))
+        .and_then(toml::Value::as_table)
+    {
+        for key in nux.keys() {
+            push_unique_model(
+                models,
+                ProviderModel {
+                    id: key.clone(),
+                    display_name: None,
+                    reasoning_levels: Vec::new(),
+                },
+            );
+        }
+    }
+}
+
+/// Extracts `base_url`, `default_model`, `api_key`, and configured `models` from CC Switch Codex
+/// settingsConfig (supports `{ auth: { OPENAI_API_KEY }, config: "<toml string>", modelCatalog: { models: [...] } }`
+/// or flat JSON fields).
+fn extract_codex_fields(
+    settings: &Value,
+) -> (String, Option<String>, Option<String>, Vec<ProviderModel>) {
     let mut base_url = settings
         .get("baseUrl")
         .or_else(|| settings.get("base_url"))
@@ -272,6 +411,8 @@ fn extract_codex_fields(settings: &Value) -> (String, Option<String>, Option<Str
         .get("model")
         .or_else(|| settings.get("defaultModel"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
     let mut api_key = settings
@@ -282,12 +423,39 @@ fn extract_codex_fields(settings: &Value) -> (String, Option<String>, Option<Str
         .and_then(Value::as_str)
         .map(ToString::to_string);
 
+    let mut models = Vec::new();
+    let mut has_explicit_catalog = false;
+
+    if let Some(arr) = settings
+        .get("modelCatalog")
+        .and_then(|c| c.get("models"))
+        .and_then(Value::as_array)
+    {
+        for entry in arr {
+            if let Some(model) = parse_model_entry(entry) {
+                has_explicit_catalog = true;
+                push_unique_model(&mut models, model);
+            }
+        }
+    }
+
+    if let Some(arr) = settings.get("models").and_then(Value::as_array) {
+        for entry in arr {
+            if let Some(model) = parse_model_entry(entry) {
+                has_explicit_catalog = true;
+                push_unique_model(&mut models, model);
+            }
+        }
+    }
+
     if let Some(config_toml_str) = settings.get("config").and_then(Value::as_str) {
         if let Ok(doc) = config_toml_str.parse::<toml::Table>() {
             if default_model.is_none() {
                 default_model = doc
                     .get("model")
                     .and_then(toml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
             }
             if base_url.is_empty() {
@@ -311,14 +479,37 @@ fn extract_codex_fields(settings: &Value) -> (String, Option<String>, Option<Str
                     .and_then(toml::Value::as_str)
                     .map(ToString::to_string);
             }
+            if !has_explicit_catalog {
+                extract_toml_nux_models(&doc, &mut models);
+            }
         }
+    }
+
+    if let Some(ref def) = default_model {
+        if let Some(pos) = models.iter().position(|m| m.id == *def) {
+            if pos > 0 {
+                let item = models.remove(pos);
+                models.insert(0, item);
+            }
+        } else {
+            models.insert(
+                0,
+                ProviderModel {
+                    id: def.clone(),
+                    display_name: None,
+                    reasoning_levels: Vec::new(),
+                },
+            );
+        }
+    } else if let Some(first) = models.first() {
+        default_model = Some(first.id.clone());
     }
 
     if base_url.is_empty() {
         base_url = "https://api.openai.com/v1".to_string();
     }
 
-    (base_url, default_model, api_key)
+    (base_url, default_model, api_key, models)
 }
 
 #[cfg(test)]
@@ -332,9 +523,42 @@ mod tests {
             "auth": { "OPENAI_API_KEY": "sk-test-123" },
             "config": "model = \"gpt-5.3-codex\"\nmodel_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://proxy.example.com/v1\"\n"
         });
-        let (base_url, model, key) = extract_codex_fields(&settings);
+        let (base_url, model, key, models) = extract_codex_fields(&settings);
         assert_eq!(base_url, "https://proxy.example.com/v1");
         assert_eq!(model.as_deref(), Some("gpt-5.3-codex"));
         assert_eq!(key.as_deref(), Some("sk-test-123"));
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gpt-5.3-codex");
+    }
+
+    #[test]
+    fn extracts_model_catalog_with_display_names_and_reasoning_levels() {
+        let settings = json!({
+            "auth": { "OPENAI_API_KEY": "sk-volc" },
+            "config": "model = \"glm-5-3-flash\"\nmodel_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://ark.example.com/v3\"\n",
+            "modelCatalog": {
+                "models": [
+                    {
+                        "model": "glm-5-3-flash",
+                        "displayName": "GLM 5.3 Flash",
+                        "reasoningLevels": ["low", "medium", "high"]
+                    },
+                    {
+                        "model": "deepseek-v4-1",
+                        "displayName": "DeepSeek V4.1",
+                        "reasoningLevels": ["low", "medium", "high", "max"]
+                    }
+                ]
+            }
+        });
+        let (base_url, default_model, _, models) = extract_codex_fields(&settings);
+        assert_eq!(base_url, "https://ark.example.com/v3");
+        assert_eq!(default_model.as_deref(), Some("glm-5-3-flash"));
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "glm-5-3-flash");
+        assert_eq!(models[0].display_name.as_deref(), Some("GLM 5.3 Flash"));
+        assert_eq!(models[0].reasoning_levels, vec!["low", "medium", "high"]);
+        assert_eq!(models[1].id, "deepseek-v4-1");
+        assert_eq!(models[1].reasoning_levels, vec!["low", "medium", "high", "max"]);
     }
 }

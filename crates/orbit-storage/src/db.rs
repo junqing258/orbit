@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use orbit_core::{
-    AgentType, AppSettings, MessageItem, OrbitError, Provider, ProviderSource, Result, Session,
-    SessionStatus, Task, TaskFileChange, TaskStatus, Workspace,
+    AgentType, AppSettings, MessageItem, OrbitError, Provider, ProviderModel, ProviderSource,
+    Result, Session, SessionStatus, Task, TaskFileChange, TaskStatus, Workspace,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -379,6 +379,54 @@ impl OrbitDb {
         Ok(item)
     }
 
+    pub fn upsert_message(
+        &self,
+        session_id: &str,
+        task_id: Option<String>,
+        native_item_id: Option<String>,
+        role: &str,
+        msg_type: &str,
+        content: Value,
+    ) -> Result<MessageItem> {
+        if let Some(ref nid) = native_item_id {
+            let conn = self.lock()?;
+            let existing: Option<(String, i64, i64)> = conn
+                .query_row(
+                    "SELECT id, seq, created_at FROM message_cache
+                     WHERE session_id = ?1 AND native_item_id = ?2
+                     ORDER BY seq ASC LIMIT 1",
+                    params![session_id, nid],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(map_sql_err)?;
+
+            if let Some((id, seq, created_at)) = existing {
+                let content_json = serde_json::to_string(&content)
+                    .map_err(|e| OrbitError::Storage(format!("serialize message failed: {e}")))?;
+                conn.execute(
+                    "UPDATE message_cache
+                     SET task_id = COALESCE(?1, task_id), msg_type = ?2, content_json = ?3
+                     WHERE id = ?4",
+                    params![task_id, msg_type, content_json, id],
+                )
+                .map_err(map_sql_err)?;
+                return Ok(MessageItem {
+                    id,
+                    session_id: session_id.to_string(),
+                    task_id,
+                    native_item_id,
+                    seq,
+                    role: role.to_string(),
+                    msg_type: msg_type.to_string(),
+                    content,
+                    created_at,
+                });
+            }
+        }
+        self.append_message(session_id, task_id, native_item_id, role, msg_type, content)
+    }
+
     pub fn list_messages(
         &self,
         session_id: &str,
@@ -431,6 +479,16 @@ impl OrbitDb {
         let rows = stmt
             .query_map([], |row| {
                 let credential_ref: Option<String> = row.get(5)?;
+                let default_model: Option<String> = row.get(6)?;
+                let models = default_model
+                    .clone()
+                    .into_iter()
+                    .map(|id| ProviderModel {
+                        id,
+                        display_name: None,
+                        reasoning_levels: Vec::new(),
+                    })
+                    .collect();
                 Ok(Provider {
                     id: row.get(0)?,
                     name: row.get(1)?,
@@ -439,7 +497,8 @@ impl OrbitDb {
                     base_url: row.get(4)?,
                     has_credential: credential_ref.is_some(),
                     credential_ref,
-                    default_model: row.get(6)?,
+                    default_model,
+                    models,
                     config_version: row.get(7)?,
                     enabled: row.get::<_, i32>(8)? != 0,
                     updated_at: row.get(9)?,
@@ -513,6 +572,16 @@ impl OrbitDb {
                 task.started_at,
                 task.completed_at,
             ],
+        )
+        .map_err(map_sql_err)?;
+        Ok(())
+    }
+
+    pub fn update_task_native_turn_id(&self, task_id: &str, native_turn_id: &str) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE tasks SET native_turn_id = ?1 WHERE id = ?2",
+            params![native_turn_id, task_id],
         )
         .map_err(map_sql_err)?;
         Ok(())
@@ -662,5 +731,90 @@ mod tests {
         let page = db.list_messages(&sess.id, Some(1), 50).unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].id, m2.id);
+    }
+
+    #[test]
+    fn task_foreign_key_requires_task_before_message() {
+        let db = OrbitDb::open_in_memory().expect("open in-memory db");
+        let ws = db.add_workspace("Orbit", "/tmp/orbit-fk").unwrap();
+        let sess = db
+            .create_session(&ws.id, "FK Test", AgentType::Codex, None, None, None)
+            .unwrap();
+
+        // Appending a message referencing a non-existent task must fail FK constraint
+        let err = db.append_message(
+            &sess.id,
+            Some("missing-task".into()),
+            None,
+            "user",
+            "text",
+            json!({"text": "fail"}),
+        );
+        assert!(err.is_err());
+
+        // Inserting task first then appending message and updating native_turn_id succeeds
+        db.insert_task(&Task {
+            id: "task-1".into(),
+            session_id: sess.id.clone(),
+            native_turn_id: None,
+            runtime_id: Some("rt-1".into()),
+            provider_id: None,
+            config_version: None,
+            status: TaskStatus::Running,
+            error_message: None,
+            started_at: 1,
+            completed_at: None,
+        })
+        .unwrap();
+
+        let msg = db
+            .append_message(
+                &sess.id,
+                Some("task-1".into()),
+                None,
+                "user",
+                "text",
+                json!({"text": "ok"}),
+            )
+            .unwrap();
+        assert_eq!(msg.task_id.as_deref(), Some("task-1"));
+        db.update_task_native_turn_id("task-1", "turn-native-1")
+            .unwrap();
+    }
+
+    #[test]
+    fn upsert_message_updates_existing_native_item_in_place() {
+        let db = OrbitDb::open_in_memory().expect("open in-memory db");
+        let ws = db.add_workspace("Orbit", "/tmp/orbit-upsert").unwrap();
+        let sess = db
+            .create_session(&ws.id, "Upsert Test", AgentType::Codex, None, None, None)
+            .unwrap();
+
+        let started = db
+            .upsert_message(
+                &sess.id,
+                None,
+                Some("item-1".into()),
+                "assistant",
+                "agentMessage",
+                json!({ "type": "agentMessage", "text": "" }),
+            )
+            .unwrap();
+        let completed = db
+            .upsert_message(
+                &sess.id,
+                None,
+                Some("item-1".into()),
+                "assistant",
+                "agentMessage",
+                json!({ "type": "agentMessage", "text": "done" }),
+            )
+            .unwrap();
+
+        assert_eq!(started.id, completed.id);
+        assert_eq!(started.seq, completed.seq);
+        let all = db.list_messages(&sess.id, None, 10).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].content["text"], "done");
     }
 }

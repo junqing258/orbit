@@ -5,11 +5,13 @@ import { useChatStore } from "@/stores/chatStore";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import { ChatPane } from "./ChatPane";
 
 describe("ChatPane integration", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    useMessageQueueStore.setState({ queues: {}, paused: {}, dispatching: {}, activeTurns: {}, timings: {}, handledTerminals: {} });
 
     useWorkspaceStore.setState({
       workspaces: [
@@ -60,14 +62,46 @@ describe("ChatPane integration", () => {
           credentialRef: "ccswitch:readonly:p1",
           hasCredential: true,
           defaultModel: "gpt-5.3-codex",
+          models: [
+            { id: "gpt-5.3-codex", displayName: null, reasoningLevels: [] },
+            { id: "gpt-5.4", displayName: null, reasoningLevels: [] },
+          ],
           configVersion: "v1",
           enabled: true,
           updatedAt: 1,
+        },
+        {
+          id: "ccswitch:p2",
+          name: "DeepSeek",
+          source: "ccswitch",
+          agentType: "codex",
+          baseUrl: "https://api.deepseek.com",
+          credentialRef: "ccswitch:readonly:p2",
+          hasCredential: true,
+          defaultModel: "deepseek-flash",
+          models: [
+            {
+              id: "deepseek-flash",
+              displayName: "DeepSeek V4 Flash",
+              reasoningLevels: ["low", "medium", "high"],
+            },
+            {
+              id: "deepseek-v4-pro",
+              displayName: "DeepSeek V4 Pro",
+              reasoningLevels: ["medium", "high", "max"],
+            },
+          ],
+          configVersion: "v2",
+          enabled: true,
+          updatedAt: 2,
         },
       ],
       defaultProviderId: "ccswitch:p1",
       ccswitchStatus: null,
       refreshing: false,
+      modelsByProvider: {},
+      fetchedModelKeys: {},
+      loadingModelsKey: null,
     });
 
     useChatStore.setState({
@@ -97,7 +131,7 @@ describe("ChatPane integration", () => {
     });
 
     render(<ChatPane />);
-    const textarea = screen.getByPlaceholderText(/输入任务指令/i);
+    const textarea = screen.getByPlaceholderText(/和 Codex 一起工作/i);
 
     fireEvent.change(textarea, { target: { value: "你好世界" } });
 
@@ -148,5 +182,54 @@ describe("ChatPane integration", () => {
       expect(respondSpy).toHaveBeenCalledWith("rt-1", "ap-42", "accept");
     });
     expect(screen.queryByText(/权限审批请求/)).not.toBeInTheDocument();
+  });
+
+  it("updates active model and model list when switching provider", async () => {
+    vi.spyOn(ipc, "providerSetDefault").mockResolvedValue({
+      codexPath: null,
+      defaultProviderId: "ccswitch:p2",
+      defaultModel: "gpt-5.3-codex",
+      defaultReasoningEffort: "medium",
+      approvalPolicy: "on-request",
+      sandboxMode: "workspace-write",
+      theme: "system",
+    });
+
+    render(<ChatPane />);
+
+    expect(screen.getByText("gpt-5.3-codex")).toBeInTheDocument();
+
+    // Open provider popover and switch to DeepSeek
+    fireEvent.click(screen.getByTitle(/切换供应商/));
+    fireEvent.click(screen.getByText("DeepSeek"));
+
+    await waitFor(() => {
+      expect(screen.getByText("deepseek-flash")).toBeInTheDocument();
+    });
+
+    // Open model popover and verify DeepSeek's model catalog is shown instead of hardcoded OpenAI presets
+    fireEvent.click(screen.getByTitle(/切换模型与推理强度/));
+    expect(screen.getByText("DeepSeek V4 Flash")).toBeInTheDocument();
+    expect(screen.getByText("deepseek-v4-pro")).toBeInTheDocument();
+    expect(screen.getByText("DeepSeek V4 Pro")).toBeInTheDocument();
+    expect(screen.queryByText("gpt-5.3-codex")).not.toBeInTheDocument();
+  });
+
+  it("offers a queue while running and lets users edit or remove messages before dispatch", async () => {
+    const send = vi.spyOn(ipc, "agentSendTurn");
+    useSessionStore.getState().updateSessionStatus("sess-1", "running");
+    render(<ChatPane />);
+    const input = screen.getByPlaceholderText("和 Codex 一起工作");
+    fireEvent.change(input, { target: { value: "继续检查测试" } });
+    fireEvent.click(screen.getByRole("button", { name: "加入队列" }));
+    expect(send).not.toHaveBeenCalled();
+    expect(screen.getByRole("region", { name: "待发送消息队列" })).toHaveTextContent("继续检查测试");
+    fireEvent.click(screen.getByRole("button", { name: "编辑排队消息 1" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "编辑排队消息" }), { target: { value: "只检查单测" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存排队消息" }));
+    expect(screen.getByText("只检查单测")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "移除排队消息 1" }));
+    expect(screen.queryByRole("region", { name: "待发送消息队列" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "停止" })).toBeVisible();
   });
 });

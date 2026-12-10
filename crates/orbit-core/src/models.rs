@@ -137,6 +137,16 @@ pub struct Workspace {
     pub last_opened_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModel {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub reasoning_levels: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Provider {
@@ -149,6 +159,8 @@ pub struct Provider {
     pub credential_ref: Option<String>,
     pub has_credential: bool,
     pub default_model: Option<String>,
+    #[serde(default)]
+    pub models: Vec<ProviderModel>,
     pub config_version: String,
     pub enabled: bool,
     pub updated_at: i64,

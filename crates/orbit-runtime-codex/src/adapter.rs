@@ -24,8 +24,41 @@ struct RuntimeProcess {
     stdin_tx: mpsc::Sender<String>,
     pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>>,
     pending_approvals: Arc<Mutex<HashMap<String, Value>>>,
+    turn_threads: Arc<Mutex<HashMap<String, String>>>,
     next_rpc_id: AtomicI64,
     child: Arc<Mutex<Child>>,
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn item_lifecycle_preserves_tool_payload_and_records_completion() {
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let approvals = Arc::new(Mutex::new(HashMap::new()));
+        let threads = Arc::new(Mutex::new(HashMap::new()));
+        let (events, mut rx) = broadcast::channel(8);
+        for method in ["item/started", "item/completed"] {
+            handle_incoming_rpc("rt", json!({ "method": method, "params": {
+                "threadId": "thread", "turnId": "turn", "item": {
+                    "id": "cmd", "type": "commandExecution", "command": "pnpm test",
+                    "status": if method == "item/started" { "inProgress" } else { "completed" },
+                    "aggregatedOutput": "8 tests passed"
+                }
+            }}), &pending, &approvals, &threads, &events).await;
+            let AgentEvent::ItemUpsert(item) = rx.recv().await.unwrap() else { panic!("expected item") };
+            assert_eq!(item.content["command"], "pnpm test");
+            assert_eq!(item.content["aggregatedOutput"], "8 tests passed");
+            if method == "item/started" {
+                assert_eq!(item.content["orbitStatus"], "running");
+                assert!(item.content["orbitStartedAt"].as_i64().is_some());
+            } else {
+                assert_eq!(item.content["orbitStatus"], "completed");
+                assert!(item.content["orbitCompletedAt"].as_i64().is_some());
+            }
+        }
+    }
 }
 
 /// Manages isolated `codex app-server --stdio` child processes communicating via JSON-RPC 2.0.
@@ -162,12 +195,14 @@ impl AgentAdapter for CodexAppServerAdapter {
         let (stdin_tx, mut stdin_rx) = mpsc::channel::<String>(256);
         let pending = Arc::new(Mutex::new(HashMap::<i64, oneshot::Sender<Result<Value>>>::new()));
         let pending_approvals = Arc::new(Mutex::new(HashMap::<String, Value>::new()));
+        let turn_threads = Arc::new(Mutex::new(HashMap::<String, String>::new()));
 
         let rt = Arc::new(RuntimeProcess {
             spec: spec.clone(),
             stdin_tx,
             pending: pending.clone(),
             pending_approvals: pending_approvals.clone(),
+            turn_threads: turn_threads.clone(),
             next_rpc_id: AtomicI64::new(1),
             child: Arc::new(Mutex::new(child)),
         });
@@ -216,6 +251,7 @@ impl AgentAdapter for CodexAppServerAdapter {
                             msg,
                             &pending,
                             &pending_approvals,
+                            &turn_threads,
                             &events_tx,
                         )
                         .await;
@@ -380,6 +416,11 @@ impl AgentAdapter for CodexAppServerAdapter {
             .unwrap_or(&req.task_id)
             .to_string();
 
+        rt.turn_threads
+            .lock()
+            .await
+            .insert(turn_id.clone(), req.native_session_id);
+
         Ok(TurnStarted {
             native_turn_id: turn_id,
         })
@@ -387,9 +428,12 @@ impl AgentAdapter for CodexAppServerAdapter {
 
     async fn interrupt_turn(&self, runtime_id: &str, native_turn_id: &str) -> Result<()> {
         let rt = self.get_runtime(runtime_id).await?;
-        let _ = self
-            .rpc_call(&rt, "turn/interrupt", json!({ "turnId": native_turn_id }))
-            .await?;
+        let thread_id = rt.turn_threads.lock().await.get(native_turn_id).cloned();
+        let params = match thread_id {
+            Some(tid) => json!({ "threadId": tid, "turnId": native_turn_id }),
+            None => json!({ "turnId": native_turn_id }),
+        };
+        let _ = self.rpc_call(&rt, "turn/interrupt", params).await?;
         Ok(())
     }
 
@@ -429,6 +473,7 @@ async fn handle_incoming_rpc(
     msg: Value,
     pending: &Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>>,
     pending_approvals: &Arc<Mutex<HashMap<String, Value>>>,
+    turn_threads: &Arc<Mutex<HashMap<String, String>>>,
     events_tx: &broadcast::Sender<AgentEvent>,
 ) {
     // 1. Response to client-initiated request
@@ -503,7 +548,7 @@ async fn handle_incoming_rpc(
         .to_string();
 
     match method {
-        "item/agentMessage/delta" => {
+        "item/agentMessage/delta" | "item/plan/delta" => {
             if let Some(delta) = params.get("delta").and_then(Value::as_str) {
                 let _ = events_tx.send(AgentEvent::StreamDelta(StreamDelta {
                     session_id,
@@ -525,7 +570,9 @@ async fn handle_incoming_rpc(
                 }));
             }
         }
-        "item/commandExecution/outputDelta" => {
+        "item/commandExecution/outputDelta"
+        | "command/exec/outputDelta"
+        | "item/fileChange/outputDelta" => {
             if let Some(delta) = params.get("delta").and_then(Value::as_str) {
                 let _ = events_tx.send(AgentEvent::StreamDelta(StreamDelta {
                     session_id,
@@ -543,6 +590,18 @@ async fn handle_incoming_rpc(
                     .and_then(Value::as_str)
                     .unwrap_or("status")
                     .to_string();
+                // User messages are already persisted and rendered by Orbit when sending the turn.
+                if msg_type == "userMessage" {
+                    return;
+                }
+                let now = Utc::now().timestamp_millis();
+                let mut content = item.clone();
+                content["orbitStatus"] = json!(if method == "item/completed" { "completed" } else { "running" });
+                if method == "item/completed" {
+                    content["orbitCompletedAt"] = json!(now);
+                } else {
+                    content["orbitStartedAt"] = json!(now);
+                }
                 let _ = events_tx.send(AgentEvent::ItemUpsert(MessageItem {
                     id: item_id.clone(),
                     session_id,
@@ -551,12 +610,18 @@ async fn handle_incoming_rpc(
                     seq: 0,
                     role: "assistant".into(),
                     msg_type,
-                    content: item.clone(),
-                    created_at: Utc::now().timestamp_millis(),
+                    content,
+                    created_at: now,
                 }));
             }
         }
         "turn/completed" => {
+            let resolved_turn_id = params
+                .pointer("/turn/id")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .unwrap_or(task_id);
+            turn_threads.lock().await.remove(&resolved_turn_id);
             let status_str = params
                 .pointer("/turn/status")
                 .and_then(Value::as_str)
@@ -572,13 +637,29 @@ async fn handle_incoming_rpc(
                 .map(redact_secrets);
             let _ = events_tx.send(AgentEvent::TaskStatusChanged {
                 session_id,
-                task_id,
+                task_id: resolved_turn_id,
                 status,
                 error_message,
             });
         }
+        "error" => {
+            let will_retry = params
+                .get("willRetry")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let msg = params
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .map(redact_secrets)
+                .unwrap_or_else(|| "unknown codex error".into());
+            if will_retry {
+                warn!(target: "codex_protocol", "codex [{runtime_id}] transient error (retrying): {msg}");
+            } else {
+                error!(target: "codex_protocol", "codex [{runtime_id}] error notification: {msg}");
+            }
+        }
         other => {
-            error!(target: "codex_protocol", "unhandled codex notification: {other}");
+            debug!(target: "codex_protocol", "ignored codex notification: {other}");
         }
     }
 }

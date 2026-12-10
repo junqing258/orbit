@@ -71,18 +71,23 @@ export function RightPanel({ headerActions }: RightPanelProps) {
   return (
     <aside className="flex h-full w-[420px] shrink-0 flex-col border-l border-hairline bg-surface-panel">
       {/* Aligned 52px Top Header — mirrors Nexo InspectorDrawer */}
-      <header className="flex h-[var(--workbench-header-height)] shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-titlebar px-4">
-        <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-ink">
+      <header
+        data-tauri-drag-region
+        className="titlebar-drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-titlebar px-4 select-none"
+      >
+        <span className="pointer-events-none truncate text-[13px] font-semibold tracking-[-0.01em] text-ink">
           工作区详情
         </span>
         {headerActions ? (
-          headerActions
+          <div className="titlebar-no-drag flex shrink-0 items-center">
+            {headerActions}
+          </div>
         ) : (
           <button
             type="button"
             onClick={() => setRightPanelOpen(false)}
             aria-label="关闭详情抽屉"
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-steel transition-colors hover:bg-soft-cloud hover:text-ink"
+            className="titlebar-no-drag flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-steel transition-colors hover:bg-soft-cloud hover:text-ink"
           >
             <X className="h-3.5 w-3.5" />
           </button>

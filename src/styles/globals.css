@@ -120,6 +120,7 @@
 
   /* Near-monochrome two-surface workbench: paper white canvas + soft-cloud sidebar/utility */
   --workbench-header-height: 52px;
+  --chat-content-width: 880px;
   --surface-titlebar: #ffffff;
   --surface-sidebar: #f1f1f1;
   --surface-chat: #ffffff;
@@ -276,7 +277,25 @@ body,
   background: var(--oai-mute);
 }
 
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
 /* Markdown & syntax highlighting — harmonized with OpenAI light & obsidian dark tokens */
+.chat-content {
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin-inline: auto;
+}
+
+.chat-gutter {
+  padding-inline: clamp(20px, 3vw, 32px);
+}
+
 .orbit-markdown .orbit-code-block pre code {
   display: block;
   background: transparent;

@@ -75,8 +75,25 @@ fn main() {
                         }),
                     );
                 }
+                write_json(
+                    &stdout,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "remoteControl/status/changed",
+                        "params": { "status": "disabled" }
+                    }),
+                );
             }
-            "initialized" => {}
+            "initialized" => {
+                write_json(
+                    &stdout,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "account/updated",
+                        "params": { "authMode": "chatgpt" }
+                    }),
+                );
+            }
             "thread/start" => {
                 thread_counter += 1;
                 let tid = format!("thread-mock-{}-{thread_counter}", std::process::id());
@@ -97,23 +114,46 @@ fn main() {
                     .and_then(Value::as_str)
                     .unwrap_or("thread-mock-resumed");
                 if let Some(id) = id {
-                    write_json(
-                        &stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": { "thread": { "id": tid } }
-                        }),
-                    );
+                    if tid.starts_with("missing-") {
+                        write_json(
+                            &stdout,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32600, "message": format!("no rollout found for thread id {tid}") }
+                            }),
+                        );
+                    } else {
+                        write_json(
+                            &stdout,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "thread": { "id": tid } }
+                            }),
+                        );
+                    }
                 }
             }
             "turn/interrupt" => {
+                let has_thread = params.get("threadId").and_then(Value::as_str).is_some();
                 interrupted.store(true, Ordering::SeqCst);
                 if let Some(id) = id {
-                    write_json(
-                        &stdout,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } }),
-                    );
+                    if !has_thread {
+                        write_json(
+                            &stdout,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32602, "message": "missing threadId in turn/interrupt" }
+                            }),
+                        );
+                    } else {
+                        write_json(
+                            &stdout,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } }),
+                        );
+                    }
                 }
             }
             "turn/start" => {
@@ -151,6 +191,19 @@ fn main() {
                 let waiter_ref = approval_waiter.clone();
                 std::thread::spawn(move || {
                     let item_id = format!("item-{turn_id}");
+
+                    write_json(
+                        &out_ref,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "item/started",
+                            "params": {
+                                "threadId": thread_id,
+                                "turnId": turn_id,
+                                "item": { "id": format!("user-{turn_id}"), "type": "userMessage", "content": [] }
+                            }
+                        }),
+                    );
 
                     if prompt.contains("[ENV]") {
                         let base = std::env::var("OPENAI_BASE_URL").unwrap_or_default();

@@ -22,7 +22,9 @@ interface ChatState {
   setError: (msg: string | null) => void;
 }
 
-export const useChatStore = create<ChatState>((set) => ({
+let loadVersion = 0;
+
+export const useChatStore = create<ChatState>((set, get) => ({
   activeSessionId: null,
   ids: [],
   entities: {},
@@ -30,12 +32,14 @@ export const useChatStore = create<ChatState>((set) => ({
   errorBanner: null,
 
   loadSessionMessages: async (sessionId) => {
+    const version = ++loadVersion;
     set({ activeSessionId: sessionId, errorBanner: null });
     if (!isTauriRuntime()) {
       set({ ids: [], entities: {} });
       return;
     }
     const items = await ipc.sessionGetMessages(sessionId, undefined, 500);
+    if (version !== loadVersion || get().activeSessionId !== sessionId) return;
     const ids: string[] = [];
     const entities: Record<string, MessageItem> = {};
     for (const item of items) {
@@ -73,6 +77,7 @@ export const useChatStore = create<ChatState>((set) => ({
         }
         changed = true;
         const existing = nextEntities[delta.itemId];
+        if (existing && (existing.content.orbitStatus === "completed" || existing.content.orbitCompletedAt != null || ["completed", "failed", "declined"].includes(String(existing.content.status)))) continue;
         if (!existing) {
           nextIds.push(delta.itemId);
           nextEntities[delta.itemId] = {
@@ -83,7 +88,7 @@ export const useChatStore = create<ChatState>((set) => ({
             seq: nextIds.length,
             role: "assistant",
             msgType: delta.kind === "command_output" ? "command" : delta.kind,
-            content: { text: delta.delta },
+            content: { text: delta.delta, orbitStatus: "running" },
             createdAt: Date.now(),
           };
         } else {
@@ -112,7 +117,7 @@ export const useChatStore = create<ChatState>((set) => ({
         ids: exists ? state.ids : [...state.ids, key],
         entities: {
           ...state.entities,
-          [key]: { ...item, id: key },
+          [key]: { ...item, id: key, createdAt: state.entities[key]?.createdAt ?? item.createdAt },
         },
       };
     }),

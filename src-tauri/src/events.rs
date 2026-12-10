@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use orbit_core::{AgentAdapter, AgentEvent, SessionStatus, StreamDelta, TaskStatus};
+use orbit_core::{AgentAdapter, AgentEvent, RuntimeStatus, SessionStatus, StreamDelta, TaskStatus};
 use serde_json::json;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
@@ -62,6 +62,9 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     {
                         delta.session_id = orbit_sid;
                     }
+                    if let Some(active) = state.active_tasks_by_session.read().await.get(&delta.session_id) {
+                        delta.task_id = active.task_id.clone();
+                    }
                     let _ = delta_tx.try_send(delta);
                 }
                 AgentEvent::ItemUpsert(mut item) => {
@@ -74,9 +77,17 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     {
                         item.session_id = orbit_sid;
                     }
-                    if let Ok(saved) = state.db.append_message(
+                    // Translate Codex native turnId to Orbit's local task_id (FK -> tasks.id).
+                    let orbit_task_id = state
+                        .active_tasks_by_session
+                        .read()
+                        .await
+                        .get(&item.session_id)
+                        .map(|t| t.task_id.clone());
+                    item.task_id = orbit_task_id.clone();
+                    if let Ok(saved) = state.db.upsert_message(
                         &item.session_id,
-                        item.task_id.clone(),
+                        orbit_task_id,
                         item.native_item_id.clone(),
                         &item.role,
                         &item.msg_type,
@@ -104,7 +115,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                 }
                 AgentEvent::TaskStatusChanged {
                     mut session_id,
-                    task_id,
+                    mut task_id,
                     status,
                     error_message,
                 } => {
@@ -123,6 +134,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                         .await
                         .remove(&session_id)
                     {
+                        task_id = active.task_id.clone();
                         state
                             .runtime_pool
                             .decrement_active_tasks(&active.runtime_id)
@@ -157,6 +169,13 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     message,
                 } => {
                     state.runtime_pool.update_status(&runtime_id, status).await;
+                    if matches!(status, RuntimeStatus::Failed | RuntimeStatus::Stopped) {
+                        state
+                            .session_runtime_map
+                            .write()
+                            .await
+                            .retain(|_, rid| rid != &runtime_id);
+                    }
                     let _ = app.emit(
                         "runtime:status_changed",
                         json!({

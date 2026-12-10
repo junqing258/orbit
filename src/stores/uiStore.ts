@@ -7,9 +7,15 @@ const THEME_STORAGE_KEY = "orbit-theme";
 
 function loadInitialTheme(): ThemeMode {
   if (typeof window === "undefined") return "system";
-  const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-  if (saved === "light" || saved === "dark" || saved === "system") {
-    return saved;
+  try {
+    const storage = window.localStorage;
+    if (typeof storage?.getItem !== "function") return "system";
+    const saved = storage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark" || saved === "system") {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors in restricted runtimes
   }
   return "system";
 }
@@ -33,10 +39,15 @@ export const useUiStore = create<UiState>((set) => ({
   settingsOpen: false,
   setTheme: (theme) => {
     if (typeof window !== "undefined") {
-      if (theme === "system") {
-        window.localStorage.removeItem(THEME_STORAGE_KEY);
-      } else {
-        window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+      try {
+        const storage = window.localStorage;
+        if (theme === "system") {
+          storage?.removeItem?.(THEME_STORAGE_KEY);
+        } else {
+          storage?.setItem?.(THEME_STORAGE_KEY, theme);
+        }
+      } catch {
+        // Ignore storage access errors in restricted runtimes
       }
     }
     set({ theme });

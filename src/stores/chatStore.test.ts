@@ -57,4 +57,15 @@ describe("chatStore", () => {
     useChatStore.getState().removeApproval("ap-1");
     expect(useChatStore.getState().pendingApprovals).toHaveLength(0);
   });
+
+  it("keeps a completed native snapshot authoritative over late buffered deltas", () => {
+    const store = useChatStore.getState();
+    store.applyStreamBatch([{ sessionId: "sess-1", taskId: "t1", itemId: "a", kind: "text", delta: "Hello" }]);
+    const startedAt = useChatStore.getState().entities.a.createdAt;
+    store.upsertItem({ id: "db-a", nativeItemId: "a", sessionId: "sess-1", taskId: "t1", seq: 2, role: "assistant", msgType: "agentMessage", content: { text: "Hello Orbit!", orbitStatus: "completed" }, createdAt: startedAt + 50 });
+    store.applyStreamBatch([{ sessionId: "sess-1", taskId: "t1", itemId: "a", kind: "text", delta: " Orbit!" }]);
+    expect(useChatStore.getState().ids).toEqual(["a"]);
+    expect(useChatStore.getState().entities.a.content.text).toBe("Hello Orbit!");
+    expect(useChatStore.getState().entities.a.createdAt).toBe(startedAt);
+  });
 });

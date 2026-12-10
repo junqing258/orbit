@@ -74,12 +74,16 @@ async fn codex_binary_detection_and_streaming_turn() {
     assert!(turn.native_turn_id.starts_with("turn-mock-"));
 
     let mut streamed = String::new();
+    let mut saw_user_item = false;
     let mut completed = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while tokio::time::Instant::now() < deadline {
         if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), events.recv()).await {
             match ev {
                 AgentEvent::StreamDelta(d) => streamed.push_str(&d.delta),
+                AgentEvent::ItemUpsert(item) if item.msg_type == "userMessage" => {
+                    saw_user_item = true;
+                }
                 AgentEvent::TaskStatusChanged { status, .. } => {
                     assert_eq!(status, TaskStatus::Completed);
                     completed = true;
@@ -91,7 +95,10 @@ async fn codex_binary_detection_and_streaming_turn() {
     }
 
     assert!(completed, "turn should complete");
+    assert!(!saw_user_item, "userMessage item notifications must not be echoed as assistant items");
     assert_eq!(streamed, "Hello from mock Codex!");
+    let missing_resume = adapter.resume_session("rt-basic", "missing-rollout-id").await;
+    assert!(missing_resume.is_err(), "missing rollout resume should return error");
     adapter.stop("rt-basic").await.expect("stop runtime");
 }
 
@@ -489,6 +496,7 @@ fn storage_persistence_archiving_and_thousand_message_pagination() {
             credential_ref: Some("orbit:provider:custom:p1".into()),
             has_credential: true,
             default_model: Some("gpt-5.3-codex".into()),
+            models: Vec::new(),
             config_version: "abc123def456".into(),
             enabled: true,
             updated_at: 100,

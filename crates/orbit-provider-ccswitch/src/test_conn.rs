@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
-use orbit_core::redact_secrets;
+use orbit_core::{redact_secrets, ProviderModel};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,4 +74,73 @@ pub async fn test_provider_connection(
             message: redact_secrets(&format!("连接失败: {err}")),
         },
     }
+}
+
+/// Fetches available model IDs from an OpenAI-compatible `GET {base_url}/models` endpoint.
+/// Returns an empty list on timeout, network error, or non-2xx status so callers can safely
+/// fall back to local catalog models.
+pub async fn fetch_provider_models(base_url: &str, api_key: Option<&str>) -> Vec<ProviderModel> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let endpoint = format!("{trimmed}/models");
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        return Vec::new();
+    };
+
+    let mut req = client.get(&endpoint);
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.bearer_auth(key);
+    }
+
+    let Ok(resp) = req.send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(body) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+
+    let items = body
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| body.get("models").and_then(Value::as_array));
+
+    let Some(items) = items else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for item in items {
+        let id = item
+            .as_str()
+            .or_else(|| item.get("id").and_then(Value::as_str))
+            .or_else(|| item.get("model").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(id) = id else { continue };
+        if out.iter().any(|m: &ProviderModel| m.id == id) {
+            continue;
+        }
+        let display_name = item
+            .get("displayName")
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != id)
+            .map(ToString::to_string);
+        out.push(ProviderModel {
+            id: id.to_string(),
+            display_name,
+            reasoning_levels: Vec::new(),
+        });
+    }
+    out
 }

@@ -40,14 +40,18 @@ export function Sidebar() {
 
   return (
     <aside className="flex h-full w-[248px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar">
-      {/* Monochrome Brand Lockup — aligned to workbench header height */}
-      <div className="flex h-[var(--workbench-header-height)] shrink-0 items-center justify-between px-4">
+      {/* Integrated macOS Traffic-Light Drag Region — aligned with 52px top header row */}
+      <div
+        data-tauri-drag-region
+        className="titlebar-drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-end px-3"
+      />
+
+      {/* Brand Lockup */}
+      <div className="flex items-center justify-between px-4 pt-0.5 pb-3">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-            <OrbitLogo variant="mono" className="h-3.5 w-3.5" />
-          </span>
+          <OrbitLogo className="h-7 w-7 shrink-0" />
           <span className="text-[15px] font-semibold tracking-[-0.02em] text-ink">
-            orbit
+            Orbit
           </span>
           <Badge
             variant="outline"

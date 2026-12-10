@@ -9,6 +9,7 @@ import type {
   MessageItem,
   Provider,
   ProviderListPayload,
+  ProviderModel,
   ProviderTestResult,
   RuntimeInfo,
   Session,
@@ -81,6 +82,8 @@ export const ipc = {
     call<void>("provider_delete_custom", { providerId }),
   providerTest: (providerId: string) =>
     call<ProviderTestResult>("provider_test", { providerId }),
+  providerListModels: (providerId: string | null) =>
+    call<ProviderModel[]>("provider_list_models", { providerId }),
 
   // Agent & Runtime
   agentSendTurn: (input: {
