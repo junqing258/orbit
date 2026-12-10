@@ -1,11 +1,14 @@
 import {
+  Folder,
   FolderPlus,
-  MessageSquarePlus,
+  MessageSquare,
   RefreshCw,
   Settings,
+  SquarePen,
   Trash2,
 } from "lucide-react";
 import { OrbitLogo } from "@/components/OrbitLogo";
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -36,163 +39,219 @@ export function Sidebar() {
     : [];
 
   return (
-    <aside className="flex h-full w-64 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg-subtle)]">
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-[var(--border)] px-3.5 py-3">
-        <div className="flex items-center gap-2.5">
-          <OrbitLogo className="h-8 w-8 shrink-0" />
-          <div>
-            <div className="text-sm font-semibold tracking-tight">Orbit</div>
-            <div className="text-[11px] text-[var(--fg-muted)]">
-              Agent Workbench
-            </div>
-          </div>
+    <aside className="flex h-full w-[248px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar">
+      {/* Monochrome Brand Lockup — aligned to workbench header height */}
+      <div className="flex h-[var(--workbench-header-height)] shrink-0 items-center justify-between px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+            <OrbitLogo variant="mono" className="h-3.5 w-3.5" />
+          </span>
+          <span className="text-[15px] font-semibold tracking-[-0.02em] text-ink">
+            orbit
+          </span>
+          <Badge
+            variant="outline"
+            className="px-1.5 py-0 text-[9px] font-medium uppercase tracking-wider text-steel"
+          >
+            Codex
+          </Badge>
         </div>
+
         <button
           type="button"
           onClick={() => void addWorkspaceFromDialog()}
           title="添加本地项目"
-          className="rounded-md p-1.5 text-[var(--fg-muted)] transition hover:bg-[var(--bg-muted)] hover:text-[var(--fg)]"
+          aria-label="添加本地项目"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-graphite transition-colors hover:bg-canvas/75 hover:text-ink"
         >
-          <FolderPlus className="h-4 w-4" />
+          <FolderPlus className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* Workspaces */}
-      <div className="border-b border-[var(--border)] px-2.5 py-2">
-        <div className="mb-1.5 px-1.5 text-[11px] font-medium tracking-wide text-[var(--fg-muted)] uppercase">
-          项目 ({workspaces.length})
-        </div>
-        <div className="max-h-36 space-y-0.5 overflow-y-auto">
-          {workspaces.length === 0 ? (
-            <button
-              type="button"
-              onClick={() => void addWorkspaceFromDialog()}
-              className="w-full rounded-md border border-dashed border-[var(--border)] px-2.5 py-2 text-left text-xs text-[var(--fg-muted)] transition hover:border-indigo-500/50 hover:text-[var(--fg)]"
-            >
-              + 添加本地项目目录
-            </button>
-          ) : (
-            workspaces.map((ws) => {
-              const active = ws.id === activeWorkspaceId;
-              return (
-                <div
-                  key={ws.id}
-                  className={cn(
-                    "group flex items-center justify-between rounded-md px-2 py-1.5 text-xs transition",
-                    active
-                      ? "bg-indigo-500/15 font-medium text-indigo-400"
-                      : "text-[var(--fg)] hover:bg-[var(--bg-muted)]",
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => selectWorkspace(ws.id)}
-                    className="flex-1 truncate text-left"
-                    title={ws.rootPath}
-                  >
-                    {ws.name}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void removeWorkspace(ws.id)}
-                    title="移除项目索引（不删除本地文件）"
-                    className="ml-1 hidden rounded p-0.5 text-[var(--fg-muted)] hover:text-rose-400 group-hover:block"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              );
-            })
-          )}
+      {/* Primary Action Shortcut */}
+      <div className="px-3 pb-2">
+        <button
+          type="button"
+          disabled={!activeWorkspaceId}
+          onClick={() => {
+            if (activeWorkspaceId) {
+              void createSession(activeWorkspaceId, {
+                providerId: defaultProviderId,
+              });
+            }
+          }}
+          className="flex w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-[13px] font-medium text-charcoal transition-colors hover:bg-canvas/75 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <SquarePen className="h-4 w-4 text-graphite" />
+          <span>新建会话</span>
+        </button>
+      </div>
+
+      {/* Workspaces Section */}
+      <div className="px-4 pt-2 pb-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-medium text-steel">
+            本地项目 ({workspaces.length})
+          </span>
         </div>
       </div>
 
-      {/* Sessions */}
-      <div className="flex flex-1 flex-col overflow-hidden px-2.5 py-2">
-        <div className="mb-1.5 flex items-center justify-between px-1.5">
-          <span className="text-[11px] font-medium tracking-wide text-[var(--fg-muted)] uppercase">
-            会话
-          </span>
+      <div className="max-h-40 space-y-0.5 overflow-y-auto px-3 py-0.5">
+        {workspaces.length === 0 ? (
           <button
             type="button"
-            disabled={!activeWorkspaceId}
-            onClick={() => {
-              if (activeWorkspaceId) {
-                void createSession(activeWorkspaceId, {
-                  providerId: defaultProviderId,
-                });
-              }
-            }}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-indigo-400 transition hover:bg-indigo-500/15 disabled:opacity-40"
+            onClick={() => void addWorkspaceFromDialog()}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] border border-dashed border-hairline bg-canvas/50 px-3 py-2 text-left text-xs text-steel transition-colors hover:border-ink/40 hover:bg-canvas hover:text-ink"
           >
-            <MessageSquarePlus className="h-3.5 w-3.5" />
-            新建
+            <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+            <span>添加本地项目目录</span>
           </button>
-        </div>
-
-        <div className="flex-1 space-y-0.5 overflow-y-auto">
-          {currentSessions.length === 0 ? (
-            <div className="px-2 py-4 text-center text-xs text-[var(--fg-muted)]">
-              {activeWorkspaceId ? "点击“新建”开始第一个 Codex 会话" : "请先选择或添加项目"}
-            </div>
-          ) : (
-            currentSessions.map((sess) => {
-              const active = sess.id === activeSessionId;
-              return (
+        ) : (
+          workspaces.map((ws) => {
+            const active = ws.id === activeWorkspaceId;
+            return (
+              <div
+                key={ws.id}
+                className={cn(
+                  "group flex w-full items-center gap-1 rounded-full pr-1.5 transition-colors duration-150",
+                  active
+                    ? "bg-canvas font-medium text-ink shadow-lift"
+                    : "text-charcoal hover:bg-canvas/60 hover:text-ink",
+                )}
+              >
                 <button
-                  key={sess.id}
                   type="button"
-                  onClick={() => selectSession(sess.id)}
-                  className={cn(
-                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition",
-                    active
-                      ? "bg-[var(--bg-muted)] font-medium text-[var(--fg)]"
-                      : "text-[var(--fg-muted)] hover:bg-[var(--bg-muted)]/60 hover:text-[var(--fg)]",
-                  )}
+                  onClick={() => selectWorkspace(ws.id)}
+                  title={ws.rootPath}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                 >
-                  <span
+                  <Folder
                     className={cn(
-                      "h-1.5 w-1.5 shrink-0 rounded-full",
-                      sess.status === "running"
-                        ? "animate-pulse bg-emerald-400"
-                        : sess.status === "waiting_approval"
-                          ? "bg-amber-400"
-                          : sess.status === "error"
-                            ? "bg-rose-400"
-                            : "bg-slate-500/60",
+                      "h-3.5 w-3.5 shrink-0",
+                      active ? "text-ink" : "text-steel",
                     )}
                   />
-                  <span className="flex-1 truncate">{sess.title}</span>
+                  <span className="truncate">{ws.name}</span>
                 </button>
-              );
-            })
-          )}
-        </div>
+                <button
+                  type="button"
+                  onClick={() => void removeWorkspace(ws.id)}
+                  title="移除项目索引（不删除本地文件）"
+                  aria-label={`移除项目 ${ws.name}`}
+                  className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel opacity-0 transition-all hover:bg-soft-cloud hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })
+        )}
       </div>
 
-      {/* Footer: active provider + settings */}
-      <div className="border-t border-[var(--border)] px-3 py-2.5">
-        <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)]">
-          <span className="truncate">
-            供应商：{activeProvider ? activeProvider.name : "默认环境"}
-          </span>
-          <button
-            type="button"
-            onClick={() => void refreshProviders()}
-            title="刷新 CC Switch / 供应商配置"
-            className="rounded p-1 hover:bg-[var(--bg-muted)] hover:text-[var(--fg)]"
-          >
-            <RefreshCw className={cn("h-3 w-3", refreshing && "animate-spin")} />
-          </button>
+      {/* Sessions Section */}
+      <div className="px-4 pt-4 pb-1.5">
+        <span className="text-[11px] font-medium text-steel">
+          会话列表 ({currentSessions.length})
+        </span>
+      </div>
+
+      <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-0.5">
+        {currentSessions.length === 0 ? (
+          <div className="rounded-[6px] border border-hairline bg-canvas/50 px-3 py-4 text-center text-[11.5px] leading-relaxed text-steel">
+            {activeWorkspaceId
+              ? "点击上方「新建会话」开始 Codex 协作"
+              : "请先选择或添加本地项目"}
+          </div>
+        ) : (
+          currentSessions.map((sess) => {
+            const active = sess.id === activeSessionId;
+            return (
+              <button
+                key={sess.id}
+                type="button"
+                onClick={() => selectSession(sess.id)}
+                className={cn(
+                  "flex w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-left text-[13px] transition-colors duration-150",
+                  active
+                    ? "bg-canvas font-medium text-ink shadow-lift"
+                    : "text-charcoal hover:bg-canvas/60 hover:text-ink",
+                )}
+              >
+                <MessageSquare
+                  className={cn(
+                    "h-3.5 w-3.5 shrink-0",
+                    active ? "text-ink" : "text-steel",
+                  )}
+                />
+                <span className="min-w-0 flex-1 truncate">{sess.title}</span>
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 shrink-0 rounded-full",
+                    sess.status === "running"
+                      ? "animate-pulse bg-ink"
+                      : sess.status === "waiting_approval"
+                        ? "bg-accent-ember"
+                        : sess.status === "error"
+                          ? "bg-destructive"
+                          : "bg-steel/50",
+                  )}
+                />
+              </button>
+            );
+          })
+        )}
+      </nav>
+
+      {/* Compact Provider Status Card + Preferences Footer (aligned with Nexo) */}
+      <div className="mt-auto space-y-2.5 px-3 pt-2 pb-3">
+        <div className="rounded-[6px] border border-hairline bg-canvas px-3 py-2 text-[11px]">
+          <div className="flex items-center justify-between gap-2 py-0.5 text-steel">
+            <span>当前供应商</span>
+            <button
+              type="button"
+              onClick={() => void refreshProviders()}
+              title="刷新 CC Switch / 供应商配置"
+              aria-label="刷新供应商配置"
+              className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-steel transition-colors hover:bg-soft-cloud hover:text-ink"
+            >
+              <RefreshCw
+                className={cn("h-3 w-3", refreshing && "animate-spin")}
+              />
+            </button>
+          </div>
+          <div className="mt-0.5 flex items-center justify-between gap-2 py-0.5">
+            <span className="truncate font-medium text-ink">
+              {activeProvider ? activeProvider.name : "默认环境"}
+            </span>
+            <span className="shrink-0 font-mono text-[10px] text-steel tabular-nums">
+              {providers.length} 可用
+            </span>
+          </div>
         </div>
+
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}
-          className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[var(--border)] px-2.5 py-1.5 text-xs text-[var(--fg)] transition hover:bg-[var(--bg-muted)]"
+          className="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-full px-2 py-1.5 text-left transition-colors hover:bg-canvas/75"
         >
-          <Settings className="h-3.5 w-3.5" />
-          设置与供应商管理
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-[12px] font-semibold text-primary-foreground">
+              O
+            </span>
+            <div className="min-w-0">
+              <div className="truncate text-[12.5px] font-medium leading-tight text-ink">
+                偏好设置
+              </div>
+              <div className="truncate text-[11px] leading-tight text-steel">
+                {activeProvider
+                  ? activeProvider.source === "ccswitch"
+                    ? "CC Switch 同步"
+                    : "自定义供应商"
+                  : "本地默认配置"}
+              </div>
+            </div>
+          </div>
+          <Settings className="mr-1 h-4 w-4 shrink-0 text-steel transition-colors group-hover:text-ink" />
         </button>
       </div>
     </aside>

@@ -1,20 +1,31 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { Moon, PanelRight, Settings, Sun } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { ChatPane } from "@/features/chat/ChatPane";
 import { RightPanel } from "@/features/diff/RightPanel";
 import { SettingsDialog } from "@/features/settings/SettingsDialog";
 import { Sidebar } from "@/features/workspace/Sidebar";
 import { ipc } from "@/lib/ipc/client";
+import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chatStore";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
+function resolveIsDark(theme: "light" | "dark" | "system"): boolean {
+  if (theme === "dark") return true;
+  if (theme === "light") return false;
+  if (typeof window === "undefined") return false;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+}
+
 export function App() {
   const { activeWorkspaceId, loadWorkspaces } = useWorkspaceStore();
   const { activeSessionId, loadSessions, updateSessionStatus } =
     useSessionStore();
   const {
+    pendingApprovals,
     loadSessionMessages,
     applyStreamBatch,
     upsertItem,
@@ -22,16 +33,25 @@ export function App() {
     setError,
   } = useChatStore();
   const { loadProviders, applyRefreshed } = useProviderStore();
-  const { theme, rightPanelOpen } = useUiStore();
+  const { theme, setTheme, rightPanelOpen, toggleRightPanel, setSettingsOpen } =
+    useUiStore();
 
-  // Apply theme class to document root
+  const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(theme));
+
+  // Sync theme classes & system color-scheme listener (aligned with Nexo)
   useEffect(() => {
-    const root = document.documentElement;
-    const prefersDark = window.matchMedia(
-      "(prefers-color-scheme: dark)",
-    ).matches;
-    const isDark = theme === "dark" || (theme === "system" && prefersDark);
-    root.classList.toggle("dark", isDark);
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const sync = () => {
+      const dark = resolveIsDark(theme);
+      setIsDark(dark);
+      document.documentElement.classList.toggle("dark", dark);
+      document.documentElement.classList.toggle("light", !dark);
+    };
+    sync();
+    mq?.addEventListener?.("change", sync);
+    return () => {
+      mq?.removeEventListener?.("change", sync);
+    };
   }, [theme]);
 
   // Initial hydration + Tauri event subscriptions
@@ -99,11 +119,68 @@ export function App() {
     }
   }, [activeSessionId, loadSessionMessages]);
 
+  const toggleQuickTheme = () => {
+    setTheme(isDark ? "light" : "dark");
+  };
+
+  const toolbarControls = (
+    <div className="flex shrink-0 items-center gap-0.5">
+      {pendingApprovals.length > 0 && (
+        <Badge variant="destructive" className="mr-1 px-2 py-0.5 text-[10.5px]">
+          待审批 ({pendingApprovals.length})
+        </Badge>
+      )}
+
+      <button
+        type="button"
+        onClick={toggleQuickTheme}
+        title={isDark ? "切换浅色画布" : "切换深色画布"}
+        aria-label={isDark ? "切换浅色画布" : "切换深色画布"}
+        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-graphite transition-colors hover:bg-soft-cloud hover:text-ink"
+      >
+        {isDark ? (
+          <Sun className="h-3.5 w-3.5" />
+        ) : (
+          <Moon className="h-3.5 w-3.5" />
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setSettingsOpen(true)}
+        title="设置与供应商管理"
+        aria-label="设置与供应商管理"
+        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-graphite transition-colors hover:bg-soft-cloud hover:text-ink"
+      >
+        <Settings className="h-3.5 w-3.5" />
+      </button>
+
+      <button
+        type="button"
+        onClick={toggleRightPanel}
+        title="展开/收起工作区详情"
+        aria-label="展开/收起工作区详情"
+        className={cn(
+          "flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors",
+          rightPanelOpen
+            ? "bg-primary text-primary-foreground"
+            : "text-graphite hover:bg-soft-cloud hover:text-ink",
+        )}
+      >
+        <PanelRight className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
       <Sidebar />
-      <ChatPane />
-      {rightPanelOpen && <RightPanel />}
+      <div className="flex min-w-0 flex-1 overflow-hidden bg-surface-chat">
+        <ChatPane
+          headerActions={!rightPanelOpen ? toolbarControls : undefined}
+        />
+        {rightPanelOpen && <RightPanel headerActions={toolbarControls} />}
+      </div>
       <SettingsDialog />
     </div>
   );

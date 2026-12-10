@@ -1,25 +1,204 @@
 @import "tailwindcss";
 
-:root {
-  --bg: #ffffff;
-  --bg-subtle: #f8fafc;
-  --bg-muted: #f1f5f9;
-  --fg: #0f172a;
-  --fg-muted: #64748b;
-  --border: #e2e8f0;
-  --accent: #4f46e5;
-  --accent-fg: #ffffff;
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  /* OpenAI Sans public substitute stack: OpenAI Sans -> Söhne -> Inter (ss01) -> PingFang SC */
+  --font-sans:
+    "OpenAI Sans", "Söhne", "Inter", "PingFang SC", -apple-system,
+    BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-mono:
+    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas,
+    monospace;
+
+  /* Core semantic surfaces & ink */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* OpenAI DESIGN.md named tokens */
+  --color-canvas: var(--oai-canvas);
+  --color-soft-cloud: var(--oai-soft-cloud);
+  --color-hairline: var(--oai-hairline);
+  --color-ink: var(--oai-ink);
+  --color-charcoal: var(--oai-charcoal);
+  --color-graphite: var(--oai-graphite);
+  --color-steel: var(--oai-steel);
+  --color-ash: var(--oai-ash);
+  --color-mute: var(--oai-mute);
+  --color-focus-ring: var(--oai-focus-ring);
+
+  /* Semantic guardrail / alert surfaces */
+  --color-danger-soft: var(--oai-danger-soft);
+  --color-danger-border: var(--oai-danger-border);
+  --color-warning-soft: var(--oai-warning-soft);
+
+  /* Imagery accents (strictly for in-content gradient mesh artwork, never chrome) */
+  --color-accent-marigold: #ffea8f;
+  --color-accent-honey: #ffe15b;
+  --color-accent-coral: #ff9365;
+  --color-accent-ember: #c93b00;
+  --color-accent-plum: #8a3a6f;
+
+  /* Workbench layout surfaces */
+  --color-surface-titlebar: var(--surface-titlebar);
+  --color-surface-sidebar: var(--surface-sidebar);
+  --color-surface-chat: var(--surface-chat);
+  --color-surface-panel: var(--surface-panel);
+  --color-surface-bubble: var(--surface-bubble);
+  --color-surface-input: var(--surface-input);
+  --color-surface-code: var(--surface-code);
+  --color-surface-pill: var(--surface-pill);
+
+  /* OpenAI Border Radius Scale: 6px paper cards, 9999px pill controls */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 12px;
+  --radius-lg: 24px;
+  --radius-xl: 40px;
+
+  /* Elevation — flat chrome + single barely-perceptible lift */
+  --shadow-lift: var(--oai-shadow-lift);
+  --shadow-composer: var(--oai-shadow-composer);
+  --shadow-modal: var(--oai-shadow-modal);
 }
 
-.dark {
-  --bg: #0b0f19;
-  --bg-subtle: #111827;
-  --bg-muted: #1e293b;
-  --fg: #f1f5f9;
-  --fg-muted: #94a3b8;
-  --border: #1f2937;
-  --accent: #6366f1;
-  --accent-fg: #ffffff;
+/* Light theme — OpenAI DESIGN.md canonical paper white + pure ink + single soft-cloud */
+:root {
+  color-scheme: light dark;
+
+  --oai-canvas: #ffffff;
+  --oai-soft-cloud: #f1f1f1;
+  --oai-hairline: #e5e7eb;
+  --oai-ink: #000000;
+  --oai-charcoal: #333333;
+  --oai-graphite: #47484f;
+  --oai-steel: #767881;
+  --oai-ash: #707070;
+  --oai-mute: #7e7e7e;
+  --oai-focus-ring: #3b82f6;
+
+  --oai-danger-soft: rgba(201, 59, 0, 0.07);
+  --oai-danger-border: rgba(201, 59, 0, 0.24);
+  --oai-warning-soft: rgba(255, 225, 91, 0.28);
+
+  --background: #ffffff;
+  --foreground: #000000;
+  --card: #ffffff;
+  --card-foreground: #000000;
+  --popover: #ffffff;
+  --popover-foreground: #000000;
+  --primary: #000000;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f1f1;
+  --secondary-foreground: #000000;
+  --muted: #f1f1f1;
+  --muted-foreground: #767881;
+  --accent: #f1f1f1;
+  --accent-foreground: #000000;
+  --destructive: #c93b00;
+  --destructive-foreground: #ffffff;
+  --border: #e5e7eb;
+  --input: #e5e7eb;
+  --ring: #3b82f6;
+
+  /* Near-monochrome two-surface workbench: paper white canvas + soft-cloud sidebar/utility */
+  --workbench-header-height: 52px;
+  --surface-titlebar: #ffffff;
+  --surface-sidebar: #f1f1f1;
+  --surface-chat: #ffffff;
+  --surface-panel: #ffffff;
+  --surface-bubble: #f1f1f1;
+  --surface-input: #ffffff;
+  --surface-code: #f1f1f1;
+  --surface-pill: #e5e7eb;
+
+  --oai-shadow-lift:
+    0px 4px 6px rgba(0, 0, 0, 0.02), 0px 0px 2px rgba(0, 0, 0, 0.05);
+  --oai-shadow-composer:
+    0px 8px 24px rgba(0, 0, 0, 0.07), 0px 2px 6px rgba(0, 0, 0, 0.04);
+  --oai-shadow-modal:
+    0px 12px 32px rgba(0, 0, 0, 0.08), 0px 0px 1px rgba(0, 0, 0, 0.12);
+}
+
+/* Dark theme — OpenAI companion obsidian monochrome */
+:root.dark {
+  color-scheme: dark;
+
+  --oai-canvas: #0d0d0d;
+  --oai-soft-cloud: #1e1e1e;
+  --oai-hairline: #2a2a2a;
+  --oai-ink: #ffffff;
+  --oai-charcoal: #e3e3e3;
+  --oai-graphite: #b4b4b4;
+  --oai-steel: #9b9b9b;
+  --oai-ash: #6e6e6e;
+  --oai-mute: #8e8e8e;
+  --oai-focus-ring: #3b82f6;
+
+  --oai-danger-soft: rgba(224, 82, 38, 0.14);
+  --oai-danger-border: rgba(224, 82, 38, 0.34);
+  --oai-warning-soft: rgba(255, 225, 91, 0.14);
+
+  --background: #0d0d0d;
+  --foreground: #ffffff;
+  --card: #0d0d0d;
+  --card-foreground: #ffffff;
+  --popover: #171717;
+  --popover-foreground: #ffffff;
+  --primary: #ffffff;
+  --primary-foreground: #000000;
+  --secondary: #1e1e1e;
+  --secondary-foreground: #ffffff;
+  --muted: #1e1e1e;
+  --muted-foreground: #9b9b9b;
+  --accent: #262626;
+  --accent-foreground: #ffffff;
+  --destructive: #e05226;
+  --destructive-foreground: #ffffff;
+  --border: #2a2a2a;
+  --input: #2a2a2a;
+  --ring: #3b82f6;
+
+  --surface-titlebar: #0d0d0d;
+  --surface-sidebar: #141414;
+  --surface-chat: #0d0d0d;
+  --surface-panel: #0d0d0d;
+  --surface-bubble: #1e1e1e;
+  --surface-input: #171717;
+  --surface-code: #171717;
+  --surface-pill: #2a2a2a;
+
+  --oai-shadow-lift:
+    0px 4px 6px rgba(0, 0, 0, 0.24), 0px 0px 2px rgba(0, 0, 0, 0.36);
+  --oai-shadow-composer:
+    0px 10px 28px rgba(0, 0, 0, 0.42), 0px 2px 6px rgba(0, 0, 0, 0.32);
+  --oai-shadow-modal:
+    0px 16px 40px rgba(0, 0, 0, 0.56), 0px 0px 1px rgba(255, 255, 255, 0.1);
+}
+
+:root.light {
+  color-scheme: light;
+}
+
+* {
+  border-color: var(--border);
 }
 
 html,
@@ -28,71 +207,209 @@ body,
   height: 100%;
   margin: 0;
   overflow: hidden;
-  font-family:
-    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto,
-    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-sans);
+  font-feature-settings:
+    "ss01" 1,
+    "calt" 1,
+    "liga" 1;
+  -webkit-font-smoothing: antialiased;
+  background-color: var(--background);
+  color: var(--foreground);
 }
 
-/* Lightweight syntax highlight styles for rehype-highlight */
-.prose-orbit pre {
-  margin: 0.5rem 0;
-  padding: 0.75rem 1rem;
-  border-radius: 0.5rem;
-  overflow-x: auto;
-  background: var(--bg-muted);
-  border: 1px solid var(--border);
-  font-size: 0.8125rem;
-  line-height: 1.5;
+/* OpenAI DESIGN.md imagery gradient meshes (strictly for in-content role artwork & avatars, never chrome) */
+.oai-mesh-sunrise {
+  background:
+    radial-gradient(85% 90% at 18% 20%, #ffea8f 0%, transparent 62%),
+    radial-gradient(80% 85% at 84% 24%, #ffe15b 0%, transparent 58%),
+    radial-gradient(95% 95% at 72% 84%, #ff9365 0%, transparent 66%),
+    linear-gradient(135deg, #ffea8f 0%, #ff9365 52%, #c93b00 100%);
 }
 
-.prose-orbit code {
-  font-family:
-    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
-    monospace;
+.oai-mesh-dusk {
+  background:
+    radial-gradient(80% 90% at 18% 22%, #ff9365 0%, transparent 60%),
+    radial-gradient(95% 95% at 82% 80%, #8a3a6f 0%, transparent 68%),
+    radial-gradient(75% 85% at 85% 15%, #ffea8f 0%, transparent 55%),
+    linear-gradient(135deg, #ff9365 0%, #c93b00 45%, #8a3a6f 100%);
 }
 
-.prose-orbit :not(pre) > code {
-  padding: 0.1rem 0.35rem;
-  border-radius: 0.25rem;
-  background: var(--bg-muted);
-  font-size: 0.85em;
+.oai-mesh-amber {
+  background:
+    radial-gradient(90% 85% at 22% 85%, #ffe15b 0%, transparent 65%),
+    radial-gradient(85% 90% at 82% 20%, #c93b00 0%, transparent 65%),
+    radial-gradient(80% 80% at 50% 45%, #ff9365 0%, transparent 65%),
+    linear-gradient(135deg, #ffea8f 0%, #ff9365 55%, #8a3a6f 100%);
 }
 
-.prose-orbit table {
-  border-collapse: collapse;
-  width: 100%;
-  margin: 0.5rem 0;
-  font-size: 0.875rem;
+.oai-mesh-plum {
+  background:
+    radial-gradient(85% 90% at 16% 80%, #8a3a6f 0%, transparent 65%),
+    radial-gradient(80% 80% at 85% 18%, #ffea8f 0%, transparent 60%),
+    radial-gradient(85% 85% at 72% 78%, #ff9365 0%, transparent 62%),
+    linear-gradient(135deg, #8a3a6f 0%, #c93b00 50%, #ffe15b 100%);
 }
 
-.prose-orbit th,
-.prose-orbit td {
-  border: 1px solid var(--border);
-  padding: 0.4rem 0.6rem;
-  text-align: left;
+.oai-mesh-obsidian {
+  background:
+    radial-gradient(80% 80% at 85% 18%, #8a3a6f 0%, transparent 65%),
+    radial-gradient(75% 85% at 18% 85%, #c93b00 0%, transparent 68%),
+    linear-gradient(135deg, #1a1a1a 0%, #333333 55%, #000000 100%);
 }
 
-.hljs-keyword,
-.hljs-selector-tag {
-  color: #c084fc;
+/* Quiet minimal scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
 
-.hljs-string,
-.hljs-attr {
-  color: #34d399;
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-.hljs-number,
-.hljs-literal {
-  color: #f59e0b;
+::-webkit-scrollbar-thumb {
+  background: var(--oai-hairline);
+  border-radius: 9999px;
 }
 
-.hljs-title,
-.hljs-function {
-  color: #38bdf8;
+::-webkit-scrollbar-thumb:hover {
+  background: var(--oai-mute);
 }
 
-.hljs-comment {
-  color: #64748b;
+/* Markdown & syntax highlighting — harmonized with OpenAI light & obsidian dark tokens */
+.orbit-markdown .orbit-code-block pre code {
+  display: block;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+.orbit-markdown li > p {
+  margin-top: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.orbit-markdown li > p:first-child {
+  margin-top: 0;
+}
+
+.orbit-markdown li > p:last-child {
+  margin-bottom: 0;
+}
+
+.orbit-markdown .hljs {
+  background: transparent;
+  color: var(--oai-ink);
+}
+
+.orbit-markdown .hljs-comment,
+.orbit-markdown .hljs-quote {
+  color: #6a737d;
   font-style: italic;
+}
+
+.orbit-markdown .hljs-keyword,
+.orbit-markdown .hljs-selector-tag,
+.orbit-markdown .hljs-subst,
+.orbit-markdown .hljs-template-tag {
+  color: #b42318;
+  font-weight: 500;
+}
+
+.orbit-markdown .hljs-string,
+.orbit-markdown .hljs-doctag,
+.orbit-markdown .hljs-regexp {
+  color: #067647;
+}
+
+.orbit-markdown .hljs-number,
+.orbit-markdown .hljs-literal,
+.orbit-markdown .hljs-variable,
+.orbit-markdown .hljs-template-variable,
+.orbit-markdown .hljs-attr,
+.orbit-markdown .hljs-attribute {
+  color: #175cd3;
+}
+
+.orbit-markdown .hljs-title,
+.orbit-markdown .hljs-section,
+.orbit-markdown .hljs-function .hljs-title,
+.orbit-markdown .hljs-title.function_,
+.orbit-markdown .hljs-title.class_ {
+  color: #6941c6;
+}
+
+.orbit-markdown .hljs-type,
+.orbit-markdown .hljs-built_in,
+.orbit-markdown .hljs-builtin-name,
+.orbit-markdown .hljs-symbol,
+.orbit-markdown .hljs-bullet {
+  color: #b54708;
+}
+
+.orbit-markdown .hljs-addition {
+  color: #067647;
+  background-color: rgba(6, 118, 71, 0.1);
+}
+
+.orbit-markdown .hljs-deletion {
+  color: #b42318;
+  background-color: rgba(180, 35, 24, 0.1);
+}
+
+:root.dark .orbit-markdown .hljs-comment,
+:root.dark .orbit-markdown .hljs-quote {
+  color: #8b949e;
+}
+
+:root.dark .orbit-markdown .hljs-keyword,
+:root.dark .orbit-markdown .hljs-selector-tag,
+:root.dark .orbit-markdown .hljs-subst,
+:root.dark .orbit-markdown .hljs-template-tag {
+  color: #ff7b72;
+}
+
+:root.dark .orbit-markdown .hljs-string,
+:root.dark .orbit-markdown .hljs-doctag,
+:root.dark .orbit-markdown .hljs-regexp {
+  color: #7ee787;
+}
+
+:root.dark .orbit-markdown .hljs-number,
+:root.dark .orbit-markdown .hljs-literal,
+:root.dark .orbit-markdown .hljs-variable,
+:root.dark .orbit-markdown .hljs-template-variable,
+:root.dark .orbit-markdown .hljs-attr,
+:root.dark .orbit-markdown .hljs-attribute {
+  color: #79c0ff;
+}
+
+:root.dark .orbit-markdown .hljs-title,
+:root.dark .orbit-markdown .hljs-section,
+:root.dark .orbit-markdown .hljs-function .hljs-title,
+:root.dark .orbit-markdown .hljs-title.function_,
+:root.dark .orbit-markdown .hljs-title.class_ {
+  color: #d2a8ff;
+}
+
+:root.dark .orbit-markdown .hljs-type,
+:root.dark .orbit-markdown .hljs-built_in,
+:root.dark .orbit-markdown .hljs-builtin-name,
+:root.dark .orbit-markdown .hljs-symbol,
+:root.dark .orbit-markdown .hljs-bullet {
+  color: #ffa657;
+}
+
+:root.dark .orbit-markdown .hljs-addition {
+  color: #7ee787;
+  background-color: rgba(46, 160, 67, 0.18);
+}
+
+:root.dark .orbit-markdown .hljs-deletion {
+  color: #ff7b72;
+  background-color: rgba(248, 81, 73, 0.18);
 }

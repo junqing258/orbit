@@ -17,6 +17,10 @@ src-tauri/gen/
 *.db-wal
 *.db-shm
 
+# E2E test artifacts
+playwright-report/
+test-results/
+
 # Editor
 .vscode/*
 !.vscode/extensions.json
