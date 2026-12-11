@@ -1638,10 +1638,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           ref={composerOverlayRef}
           className="chat-gutter pointer-events-none absolute inset-x-0 bottom-0 z-20 max-h-full overflow-y-auto bg-transparent pt-2 pb-5 [scrollbar-gutter:stable_both-edges]"
         >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-surface-chat from-55% to-transparent"
-          />
           <div className="chat-content relative">
             {modelSwitchWarning &&
               modelSwitchWarning.sessionId === activeSessionId && (
@@ -1719,342 +1715,307 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
               approvals={sessionApprovals}
               onRespond={handleApproval}
             />
-            <div className="pointer-events-auto rounded-[22px] border border-hairline bg-surface-input px-4 pt-3.5 pb-2.5 shadow-composer transition-colors duration-150 focus-within:border-ink/20">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                aria-label="选择文件附件"
-                onChange={handleFileInputChange}
-                className="hidden"
+            <div className="relative isolate">
+              {/* Keep the upper corners clear; cover the lower corners and footer. */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-[22px] -bottom-5 left-1/2 -z-10 w-screen -translate-x-1/2 bg-surface-chat"
               />
+              <div className="pointer-events-auto rounded-[22px] border border-hairline bg-surface-input px-4 pt-3.5 pb-2.5 shadow-composer transition-colors duration-150 focus-within:border-ink/20">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  aria-label="选择文件附件"
+                  onChange={handleFileInputChange}
+                  className="hidden"
+                />
 
-              {attachments.length > 0 && (
-                <div
-                  aria-label="已选文件附件"
-                  className="mb-2 flex flex-wrap items-center gap-1.5"
-                >
-                  {attachments.map((att) => (
-                    <span
-                      key={att.path}
-                      title={att.path}
-                      className="inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-hairline bg-soft-cloud py-1 pr-1.5 pl-2.5 text-[12px] text-ink"
-                    >
-                      {att.kind === "image" ? (
-                        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-steel" />
-                      ) : att.kind === "directory" ? (
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-steel" />
-                      ) : att.kind === "skill" ? (
-                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-steel" />
-                      ) : (
-                        <FileText className="h-3.5 w-3.5 shrink-0 text-steel" />
-                      )}
-                      <span className="truncate">{att.name}</span>
-                      <button
-                        type="button"
-                        aria-label={`移除附件 ${att.name}`}
-                        onClick={() => handleRemoveAttachment(att.path)}
-                        className="flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel transition-colors hover:bg-canvas hover:text-ink"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <div className="relative">
-                {showNextStep && (
+                {attachments.length > 0 && (
                   <div
-                    aria-hidden="true"
-                    className="pointer-events-none min-h-[44px] whitespace-pre-wrap px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-mute/75 [overflow-wrap:anywhere]"
+                    aria-label="已选文件附件"
+                    className="mb-2 flex flex-wrap items-center gap-1.5"
                   >
-                    <span>{nextStep}</span>{" "}
-                    <kbd className="ml-1 inline-block whitespace-nowrap rounded-md border border-hairline bg-soft-cloud px-1.5 py-0.5 font-sans text-[11px] leading-none tracking-normal">Tab</kbd>
+                    {attachments.map((att) => (
+                      <span
+                        key={att.path}
+                        title={att.path}
+                        className="inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-hairline bg-soft-cloud py-1 pr-1.5 pl-2.5 text-[12px] text-ink"
+                      >
+                        {att.kind === "image" ? (
+                          <ImageIcon className="h-3.5 w-3.5 shrink-0 text-steel" />
+                        ) : att.kind === "directory" ? (
+                          <Folder className="h-3.5 w-3.5 shrink-0 text-steel" />
+                        ) : att.kind === "skill" ? (
+                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-steel" />
+                        ) : (
+                          <FileText className="h-3.5 w-3.5 shrink-0 text-steel" />
+                        )}
+                        <span className="truncate">{att.name}</span>
+                        <button
+                          type="button"
+                          aria-label={`移除附件 ${att.name}`}
+                          onClick={() => handleRemoveAttachment(att.path)}
+                          className="flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel transition-colors hover:bg-canvas hover:text-ink"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
                   </div>
                 )}
-              <Textarea
-                ref={textareaRef}
-                rows={1}
-                disabled={activeSession?.isArchived}
-                value={prompt}
-                onChange={(e) => {
-                  const nextVal = e.target.value;
-                  const nextPos = e.target.selectionStart ?? nextVal.length;
-                  setPrompt(nextVal);
-                  setCaretPos(nextPos);
-                }}
-                onClick={(e) => {
-                  setCaretPos(
-                    e.currentTarget.selectionStart ?? e.currentTarget.value.length,
-                  );
-                }}
-                onSelect={(e) => {
-                  setCaretPos(
-                    e.currentTarget.selectionStart ?? e.currentTarget.value.length,
-                  );
-                }}
-                onKeyUp={(e) => {
-                  if (
-                    e.key === "ArrowLeft" ||
-                    e.key === "ArrowRight" ||
-                    e.key === "Home" ||
-                    e.key === "End"
-                  ) {
+
+                <div className="relative">
+                  {showNextStep && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none min-h-[44px] whitespace-pre-wrap px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-mute/75 [overflow-wrap:anywhere]"
+                    >
+                      <span>{nextStep}</span>{" "}
+                      <kbd className="ml-1 inline-block whitespace-nowrap rounded-md border border-hairline bg-soft-cloud px-1.5 py-0.5 font-sans text-[11px] leading-none tracking-normal">Tab</kbd>
+                    </div>
+                  )}
+                <Textarea
+                  ref={textareaRef}
+                  rows={1}
+                  disabled={activeSession?.isArchived}
+                  value={prompt}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    const nextPos = e.target.selectionStart ?? nextVal.length;
+                    setPrompt(nextVal);
+                    setCaretPos(nextPos);
+                  }}
+                  onClick={(e) => {
                     setCaretPos(
-                      e.currentTarget.selectionStart ??
-                        e.currentTarget.value.length,
+                      e.currentTarget.selectionStart ?? e.currentTarget.value.length,
                     );
-                  }
-                }}
-                onCompositionStart={() => setIsComposing(true)}
-                onCompositionEnd={() => setIsComposing(false)}
-                onKeyDown={(e) => {
-                  const imeActive = isComposing || e.nativeEvent.isComposing;
-                  if (imeActive) return;
-
-                  if (showNextStep && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
-                    e.preventDefault();
-                    acceptNextStep();
-                    return;
-                  }
-                  if (showNextStep && e.key === "Escape") {
-                    e.preventDefault();
-                    setDismissedNextStep(nextStepKey);
-                    return;
-                  }
-
-                  if (composerMenu) {
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      setDismissedTriggerKey(activeTriggerKey);
-                      return;
-                    }
-                    if (e.key === "ArrowDown" && menuItemCount > 0) {
-                      e.preventDefault();
-                      setMenuActiveIndex((prev) => (prev + 1) % menuItemCount);
-                      return;
-                    }
-                    if (e.key === "ArrowUp" && menuItemCount > 0) {
-                      e.preventDefault();
-                      setMenuActiveIndex(
-                        (prev) => (prev - 1 + menuItemCount) % menuItemCount,
+                  }}
+                  onSelect={(e) => {
+                    setCaretPos(
+                      e.currentTarget.selectionStart ?? e.currentTarget.value.length,
+                    );
+                  }}
+                  onKeyUp={(e) => {
+                    if (
+                      e.key === "ArrowLeft" ||
+                      e.key === "ArrowRight" ||
+                      e.key === "Home" ||
+                      e.key === "End"
+                    ) {
+                      setCaretPos(
+                        e.currentTarget.selectionStart ??
+                          e.currentTarget.value.length,
                       );
-                      return;
                     }
-                    if (e.key === "Tab" && menuItemCount > 0) {
+                  }}
+                  onCompositionStart={() => setIsComposing(true)}
+                  onCompositionEnd={() => setIsComposing(false)}
+                  onKeyDown={(e) => {
+                    const imeActive = isComposing || e.nativeEvent.isComposing;
+                    if (imeActive) return;
+
+                    if (showNextStep && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
                       e.preventDefault();
-                      const chosen = composerMenu.items[menuActiveIndex];
-                      if (!chosen) return;
-                      if (composerMenu.mode === "slash") {
-                        handleCompleteSlashItemWithTab(chosen as SlashMenuItem);
-                      } else if (composerMenu.mode === "slash-arg") {
-                        handleSelectSlashArg(chosen as SlashArgOption);
-                      } else {
-                        handleSelectMentionItem(chosen as MentionMenuItem);
-                      }
+                      acceptNextStep();
                       return;
                     }
-                    if (e.key === "Enter" && !e.shiftKey && menuItemCount > 0) {
+                    if (showNextStep && e.key === "Escape") {
                       e.preventDefault();
-                      const chosen = composerMenu.items[menuActiveIndex];
-                      if (!chosen) return;
-                      if (composerMenu.mode === "slash") {
-                        handleSelectSlashItem(chosen as SlashMenuItem);
-                      } else if (composerMenu.mode === "slash-arg") {
-                        handleSelectSlashArg(chosen as SlashArgOption);
-                      } else {
-                        handleSelectMentionItem(chosen as MentionMenuItem);
-                      }
+                      setDismissedNextStep(nextStepKey);
                       return;
                     }
+
+                    if (composerMenu) {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setDismissedTriggerKey(activeTriggerKey);
+                        return;
+                      }
+                      if (e.key === "ArrowDown" && menuItemCount > 0) {
+                        e.preventDefault();
+                        setMenuActiveIndex((prev) => (prev + 1) % menuItemCount);
+                        return;
+                      }
+                      if (e.key === "ArrowUp" && menuItemCount > 0) {
+                        e.preventDefault();
+                        setMenuActiveIndex(
+                          (prev) => (prev - 1 + menuItemCount) % menuItemCount,
+                        );
+                        return;
+                      }
+                      if (e.key === "Tab" && menuItemCount > 0) {
+                        e.preventDefault();
+                        const chosen = composerMenu.items[menuActiveIndex];
+                        if (!chosen) return;
+                        if (composerMenu.mode === "slash") {
+                          handleCompleteSlashItemWithTab(chosen as SlashMenuItem);
+                        } else if (composerMenu.mode === "slash-arg") {
+                          handleSelectSlashArg(chosen as SlashArgOption);
+                        } else {
+                          handleSelectMentionItem(chosen as MentionMenuItem);
+                        }
+                        return;
+                      }
+                      if (e.key === "Enter" && !e.shiftKey && menuItemCount > 0) {
+                        e.preventDefault();
+                        const chosen = composerMenu.items[menuActiveIndex];
+                        if (!chosen) return;
+                        if (composerMenu.mode === "slash") {
+                          handleSelectSlashItem(chosen as SlashMenuItem);
+                        } else if (composerMenu.mode === "slash-arg") {
+                          handleSelectSlashArg(chosen as SlashArgOption);
+                        } else {
+                          handleSelectMentionItem(chosen as MentionMenuItem);
+                        }
+                        return;
+                      }
+                    }
+
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSend();
+                    }
+                  }}
+                  placeholder={
+                    activeSession?.isArchived
+                      ? "此会话已归档，恢复后可继续聊天"
+                      : showNextStep ? nextStep! : "和 Codex 一起工作"
                   }
-
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSend();
-                  }
-                }}
-                placeholder={
-                  activeSession?.isArchived
-                    ? "此会话已归档，恢复后可继续聊天"
-                    : showNextStep ? nextStep! : "和 Codex 一起工作"
-                }
-                className={`min-h-[44px] border-0 bg-transparent px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-ink shadow-none ${showNextStep ? "absolute inset-0 h-full placeholder:text-transparent" : "placeholder:text-mute/75"} focus-visible:border-0 focus-visible:ring-0`}
-              />
-              </div>
-
-              {/* Inline Control Bar */}
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <div className="-ml-1 flex min-w-0 items-center gap-0.5">
-                  <button
-                    type="button"
-                    aria-label="添加文件附件"
-                    disabled={activeSession?.isArchived}
-                    title="添加文件附件"
-                    onClick={() => void handlePickAttachments()}
-                    className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel transition-[background-color,color,transform] duration-150 hover:bg-soft-cloud hover:text-ink active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40"
-                  >
-                    <ComposerPlusIcon className="h-[18px] w-[18px]" />
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-label="插入 Slash 命令"
-                    disabled={activeSession?.isArchived}
-                    title="Slash 命令 (/)"
-                    onClick={handleInsertSlashTrigger}
-                    className={cn(
-                      "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40",
-                      composerMenu &&
-                        (composerMenu.mode === "slash" ||
-                          composerMenu.mode === "slash-arg")
-                        ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
-                        : "text-steel hover:bg-soft-cloud hover:text-ink",
-                    )}
-                  >
-                    <ComposerSlashIcon className="h-[18px] w-[18px]" />
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-label="引用文件或 Skill"
-                    disabled={activeSession?.isArchived}
-                    title="引用工作区文件或 Skill (@)"
-                    onClick={handleInsertMentionTrigger}
-                    className={cn(
-                      "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40",
-                      composerMenu?.mode === "mention"
-                        ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
-                        : "text-steel hover:bg-soft-cloud hover:text-ink",
-                    )}
-                  >
-                    <AtSign className="h-[16.5px] w-[16.5px] stroke-[1.9]" />
-                  </button>
-
-                  <span
-                    aria-hidden="true"
-                    className="mx-1 h-3.5 w-px shrink-0 bg-hairline"
-                  />
-
-                  <ApprovalPolicyPicker onError={setError} />
+                  className={`min-h-[44px] border-0 bg-transparent px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-ink shadow-none ${showNextStep ? "absolute inset-0 h-full placeholder:text-transparent" : "placeholder:text-mute/75"} focus-visible:border-0 focus-visible:ring-0`}
+                />
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <ProviderModelPicker
-                    providers={providers}
-                    defaultProviderId={effectiveProviderId}
-                    modelsByProvider={modelsByProvider}
-                    defaultModelPresets={DEFAULT_MODEL_PRESETS}
-                    isLoadingModels={isLoadingModels}
-                    model={model}
-                    effort={effort}
-                    effortOptions={effortOptions}
-                    effortShort={effortShort}
-                    hasConversation={hasConversation}
-                    onSelectProvider={handleSelectProvider}
-                    onSelectModel={(nextModel) => {
-                      handleSelectModel(nextModel);
-                    }}
-                    onSelectEffort={setEffort}
-                    onRefreshModels={(id) =>
-                      void fetchModelsForProvider(id, true)
-                    }
-                  />
-
-                  <ContextUsageRing
-                    model={model}
-                    messages={sessionMessages}
-                    draftText={prompt}
-                    usage={activeSessionTokenUsage}
-                    modelContextWindow={selectedModelMeta?.contextWindow}
-                  />
-
-                  {isBusy && (
-                    <Button
-                      size="icon"
-                      variant="default"
-                      className="h-8 w-8 shrink-0 rounded-full p-0"
-                      onClick={() => void handleInterrupt()}
-                      aria-label="停止"
-                      title="停止当前执行"
-                    >
-                      <Square className="h-3 w-3 rounded-[2px] fill-current" />
-                    </Button>
-                  )}
-                  {(!isBusy || hasSendableInput) && (
+                {/* Inline Control Bar */}
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <div className="-ml-1 flex min-w-0 items-center gap-0.5">
                     <button
                       type="button"
-                      aria-label={isBusy ? "加入队列" : "发送"}
-                      title={isBusy ? "加入队列，当前回复结束后发送" : "发送"}
-                      disabled={
-                        !hasSendableInput ||
-                        !activeWorkspaceId ||
-                        sending ||
-                        activeSession?.isArchived
-                      }
-                      onClick={() => void handleSend()}
-                      className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:opacity-85 active:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:bg-ink/20 disabled:text-canvas dark:disabled:bg-white/20 dark:disabled:text-black/75"
+                      aria-label="添加文件附件"
+                      disabled={activeSession?.isArchived}
+                      title="添加文件附件"
+                      onClick={() => void handlePickAttachments()}
+                      className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel transition-[background-color,color,transform] duration-150 hover:bg-soft-cloud hover:text-ink active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40"
                     >
-                      <ArrowUp className="h-4 w-4 stroke-[2]" />
+                      <ComposerPlusIcon className="h-[18px] w-[18px]" />
                     </button>
-                  )}
+
+                    <button
+                      type="button"
+                      aria-label="插入 Slash 命令"
+                      disabled={activeSession?.isArchived}
+                      title="Slash 命令 (/)"
+                      onClick={handleInsertSlashTrigger}
+                      className={cn(
+                        "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40",
+                        composerMenu &&
+                          (composerMenu.mode === "slash" ||
+                            composerMenu.mode === "slash-arg")
+                          ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
+                          : "text-steel hover:bg-soft-cloud hover:text-ink",
+                      )}
+                    >
+                      <ComposerSlashIcon className="h-[18px] w-[18px]" />
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label="引用文件或 Skill"
+                      disabled={activeSession?.isArchived}
+                      title="引用工作区文件或 Skill (@)"
+                      onClick={handleInsertMentionTrigger}
+                      className={cn(
+                        "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40",
+                        composerMenu?.mode === "mention"
+                          ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
+                          : "text-steel hover:bg-soft-cloud hover:text-ink",
+                      )}
+                    >
+                      <AtSign className="h-[16.5px] w-[16.5px] stroke-[1.9]" />
+                    </button>
+
+                    <span
+                      aria-hidden="true"
+                      className="mx-1 h-3.5 w-px shrink-0 bg-hairline"
+                    />
+
+                    <ApprovalPolicyPicker onError={setError} />
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <ProviderModelPicker
+                      providers={providers}
+                      defaultProviderId={effectiveProviderId}
+                      modelsByProvider={modelsByProvider}
+                      defaultModelPresets={DEFAULT_MODEL_PRESETS}
+                      isLoadingModels={isLoadingModels}
+                      model={model}
+                      effort={effort}
+                      effortOptions={effortOptions}
+                      effortShort={effortShort}
+                      hasConversation={hasConversation}
+                      onSelectProvider={handleSelectProvider}
+                      onSelectModel={(nextModel) => {
+                        handleSelectModel(nextModel);
+                      }}
+                      onSelectEffort={setEffort}
+                      onRefreshModels={(id) =>
+                        void fetchModelsForProvider(id, true)
+                      }
+                    />
+
+                    <ContextUsageRing
+                      model={model}
+                      messages={sessionMessages}
+                      draftText={prompt}
+                      usage={activeSessionTokenUsage}
+                      modelContextWindow={selectedModelMeta?.contextWindow}
+                    />
+
+                    {isBusy && (
+                      <Button
+                        size="icon"
+                        variant="default"
+                        className="h-8 w-8 shrink-0 rounded-full p-0"
+                        onClick={() => void handleInterrupt()}
+                        aria-label="停止"
+                        title="停止当前执行"
+                      >
+                        <Square className="h-3 w-3 rounded-[2px] fill-current" />
+                      </Button>
+                    )}
+                    {(!isBusy || hasSendableInput) && (
+                      <button
+                        type="button"
+                        aria-label={isBusy ? "加入队列" : "发送"}
+                        title={isBusy ? "加入队列，当前回复结束后发送" : "发送"}
+                        disabled={
+                          !hasSendableInput ||
+                          !activeWorkspaceId ||
+                          sending ||
+                          activeSession?.isArchived
+                        }
+                        onClick={() => void handleSend()}
+                        className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:opacity-85 active:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:bg-ink/20 disabled:text-canvas dark:disabled:bg-white/20 dark:disabled:text-black/75"
+                      >
+                        <ArrowUp className="h-4 w-4 stroke-[2]" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-            {activeWorkspace && (
-              <div className="pointer-events-auto mt-2 flex min-w-0 items-center px-2 text-[12px] text-steel">
-                <ContextMenu.Root>
-                  <ContextMenu.Trigger asChild>
-                    <button
-                      type="button"
-                      aria-label={`项目：${activeWorkspace.name}`}
-                      title={activeWorkspace.rootPath}
-                      className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                    >
-                      <Folder className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{activeWorkspace.name}</span>
-                    </button>
-                  </ContextMenu.Trigger>
-                  <ContextMenu.Portal>
-                    <ContextMenu.Content
-                      className={`${menuSurfaceClass} z-[60] min-w-44 p-1`}
-                      collisionPadding={8}
-                    >
-                      <ContextMenu.Item
-                        className={menuItemClass}
-                        onSelect={() => {
-                          void navigator.clipboard.writeText(activeWorkspace.rootPath)
-                            .then(() => showNotice("已复制项目路径"))
-                            .catch((err) => setError(`复制路径失败：${String(err)}`));
-                        }}
-                      >
-                        复制路径
-                      </ContextMenu.Item>
-                      <ContextMenu.Item
-                        className={menuItemClass}
-                        disabled={!isTauriRuntime()}
-                        onSelect={() => {
-                          void ipc.fileOpen(activeWorkspace.rootPath, activeWorkspace.id)
-                            .catch((err) => setError(`打开项目失败：${String(err)}`));
-                        }}
-                      >
-                        {/Mac/i.test(navigator.userAgent) ? "在 Finder 中打开" : "在文件管理器中打开"}
-                      </ContextMenu.Item>
-                    </ContextMenu.Content>
-                  </ContextMenu.Portal>
-                </ContextMenu.Root>
-                {workspaceBranch?.workspaceId === activeWorkspaceId && (
+              {activeWorkspace && (
+                <div className="pointer-events-auto mt-2 flex min-w-0 items-center px-2 text-[12px] text-steel">
                   <ContextMenu.Root>
                     <ContextMenu.Trigger asChild>
                       <button
                         type="button"
-                        aria-label={`分支：${workspaceBranch.name}`}
-                        title={workspaceBranch.name}
-                        className="ml-3 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                        aria-label={`项目：${activeWorkspace.name}`}
+                        title={activeWorkspace.rootPath}
+                        className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                       >
-                        <GitBranch className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{workspaceBranch.name}</span>
+                        <Folder className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{activeWorkspace.name}</span>
                       </button>
                     </ContextMenu.Trigger>
                     <ContextMenu.Portal>
@@ -2065,19 +2026,61 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                         <ContextMenu.Item
                           className={menuItemClass}
                           onSelect={() => {
-                            void navigator.clipboard.writeText(workspaceBranch.name)
-                              .then(() => showNotice("已复制分支名"))
-                              .catch((err) => setError(`复制分支名失败：${String(err)}`));
+                            void navigator.clipboard.writeText(activeWorkspace.rootPath)
+                              .then(() => showNotice("已复制项目路径"))
+                              .catch((err) => setError(`复制路径失败：${String(err)}`));
                           }}
                         >
-                          复制分支名
+                          复制路径
+                        </ContextMenu.Item>
+                        <ContextMenu.Item
+                          className={menuItemClass}
+                          disabled={!isTauriRuntime()}
+                          onSelect={() => {
+                            void ipc.fileOpen(activeWorkspace.rootPath, activeWorkspace.id)
+                              .catch((err) => setError(`打开项目失败：${String(err)}`));
+                          }}
+                        >
+                          {/Mac/i.test(navigator.userAgent) ? "在 Finder 中打开" : "在文件管理器中打开"}
                         </ContextMenu.Item>
                       </ContextMenu.Content>
                     </ContextMenu.Portal>
                   </ContextMenu.Root>
-                )}
-              </div>
-            )}
+                  {workspaceBranch?.workspaceId === activeWorkspaceId && (
+                    <ContextMenu.Root>
+                      <ContextMenu.Trigger asChild>
+                        <button
+                          type="button"
+                          aria-label={`分支：${workspaceBranch.name}`}
+                          title={workspaceBranch.name}
+                          className="ml-3 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                        >
+                          <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{workspaceBranch.name}</span>
+                        </button>
+                      </ContextMenu.Trigger>
+                      <ContextMenu.Portal>
+                        <ContextMenu.Content
+                          className={`${menuSurfaceClass} z-[60] min-w-44 p-1`}
+                          collisionPadding={8}
+                        >
+                          <ContextMenu.Item
+                            className={menuItemClass}
+                            onSelect={() => {
+                              void navigator.clipboard.writeText(workspaceBranch.name)
+                                .then(() => showNotice("已复制分支名"))
+                                .catch((err) => setError(`复制分支名失败：${String(err)}`));
+                            }}
+                          >
+                            复制分支名
+                          </ContextMenu.Item>
+                        </ContextMenu.Content>
+                      </ContextMenu.Portal>
+                    </ContextMenu.Root>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
