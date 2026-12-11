@@ -63,6 +63,7 @@ describe("session message queue", () => {
       dispatching: {},
       activeTurns: {},
       timings: {},
+      messageRowKeys: {},
       handledTerminals: {},
       immediateSends: {},
     });

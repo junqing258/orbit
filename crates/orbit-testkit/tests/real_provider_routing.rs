@@ -15,6 +15,11 @@ use tokio::{
 #[tokio::test]
 #[ignore = "requires an installed Codex CLI; uses only a local HTTP fixture"]
 async fn selected_provider_overrides_codex_config_on_start_and_resume() {
+    assert_routing_with_inherited_provider("custom").await;
+    assert_routing_with_inherited_provider("openai").await;
+}
+
+async fn assert_routing_with_inherited_provider(inherited_provider: &str) {
     let bin = detect_codex_binary(None).await;
     assert!(bin.found, "{}", bin.message);
     let root = TempDir::new("orbit-provider-routing");
@@ -28,6 +33,11 @@ async fn selected_provider_overrides_codex_config_on_start_and_resume() {
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
                 stream.read_line(&mut line).await.unwrap();
+                let method = line
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
                 let path = line
                     .split_whitespace()
                     .nth(1)
@@ -50,14 +60,18 @@ async fn selected_provider_overrides_codex_config_on_start_and_resume() {
                 }
                 let mut body = vec![0; length];
                 stream.read_exact(&mut body).await.unwrap();
-                if path.ends_with("/responses") {
+                if method == "POST" && path.ends_with("/responses") {
                     tx.send((
-                        path,
+                        path.clone(),
                         authorization,
                         serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
                     ))
                     .await
                     .unwrap();
+                }
+                if method == "GET" && path.ends_with("/responses") {
+                    stream.get_mut().write_all(b"HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    return;
                 }
                 // A terminal error keeps the test independent of inference and SSE formats.
                 let body = r#"{"error":{"message":"local routing fixture","type":"invalid_request_error"}}"#;
@@ -71,7 +85,8 @@ async fn selected_provider_overrides_codex_config_on_start_and_resume() {
         format!(
             r#"
 model = "deepseek-flash"
-model_provider = "custom"
+model_provider = "{inherited_provider}"
+openai_base_url = "{origin}/inherited"
 [model_providers.custom]
 name = "Inherited relay"
 base_url = "{origin}/inherited"
@@ -79,6 +94,11 @@ wire_api = "responses"
 env_key = "OPENAI_API_KEY"
 "#
         ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("auth.json"),
+        r#"{"OPENAI_API_KEY":"local-default-key"}"#,
     )
     .unwrap();
 
@@ -89,10 +109,21 @@ env_key = "OPENAI_API_KEY"
     // thread, and resuming that thread with another provider and credential.
     for (id, key, selected, fresh) in [
         ("inherited", "local-default-key", false, true),
+        ("default-same", "local-default-key", false, false),
         ("selected-a", "local-key-a", true, false),
         ("selected-b", "local-key-b", true, true),
         ("selected-c", "local-key-c", true, false),
+        ("default-again", "local-default-key", false, false),
+        ("anonymous", "", true, false),
     ] {
+        let mut env_overrides = HashMap::from([
+            ("CODEX_HOME".into(), root.path().display().to_string()),
+            ("OPENAI_BASE_URL".into(), format!("{origin}/inherited")),
+            ("ORBIT_PROVIDER_API_KEY".into(), "must-not-leak".into()),
+        ]);
+        if selected {
+            env_overrides.insert("OPENAI_API_KEY".into(), "must-not-leak".into());
+        }
         adapter
             .start(RuntimeSpawnSpec {
                 runtime_id: id.into(),
@@ -101,11 +132,8 @@ env_key = "OPENAI_API_KEY"
                 config_version: id.into(),
                 executable_path: bin.path.clone().unwrap(),
                 base_url: selected.then(|| format!("{origin}/{id}")),
-                api_key: Some(key.into()),
-                env_overrides: HashMap::from([(
-                    "CODEX_HOME".into(),
-                    root.path().display().to_string(),
-                )]),
+                api_key: (!key.is_empty()).then(|| key.into()),
+                env_overrides,
             })
             .await
             .unwrap();
@@ -141,25 +169,48 @@ env_key = "OPENAI_API_KEY"
                     session_id: "session".into(),
                     native_session_id: session.clone(),
                     task_id: id.into(),
-                    prompt: "Reply hello".into(),
+                    prompt: format!("Reply hello for {id}"),
                     model: Some("deepseek-flash".into()),
                     reasoning_effort: None,
                 },
             )
             .await
             .unwrap();
-        let (path, authorization, body) =
-            tokio::time::timeout(Duration::from_secs(30), requests.recv())
-                .await
-                .expect("Codex should send a local inference request")
-                .unwrap();
+        let (path, authorization, body) = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                tokio::select! {
+                    biased;
+                    request = requests.recv() => break request.unwrap(),
+                    event = events.recv() => {
+                        if let AgentEvent::TaskStatusChanged { error_message, .. } = event.unwrap() {
+                            panic!("{inherited_provider}/{id}: turn ended before a local request: {error_message:?}");
+                        }
+                    }
+                }
+            }
+        }).await.unwrap_or_else(|_| panic!("{inherited_provider}/{id}: no local inference request"));
         assert_eq!(
             path,
-            format!("/{id}/responses"),
+            format!("/{}/responses", if selected { id } else { "inherited" }),
             "selected provider must override inherited Codex config and saved thread provider"
         );
-        assert_eq!(authorization, format!("Bearer {key}"));
+        assert_eq!(
+            authorization,
+            if key.is_empty() {
+                String::new()
+            } else {
+                format!("Bearer {key}")
+            }
+        );
         assert_eq!(body["model"], "deepseek-flash");
+        if id == "selected-a" {
+            assert!(
+                body["input"]
+                    .to_string()
+                    .contains("Reply hello for inherited"),
+                "switching away from an inherited provider must preserve conversation context"
+            );
+        }
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if let AgentEvent::TaskStatusChanged { .. } = events.recv().await.unwrap() {

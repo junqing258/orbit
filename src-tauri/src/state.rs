@@ -17,6 +17,13 @@ pub struct ActiveTaskRef {
     pub native_turn_id: String,
 }
 
+pub struct RuntimeProviderConfig {
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    pub config_version: String,
+    pub default_model: Option<String>,
+}
+
 pub struct AppState {
     pub db: OrbitDb,
     pub credentials: CredentialStore,
@@ -31,6 +38,52 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub async fn resolve_runtime_provider(
+        &self,
+        provider_id: &str,
+    ) -> orbit_core::Result<RuntimeProviderConfig> {
+        if provider_id == "default" {
+            return Ok(RuntimeProviderConfig {
+                base_url: None,
+                api_key: None,
+                config_version: "default".into(),
+                default_model: None,
+            });
+        }
+        let (provider, api_key) = self
+            .resolve_provider_with_secret(provider_id)
+            .await?
+            .ok_or_else(|| {
+                orbit_core::OrbitError::Provider(format!(
+                    "未找到所选供应商: {provider_id}，请重新选择供应商"
+                ))
+            })?;
+        if !provider.enabled || provider.agent_type != orbit_core::AgentType::Codex {
+            return Err(orbit_core::OrbitError::Provider(
+                "所选供应商不可用于 Codex".into(),
+            ));
+        }
+        let url = tauri::Url::parse(provider.base_url.trim()).map_err(|_| {
+            orbit_core::OrbitError::Provider("所选供应商的 Base URL 无效，请检查供应商设置".into())
+        })?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return Err(orbit_core::OrbitError::Provider(
+                "所选供应商的 Base URL 必须是 HTTP(S) 地址".into(),
+            ));
+        }
+        if provider.has_credential && api_key.as_deref().is_none_or(|key| key.trim().is_empty()) {
+            return Err(orbit_core::OrbitError::Provider(
+                "无法读取所选供应商的 API Key，请检查供应商设置".into(),
+            ));
+        }
+        Ok(RuntimeProviderConfig {
+            base_url: Some(provider.base_url.trim().to_string()),
+            api_key,
+            config_version: provider.config_version,
+            default_model: provider.default_model,
+        })
+    }
+
     pub fn initialize() -> orbit_core::Result<Self> {
         let db_path = OrbitDb::default_db_path()?;
         let db = OrbitDb::open(db_path)?;
@@ -89,5 +142,91 @@ impl AppState {
         }
 
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    use orbit_core::{AgentType, ProviderSource};
+
+    fn state_with_provider(base_url: &str, enabled: bool) -> AppState {
+        AppState {
+            db: OrbitDb::open_in_memory().unwrap(),
+            credentials: CredentialStore::new(),
+            runtime_pool: RuntimePool::new(),
+            codex_adapter: Arc::new(CodexAppServerAdapter::new()),
+            ccswitch_status: Arc::new(RwLock::new(CcSwitchStatus {
+                installed: false,
+                config_dir: None,
+                source_format: None,
+                provider_count: 1,
+                last_error: None,
+            })),
+            ccswitch_records: Arc::new(RwLock::new(vec![CcSwitchProviderRecord {
+                provider: Provider {
+                    id: "selected".into(),
+                    name: "Selected".into(),
+                    source: ProviderSource::CcSwitch,
+                    agent_type: AgentType::Codex,
+                    base_url: base_url.into(),
+                    credential_ref: None,
+                    has_credential: true,
+                    default_model: Some("deepseek-flash".into()),
+                    models: vec![],
+                    config_version: "snapshot-v1".into(),
+                    enabled,
+                    updated_at: 0,
+                },
+                api_key: Some("local-test-key".into()),
+                is_current: false,
+            }])),
+            session_runtime_map: Arc::new(RwLock::new(HashMap::new())),
+            native_to_orbit_session: Arc::new(RwLock::new(HashMap::new())),
+            active_tasks_by_session: Arc::new(RwLock::new(HashMap::new())),
+            watcher_guard: Mutex::new(None),
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_selected_provider_never_falls_back_to_cli() {
+        let state = state_with_provider("https://selected.example/v1", true);
+        assert!(state
+            .resolve_runtime_provider("deleted-provider")
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn invalid_selected_provider_never_inherits_cli_config() {
+        for (url, enabled) in [
+            ("", true),
+            ("   ", true),
+            ("not-a-url", true),
+            ("file:///tmp/provider", true),
+            ("https://selected.example/v1", false),
+        ] {
+            let state = state_with_provider(url, enabled);
+            assert!(
+                state.resolve_runtime_provider("selected").await.is_err(),
+                "url={url}, enabled={enabled}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn selected_provider_resolves_one_consistent_snapshot() {
+        let state = state_with_provider("https://selected.example/v1", true);
+        let resolved = state.resolve_runtime_provider("selected").await.unwrap();
+        assert_eq!(
+            resolved.base_url.as_deref(),
+            Some("https://selected.example/v1")
+        );
+        assert_eq!(resolved.api_key.as_deref(), Some("local-test-key"));
+        assert_eq!(resolved.config_version, "snapshot-v1");
+        assert_eq!(resolved.default_model.as_deref(), Some("deepseek-flash"));
+        let default = state.resolve_runtime_provider("default").await.unwrap();
+        assert!(default.base_url.is_none());
+        assert!(default.api_key.is_none());
     }
 }

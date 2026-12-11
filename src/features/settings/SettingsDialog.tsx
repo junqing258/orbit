@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
+  ExternalLink,
   KeyRound,
   Layers,
   Monitor,
   Moon,
   Palette,
-  Plus,
   RefreshCw,
   Sun,
   Terminal,
@@ -78,11 +78,8 @@ export function SettingsDialog() {
     Record<string, ProviderTestResult>
   >({});
 
-  // Custom provider quick form
-  const [name, setName] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [defaultModel, setDefaultModel] = useState("gpt-5.3-codex");
+  const [openingCcSwitch, setOpeningCcSwitch] = useState(false);
+  const [ccswitchError, setCcswitchError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!settingsOpen || !isTauriRuntime()) return;
@@ -103,18 +100,16 @@ export function SettingsDialog() {
     setCodexInfo(bin);
   };
 
-  const handleAddCustomProvider = async () => {
-    if (!name.trim() || !baseUrl.trim()) return;
-    await ipc.providerUpsertCustom({
-      name: name.trim(),
-      baseUrl: baseUrl.trim(),
-      apiKey: apiKey.trim() || undefined,
-      defaultModel: defaultModel.trim() || undefined,
-    });
-    setName("");
-    setBaseUrl("");
-    setApiKey("");
-    await loadProviders();
+  const handleOpenCcSwitch = async () => {
+    setOpeningCcSwitch(true);
+    setCcswitchError(null);
+    try {
+      await ipc.ccswitchOpen();
+    } catch (error) {
+      setCcswitchError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setOpeningCcSwitch(false);
+    }
   };
 
   const handleTestProvider = async (providerId: string) => {
@@ -128,7 +123,7 @@ export function SettingsDialog() {
         <DialogHeader>
           <DialogTitle>Orbit 本地偏好与供应商设置</DialogTitle>
           <DialogDescription>
-            只读同步 CC Switch 配置并支持自定义供应商，API 密钥通过系统钥匙串安全加密存储。
+            供应商统一由 CC Switch 管理，Orbit 只读同步配置。
           </DialogDescription>
         </DialogHeader>
 
@@ -159,7 +154,7 @@ export function SettingsDialog() {
                 <div className="flex items-center justify-between gap-2">
                   <CardTitle className="flex items-center gap-1.5 text-[13px]">
                     <Layers className="h-4 w-4 text-ink" />
-                    供应商列表（CC Switch 只读同步 + 自定义）
+                    供应商列表
                   </CardTitle>
                   <div className="flex items-center gap-2">
                     <Badge
@@ -191,8 +186,26 @@ export function SettingsDialog() {
                   CC Switch 状态：
                   {ccswitchStatus?.installed
                     ? `已就绪（${ccswitchStatus.sourceFormat ?? "未知格式"} · 严格只读，不修改原配置）`
-                    : "未安装或未发现 ~/.cc-switch，可直接在下方添加自定义供应商"}
+                    : "未检测到配置，请先打开 CC Switch 完成设置"}
                 </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] bg-soft-cloud px-3.5 py-3">
+                  <p className="text-graphite">添加或修改供应商，请前往 CC Switch。</p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={openingCcSwitch}
+                    onClick={() => void handleOpenCcSwitch()}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    {openingCcSwitch ? "正在打开…" : "打开 CC Switch"}
+                  </Button>
+                </div>
+                {ccswitchError && (
+                  <p role="alert" className="text-destructive">
+                    {ccswitchError}
+                  </p>
+                )}
 
                 {providers.length > 0 ? (
                   <div className="max-h-52 divide-y divide-hairline overflow-y-auto rounded-[6px] border border-hairline bg-card">
@@ -243,56 +256,12 @@ export function SettingsDialog() {
                   </div>
                 ) : (
                   <div className="rounded-[6px] border border-hairline bg-soft-cloud px-4 py-6 text-center text-xs text-steel">
-                    暂无可用供应商，请刷新 CC Switch 或新增自定义配置
+                    暂无可用供应商，请在 CC Switch 中添加供应商后刷新
                   </div>
                 )}
               </CardContent>
             </Card>
 
-            {/* Add Custom Provider Card */}
-            <Card>
-              <CardHeader className="pb-2.5">
-                <CardTitle className="flex items-center gap-1.5 text-[13px]">
-                  <Plus className="h-3.5 w-3.5" />
-                  新增自定义供应商
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <Input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="供应商名称（如 OpenRouter）"
-                  />
-                  <Input
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="Base URL（https://.../v1）"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <Input
-                    type="password"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="API Key（加密存于系统 Keychain）"
-                  />
-                  <Input
-                    value={defaultModel}
-                    onChange={(e) => setDefaultModel(e.target.value)}
-                    placeholder="默认模型"
-                  />
-                </div>
-                <Button
-                  size="sm"
-                  disabled={!name.trim() || !baseUrl.trim()}
-                  onClick={() => void handleAddCustomProvider()}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  添加供应商
-                </Button>
-              </CardContent>
-            </Card>
           </TabsContent>
 
           {/* Engine Tab */}

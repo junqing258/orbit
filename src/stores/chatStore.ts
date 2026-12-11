@@ -41,7 +41,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const version = ++loadVersion;
     set({ activeSessionId: sessionId, errorBanner: null, ...(get().activeSessionId !== sessionId ? { ids: [], entities: {} } : {}) });
     if (!isTauriRuntime()) {
-      set({ ids: [], entities: {} });
       return;
     }
     const items = await ipc.sessionGetMessages(sessionId, undefined, 500);

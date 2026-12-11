@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MessageItem } from "@/lib/ipc/types";
 import {
+  buildSessionTimeline,
   buildTimeline,
   getMessageText,
   describeActivity,
@@ -100,5 +101,116 @@ describe("message presentation", () => {
       splitAssistantTurn([item("plain", "text", { text: "你好" })], false)
         .responses,
     ).toHaveLength(1);
+  });
+
+  it("shows the dispatching user message before the thinking turn and keeps row keys stable after persistence", () => {
+    const dispatching = {
+      id: "queue-1",
+      prompt: "第一条提问",
+      startedAt: 1000,
+      existingMessageIds: {},
+    };
+    const pendingRows = buildSessionTimeline({
+      sessionId: "s1",
+      messages: [],
+      dispatching,
+      timings: {},
+      messageRowKeys: {},
+      isBusy: true,
+    });
+    expect(pendingRows.map((row) => [row.kind, row.id])).toEqual([
+      ["user", "queue-1"],
+      ["assistant", "queue-1:reply"],
+    ]);
+    expect(
+      pendingRows[0].kind === "user" && getMessageText(pendingRows[0].message),
+    ).toBe("第一条提问");
+
+    const streamedAssistant = {
+      ...item("stream-1", "reasoning", { text: "先分析" }),
+      createdAt: 1050,
+    };
+    const streamingBeforeAck = buildSessionTimeline({
+      sessionId: "s1",
+      messages: [streamedAssistant],
+      dispatching,
+      timings: {},
+      messageRowKeys: {},
+      isBusy: true,
+    });
+    expect(streamingBeforeAck.map((row) => [row.kind, row.id])).toEqual([
+      ["user", "queue-1"],
+      ["assistant", "queue-1:reply"],
+    ]);
+
+    const persistedUser = {
+      ...item("db-user-1", "text", { text: "第一条提问" }, "user"),
+      createdAt: 1020,
+    };
+    const resolvedRows = buildSessionTimeline({
+      sessionId: "s1",
+      messages: [persistedUser, streamedAssistant],
+      dispatching: undefined,
+      timings: { "db-user-1": { startedAt: 1000 } },
+      messageRowKeys: { "db-user-1": "queue-1" },
+      isBusy: true,
+    });
+    expect(resolvedRows.map((row) => [row.kind, row.id])).toEqual([
+      ["user", "queue-1"],
+      ["assistant", "queue-1:reply"],
+    ]);
+  });
+
+  it("places a dispatching follow-up after prior turns and deduplicates concurrent history reloads", () => {
+    const firstUser = {
+      ...item("u1", "text", { text: "继续" }, "user"),
+      createdAt: 2000,
+    };
+    const firstReply = {
+      ...item("a1", "agentMessage", { text: "好的" }),
+      createdAt: 2000,
+    };
+    const dispatching = {
+      id: "queue-2",
+      prompt: "继续",
+      startedAt: 2000,
+      existingMessageIds: { u1: true as const, a1: true as const },
+    };
+
+    // Repeated prompt with same-ms timestamp still appends after prior assistant reply
+    const followUpRows = buildSessionTimeline({
+      sessionId: "s1",
+      messages: [firstUser, firstReply],
+      dispatching,
+      timings: { u1: { startedAt: 1900 } },
+      messageRowKeys: {},
+      isBusy: true,
+    });
+    expect(followUpRows.map((row) => [row.kind, row.id])).toEqual([
+      ["user", "u1"],
+      ["assistant", "u1:reply"],
+      ["user", "queue-2"],
+      ["assistant", "queue-2:reply"],
+    ]);
+
+    // If history reload already returns the newly persisted user message mid-RPC, do not duplicate it
+    const newlyPersistedUser = {
+      ...item("db-u2", "text", { text: "继续" }, "user"),
+      createdAt: 2010,
+    };
+    const reloadedRows = buildSessionTimeline({
+      sessionId: "s1",
+      messages: [firstUser, firstReply, newlyPersistedUser],
+      dispatching,
+      timings: { u1: { startedAt: 1900 } },
+      messageRowKeys: {},
+      isBusy: true,
+    });
+    expect(reloadedRows.map((row) => [row.kind, row.id])).toEqual([
+      ["user", "u1"],
+      ["assistant", "u1:reply"],
+      ["user", "queue-2"],
+      ["assistant", "queue-2:reply"],
+    ]);
   });
 });

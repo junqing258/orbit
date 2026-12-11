@@ -83,8 +83,8 @@ test.describe("Orbit Desktop E2E", () => {
     await expect(sidebar.getByText("OpenRouter")).toBeVisible();
 
     // Switch default provider directly from composer dropdown without restart
-    const providerSelect = page.getByTitle(/选择供应商/);
-    await providerSelect.selectOption("ccswitch:relay");
+    await page.getByTitle(/切换供应商/).click();
+    await page.getByRole("button", { name: /Backup Relay/ }).click();
     await expect(sidebar.getByText("Backup Relay")).toBeVisible();
 
     // Open Settings & Provider dialog
@@ -105,18 +105,15 @@ test.describe("Orbit Desktop E2E", () => {
     await page.getByRole("button", { name: "刷新", exact: true }).click();
     await expect(page.getByText(/vv2refreshed/)).toBeVisible();
 
-    // Add a custom provider and verify it appears in the list
-    await page.getByPlaceholder(/供应商名称/).fill("Self-Hosted Gateway");
-    await page.getByPlaceholder(/Base URL/).fill("https://gw.internal.local/v1");
-    await page.getByPlaceholder(/API Key/).fill("sk-e2e-secret");
-    await page.getByRole("button", { name: "添加供应商" }).click();
-    await expect(
-      page.getByText("Self-Hosted Gateway", { exact: true }),
-    ).toBeVisible();
+    // Provider management is delegated to the installed CC Switch app.
+    await expect(page.getByText("新增自定义供应商")).toHaveCount(0);
+    await page.getByRole("button", { name: "打开 CC Switch" }).click();
+    await expect(page.getByRole("alert")).toHaveCount(0);
 
-    // Switch to Engine tab and verify Codex CLI detection
+    // Switch to Engine tab and verify Codex CLI detection.
     await page.getByRole("tab", { name: /引擎与路径/ }).click();
     await expect(page.getByText(/codex-cli 0\.175\.0/)).toBeVisible();
+
   });
 
   test("右侧辅助面板：结构化代码 Diff 与 Runtime 状态", async ({ page }) => {

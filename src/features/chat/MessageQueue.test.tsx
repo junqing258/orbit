@@ -21,6 +21,7 @@ describe("MessageQueue visibility", () => {
       dispatching: {},
       activeTurns: {},
       timings: {},
+      messageRowKeys: {},
       handledTerminals: {},
     });
     useMessageQueueStore.setState({ immediateSends: {} });

@@ -1,3 +1,4 @@
+mod ccswitch;
 mod commands;
 mod events;
 mod state;
@@ -73,8 +74,7 @@ pub fn run() {
             commands::provider_list,
             commands::provider_refresh,
             commands::provider_set_default,
-            commands::provider_upsert_custom,
-            commands::provider_delete_custom,
+            commands::ccswitch_open,
             commands::provider_test,
             commands::provider_list_models,
             commands::agent_send_turn,

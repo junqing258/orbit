@@ -34,7 +34,10 @@ import { useChatStore } from "@/stores/chatStore";
 import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import { AssistantTurn } from "./AssistantTurn";
 import { MessageQueue } from "./MessageQueue";
-import { buildTimeline, getMessageText } from "./messagePresentation";
+import {
+  buildSessionTimeline,
+  getMessageText,
+} from "./messagePresentation";
 import {
   getProviderModelsKey,
   useProviderStore,
@@ -113,7 +116,13 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     fetchModelsForProvider,
   } = useProviderStore();
   const { setSettingsOpen } = useUiStore();
-  const { dispatching, timings, enqueue, pause: pauseQueue } = useMessageQueueStore();
+  const {
+    dispatching,
+    timings,
+    messageRowKeys,
+    enqueue,
+    pause: pauseQueue,
+  } = useMessageQueueStore();
 
   const [prompt, setPrompt] = useState("");
   const [model, setModel] = useState("gpt-5.3-codex");
@@ -133,6 +142,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
   const activeProvider = providers.find((p) => p.id === defaultProviderId);
+  const providerLabel = activeProvider?.name ?? (defaultProviderId ? "供应商不可用" : "默认环境");
   const providerKey = getProviderModelsKey(defaultProviderId);
   const isLoadingModels = loadingModelsKey === providerKey;
 
@@ -231,16 +241,34 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         (s) => s.id === activeSessionId,
       )
     : undefined;
+  const activeDispatch = activeSessionId
+    ? dispatching[activeSessionId]
+    : undefined;
   const isRunning = activeSession?.status === "running";
-  const isBusy = isRunning || activeSession?.status === "waiting_approval" || Boolean(activeSessionId && dispatching[activeSessionId]);
-  const timeline = useMemo(() => {
-    const rows = buildTimeline(ids.map(id => entities[id]).filter(Boolean));
-    const last = rows.at(-1);
-    if (isBusy && (!last || last.kind === "user")) {
-      rows.push({ kind: "assistant", id: last ? `${last.id}:reply` : "pending:reply", messages: [], user: last?.kind === "user" ? last.message : undefined });
-    }
-    return rows;
-  }, [ids, entities, isBusy]);
+  const isBusy =
+    isRunning ||
+    activeSession?.status === "waiting_approval" ||
+    Boolean(activeDispatch);
+  const timeline = useMemo(
+    () =>
+      buildSessionTimeline({
+        sessionId: activeSessionId,
+        messages: ids.map((id) => entities[id]).filter(Boolean),
+        dispatching: activeDispatch,
+        timings,
+        messageRowKeys,
+        isBusy,
+      }),
+    [
+      activeSessionId,
+      ids,
+      entities,
+      activeDispatch,
+      timings,
+      messageRowKeys,
+      isBusy,
+    ],
+  );
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -278,19 +306,19 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     const saved = scrollOffsets[activeSessionId];
     if (typeof saved === "number") {
       el.scrollTop = saved;
-    } else if (ids.length > 0) {
+    } else if (timeline.length > 0) {
       el.scrollTop = el.scrollHeight;
     }
   }, [activeSessionId]);
 
   // Stick to bottom when streaming if user hasn't scrolled up
   useEffect(() => {
-    if (!pinnedToBottom || ids.length === 0) return;
+    if (!pinnedToBottom || timeline.length === 0) return;
     const el = scrollRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [ids.length, entities, pinnedToBottom]);
+  }, [timeline, entities, pinnedToBottom]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -315,6 +343,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           model,
         });
         sid = created.id;
+        void useChatStore.getState().loadSessionMessages(sid);
       }
       enqueue(sid, {
         prompt: trimmed,
@@ -527,7 +556,20 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                         </div>
                       </div>
                     ) : (
-                      <AssistantTurn messages={row.messages} running={isBusy && vItem.index === timeline.length - 1} timing={row.user ? timings[row.user.id] : undefined} />
+                      <AssistantTurn
+                        messages={row.messages}
+                        running={isBusy && vItem.index === timeline.length - 1}
+                        timing={
+                          row.user
+                            ? (timings[row.user.id] ??
+                              (activeDispatch &&
+                              (row.user.id === activeDispatch.id ||
+                                row.id === `${activeDispatch.id}:reply`)
+                                ? { startedAt: activeDispatch.startedAt }
+                                : undefined))
+                            : undefined
+                        }
+                      />
                     )}
                   </div>
                 );
@@ -602,7 +644,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         </div>
 
         {/* Scroll-to-bottom floating pill */}
-        {!pinnedToBottom && ids.length > 0 && (
+        {!pinnedToBottom && timeline.length > 0 && (
           <div
             className="pointer-events-none absolute right-0 left-0 z-20 flex justify-center"
             style={{ bottom: composerHeight + 12 }}
@@ -711,7 +753,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                         className="inline-flex h-8 max-w-[200px] cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13px] text-steel transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                       >
                         <span className="truncate">
-                          {activeProvider ? activeProvider.name : "默认环境"}
+                          {providerLabel}
                         </span>
                       </button>
                     </PopoverTrigger>
@@ -797,7 +839,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <div className="truncate text-[11px] font-medium text-steel">
-                            模型 · {activeProvider ? activeProvider.name : "默认环境"}
+                            模型 · {providerLabel}
                           </div>
                           <button
                             type="button"

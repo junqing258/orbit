@@ -6,6 +6,8 @@ export interface E2ESeedOptions {
   seedMessageCount?: number;
   /** Directory returned when clicking "添加本地项目". */
   nextPickedDirectory?: string;
+  /** Artificial latency (ms) before agent_send_turn resolves. */
+  sendTurnDelayMs?: number;
 }
 
 /**
@@ -269,24 +271,8 @@ export async function installOrbitTauriE2E(
           settings.defaultProviderId = args.providerId ?? null;
           return { ...settings };
         }
-        case "provider_upsert_custom": {
-          const input = args.input as Record<string, string>;
-          const created = {
-            id: `custom:${idSeq++}`,
-            name: input.name,
-            source: "custom",
-            agentType: "codex",
-            baseUrl: input.baseUrl,
-            credentialRef: `orbit:provider:custom:${idSeq}`,
-            hasCredential: Boolean(input.apiKey),
-            defaultModel: input.defaultModel ?? "gpt-5.3-codex",
-            configVersion: "vcustom1",
-            enabled: true,
-            updatedAt: Date.now(),
-          };
-          providers.push(created);
-          return created;
-        }
+        case "ccswitch_open":
+          return null;
         case "provider_test": {
           return {
             ok: true,
@@ -306,6 +292,11 @@ export async function installOrbitTauriE2E(
           ];
         }
         case "agent_send_turn": {
+          if (opts.sendTurnDelayMs && opts.sendTurnDelayMs > 0) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, opts.sendTurnDelayMs),
+            );
+          }
           const input = args.input as Record<string, string>;
           const sessionId = input.sessionId;
           const prompt = input.prompt;

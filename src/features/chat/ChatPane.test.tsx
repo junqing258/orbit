@@ -11,7 +11,7 @@ import { ChatPane } from "./ChatPane";
 describe("ChatPane integration", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useMessageQueueStore.setState({ queues: {}, paused: {}, dispatching: {}, activeTurns: {}, timings: {}, handledTerminals: {}, immediateSends: {} });
+    useMessageQueueStore.setState({ queues: {}, paused: {}, dispatching: {}, activeTurns: {}, timings: {}, messageRowKeys: {}, handledTerminals: {}, immediateSends: {} });
 
     useWorkspaceStore.setState({
       workspaces: [
@@ -195,6 +195,12 @@ describe("ChatPane integration", () => {
     expect(screen.queryByText("当前会话没有正在运行的任务")).not.toBeInTheDocument();
   });
 
+  it("shows an unavailable selected provider instead of labelling it as the default environment", () => {
+    useProviderStore.setState({ defaultProviderId: "deleted-provider" });
+    render(<ChatPane />);
+    expect(screen.getByTitle(/切换供应商/)).toHaveTextContent("供应商不可用");
+  });
+
   it("updates active model and model list when switching provider", async () => {
     vi.spyOn(ipc, "providerSetDefault").mockResolvedValue({
       codexPath: null,
@@ -242,5 +248,63 @@ describe("ChatPane integration", () => {
     fireEvent.click(screen.getByRole("button", { name: "移除排队消息 1" }));
     expect(screen.queryByRole("region", { name: "待发送消息队列" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "停止" })).toBeVisible();
+  });
+
+  it("renders the user message before the thinking indicator immediately while agent_send_turn is pending", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    let resolveSend!: (
+      value: Awaited<ReturnType<typeof ipc.agentSendTurn>>,
+    ) => void;
+    vi.spyOn(ipc, "agentSendTurn").mockReturnValue(
+      new Promise((resolve) => {
+        resolveSend = resolve;
+      }),
+    );
+
+    render(<ChatPane />);
+    const input = screen.getByPlaceholderText("和 Codex 一起工作");
+    fireEvent.change(input, { target: { value: "先显示用户提问" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+
+    // Before agentSendTurn resolves, both user message and thinking indicator are rendered in order
+    const userBubble = await screen.findByLabelText("用户消息");
+    const assistantTurn = screen.getByLabelText("助手消息");
+    expect(userBubble).toHaveTextContent("先显示用户提问");
+    expect(assistantTurn).toHaveTextContent(/思考中/);
+    expect(
+      userBubble.compareDocumentPosition(assistantTurn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Expand thinking details before RPC resolves to verify no remount after resolution
+    const thinkingToggle = screen.getByRole("button", { name: /思考中/ });
+    fireEvent.click(thinkingToggle);
+    expect(thinkingToggle).toHaveAttribute("aria-expanded", "true");
+
+    resolveSend({
+      taskId: "t-1",
+      runtimeId: "rt-1",
+      userMessage: {
+        id: "db-u-1",
+        sessionId: "sess-1",
+        taskId: "t-1",
+        nativeItemId: null,
+        seq: 1,
+        role: "user",
+        msgType: "text",
+        content: { text: "先显示用户提问" },
+        createdAt: Date.now(),
+      },
+    });
+
+    await waitFor(() => {
+      expect(useChatStore.getState().entities["db-u-1"]).toBeDefined();
+    });
+    expect(screen.getAllByLabelText("用户消息")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /思考中/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
   });
 });

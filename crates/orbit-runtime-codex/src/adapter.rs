@@ -55,6 +55,20 @@ fn provider_config(spec: &RuntimeSpawnSpec) -> Value {
     config
 }
 
+fn omit_null_config_fields(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(_, value)| !value.is_null())
+                .map(|(key, value)| (key.clone(), omit_null_config_fields(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(omit_null_config_fields).collect()),
+        value => value.clone(),
+    }
+}
+
 #[derive(Default)]
 struct ReasoningBuffer {
     summary: BTreeMap<u64, String>,
@@ -207,6 +221,46 @@ impl CodexAppServerAdapter {
             .await
             .map_err(|e| OrbitError::Runtime(format!("codex stdin closed: {e}")))
     }
+
+    async fn default_provider_config(
+        &self,
+        rt: &Arc<RuntimeProcess>,
+        cwd: Option<&str>,
+    ) -> Result<(String, Value)> {
+        let response = self
+            .rpc_call(
+                rt,
+                "config/read",
+                json!({ "cwd": cwd, "includeLayers": false }),
+            )
+            .await?;
+        let config = &response["config"];
+        let provider = config["model_provider"].as_str().unwrap_or("openai");
+        if let Some(definition) = config["model_providers"]
+            .get(provider)
+            .filter(|value| value.is_object())
+        {
+            // config/read includes null optionals, while config overrides become
+            // TOML, where nulls would be converted to invalid empty strings.
+            return Ok((provider.to_string(), omit_null_config_fields(definition)));
+        }
+        if provider == "openai" {
+            // config/read omits built-in provider definitions. Recreate the built-in
+            // OpenAI route under the saved thread's ID, retaining Codex-managed auth.
+            let base_url = config["openai_base_url"]
+                .as_str()
+                .unwrap_or("https://api.openai.com/v1");
+            return Ok((
+                provider.to_string(),
+                json!({ "name": "OpenAI", "base_url": base_url,
+                "wire_api": "responses", "requires_openai_auth": true }),
+            ));
+        }
+        Err(OrbitError::Provider(
+            "无法解析默认环境的供应商配置，请在 Orbit 中显式选择供应商".into(),
+        ))
+    }
+
 }
 
 #[async_trait]
@@ -460,6 +514,9 @@ impl AgentAdapter for CodexAppServerAdapter {
                     "cwd": req.cwd,
                     "model": req.model,
                     "modelProvider": has_provider_override(&rt.spec).then_some(ORBIT_MODEL_PROVIDER),
+                    "config": has_provider_override(&rt.spec).then(|| json!({
+                        format!("model_providers.{ORBIT_MODEL_PROVIDER}"): provider_config(&rt.spec),
+                    })),
                     "approvalPolicy": req.approval_policy,
                     "sandbox": req.sandbox_mode,
                 }),
@@ -485,28 +542,84 @@ impl AgentAdapter for CodexAppServerAdapter {
         native_session_id: &str,
     ) -> Result<NativeSessionSnapshot> {
         let rt = self.get_runtime(runtime_id).await?;
-        let mut params = json!({ "threadId": native_session_id });
-        if has_provider_override(&rt.spec) {
-            // Codex rejects changing a persisted thread's provider ID on resume.
-            // Preserve that ID and bind its definition to the selected route.
-            let thread = self
+        // Codex rejects changing a persisted thread's provider ID on resume.
+        // Preserve that ID and bind its definition to the selected route.
+        let thread = self
+            .rpc_call(
+                &rt,
+                "thread/read",
+                json!({
+                    "threadId": native_session_id, "includeTurns": false,
+                }),
+            )
+            .await;
+        let (provider, cwd) = match thread {
+            Ok(response) => {
+                let provider = response
+                    .pointer("/thread/modelProvider")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        OrbitError::Protocol(
+                            "missing model provider in thread/read response".into(),
+                        )
+                    })?;
+                (
+                    provider.to_string(),
+                    response
+                        .pointer("/thread/cwd")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                )
+            }
+            Err(OrbitError::Protocol(payload)) => {
+                let error: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+                // An Orbit-created thread can outlive its process-local provider
+                // definition, notably when switching back to the default environment.
+                match (
+                    error.pointer("/data/type").and_then(Value::as_str),
+                    error.pointer("/data/modelProvider").and_then(Value::as_str),
+                ) {
+                    (Some("modelProviderNotConfigured"), Some(provider)) => {
+                        (provider.to_string(), None)
+                    }
+                    _ => return Err(OrbitError::Protocol(payload)),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        let (selected_provider, definition) = if has_provider_override(&rt.spec) {
+            (ORBIT_MODEL_PROVIDER.to_string(), provider_config(&rt.spec))
+        } else {
+            self.default_provider_config(&rt, cwd.as_deref()).await?
+        };
+        if provider == "openai" && selected_provider != "openai" {
+            // Built-in provider definitions are reserved and cannot be overridden.
+            // Forking preserves the conversation while allowing a different provider.
+            let response = self
                 .rpc_call(
                     &rt,
-                    "thread/read",
-                    json!({ "threadId": native_session_id, "includeTurns": false }),
+                    "thread/fork",
+                    json!({
+                        "threadId": native_session_id,
+                        "modelProvider": ORBIT_MODEL_PROVIDER,
+                        "excludeTurns": true,
+                        "config": { format!("model_providers.{ORBIT_MODEL_PROVIDER}"): definition },
+                    }),
                 )
                 .await?;
-            let provider = thread
-                .pointer("/thread/modelProvider")
+            let native_session_id = response
+                .pointer("/thread/id")
                 .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    OrbitError::Protocol("missing model provider in thread/read response".into())
-                })?;
-            params["modelProvider"] = json!(provider);
-            // Config overrides are flattened dotted keys in the app-server protocol.
-            params["config"] = json!({
-                format!("model_providers.{provider}"): provider_config(&rt.spec),
+                .ok_or_else(|| OrbitError::Protocol("missing thread id in fork response".into()))?
+                .to_string();
+            return Ok(NativeSessionSnapshot {
+                native_session_id,
+                messages: Vec::new(),
             });
+        }
+        let mut params = json!({ "threadId": native_session_id, "modelProvider": provider });
+        if provider != "openai" {
+            params["config"] = json!({ format!("model_providers.{provider}"): definition });
         }
         let _resp = self.rpc_call(&rt, "thread/resume", params).await?;
 

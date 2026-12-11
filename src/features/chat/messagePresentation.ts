@@ -28,9 +28,20 @@ export function isResponse(item: MessageItem): boolean {
   return ["text", "agentMessage", "plan"].includes(item.msgType);
 }
 
-export function buildTimeline(messages: MessageItem[]): TimelineRow[] {
+export interface PendingDispatchMessage {
+  id: string;
+  prompt: string;
+  startedAt: number;
+  existingMessageIds?: Record<string, true>;
+}
+
+export function buildTimeline(
+  messages: MessageItem[],
+  resolveUserRowId?: (message: MessageItem) => string,
+): TimelineRow[] {
   const rows: TimelineRow[] = [];
   let user: MessageItem | undefined;
+  let userRowId: string | undefined;
   // The send RPC can resolve after its first streamed events.
   const ordered = [...messages].sort(
     (a, b) =>
@@ -46,18 +57,96 @@ export function buildTimeline(messages: MessageItem[]): TimelineRow[] {
   for (const message of ordered) {
     if (message.role === "user") {
       user = message;
-      rows.push({ kind: "user", id: message.id, message });
+      userRowId = resolveUserRowId ? resolveUserRowId(message) : message.id;
+      rows.push({ kind: "user", id: userRowId, message });
     } else {
       const last = rows.at(-1);
       if (last?.kind === "assistant") last.messages.push(message);
       else
         rows.push({
           kind: "assistant",
-          id: user ? `${user.id}:reply` : `${message.id}:reply`,
+          id: userRowId ? `${userRowId}:reply` : `${message.id}:reply`,
           messages: [message],
           user,
         });
     }
+  }
+  return rows;
+}
+
+export function buildSessionTimeline(params: {
+  sessionId: string | null;
+  messages: MessageItem[];
+  dispatching?: PendingDispatchMessage;
+  timings: Record<string, { startedAt: number } | undefined>;
+  messageRowKeys: Record<string, string>;
+  isBusy: boolean;
+}): TimelineRow[] {
+  const {
+    sessionId,
+    messages: rawMessages,
+    dispatching,
+    timings,
+    messageRowKeys,
+    isBusy,
+  } = params;
+  const sessionMessages = sessionId
+    ? rawMessages.filter((item) => item.sessionId === sessionId)
+    : rawMessages;
+
+  let persistedDispatchUserId: string | undefined;
+  const messages = [...sessionMessages];
+  if (sessionId && dispatching) {
+    const persistedMatch = sessionMessages.find(
+      (item) =>
+        item.role === "user" &&
+        !dispatching.existingMessageIds?.[item.id] &&
+        !timings[item.id] &&
+        item.createdAt >= dispatching.startedAt &&
+        getMessageText(item) === dispatching.prompt,
+    );
+    if (persistedMatch) {
+      persistedDispatchUserId = persistedMatch.id;
+    } else {
+      const latestExistingAt = sessionMessages.reduce(
+        (max, item) =>
+          dispatching.existingMessageIds?.[item.id]
+            ? Math.max(max, item.createdAt)
+            : max,
+        0,
+      );
+      const createdAt =
+        latestExistingAt >= dispatching.startedAt
+          ? latestExistingAt + 1
+          : dispatching.startedAt;
+      messages.push({
+        id: dispatching.id,
+        sessionId,
+        taskId: null,
+        nativeItemId: null,
+        seq: Number.MAX_SAFE_INTEGER,
+        role: "user",
+        msgType: "text",
+        content: { text: dispatching.prompt },
+        createdAt,
+      });
+    }
+  }
+
+  const resolveUserRowId = (message: MessageItem) =>
+    message.id === persistedDispatchUserId && dispatching
+      ? dispatching.id
+      : (messageRowKeys[message.id] ?? message.id);
+
+  const rows = buildTimeline(messages, resolveUserRowId);
+  const last = rows.at(-1);
+  if (isBusy && (!last || last.kind === "user")) {
+    rows.push({
+      kind: "assistant",
+      id: last ? `${last.id}:reply` : "pending:reply",
+      messages: [],
+      user: last?.kind === "user" ? last.message : undefined,
+    });
   }
   return rows;
 }

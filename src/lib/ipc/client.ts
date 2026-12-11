@@ -69,19 +69,11 @@ export const ipc = {
     call<MessageItem[]>("session_get_messages", { sessionId, afterSeq, limit }),
 
   // Providers
+  ccswitchOpen: () => call<void>("ccswitch_open"),
   providerList: () => call<ProviderListPayload>("provider_list"),
   providerRefresh: () => call<ProviderListPayload>("provider_refresh"),
   providerSetDefault: (providerId: string | null) =>
     call<AppSettings>("provider_set_default", { providerId }),
-  providerUpsertCustom: (input: {
-    id?: string;
-    name: string;
-    baseUrl: string;
-    apiKey?: string;
-    defaultModel?: string;
-  }) => call<Provider>("provider_upsert_custom", { input }),
-  providerDeleteCustom: (providerId: string) =>
-    call<void>("provider_delete_custom", { providerId }),
   providerTest: (providerId: string) =>
     call<ProviderTestResult>("provider_test", { providerId }),
   providerListModels: (providerId: string | null) =>

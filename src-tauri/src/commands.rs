@@ -5,24 +5,22 @@ use std::sync::Arc;
 use chrono::Utc;
 use orbit_core::{
     AgentAdapter, AgentType, AppSettings, ApprovalDecision, ApprovalDecisionKind, CreateSessionReq,
-    MessageItem, Provider, ProviderModel, ProviderSource, RuntimeInfo, RuntimePoolKey,
-    RuntimeSpawnSpec, RuntimeStatus, SendTurnReq, Session, SessionStatus, Task, TaskStatus,
-    Workspace,
+    MessageItem, OrbitError, Provider, ProviderModel, RuntimeInfo, RuntimePoolKey, RuntimeSpawnSpec,
+    RuntimeStatus, SendTurnReq, Session, SessionStatus, Task, TaskStatus, Workspace,
 };
 use orbit_git::{
     compute_structured_diff, git_show_head_file, list_git_status, StructuredFileDiff,
     WorkingTreeEntry,
 };
 use orbit_provider_ccswitch::{
-    compute_config_version, fetch_provider_models, load_ccswitch_codex_providers,
-    load_default_env_codex_models, test_provider_connection, CcSwitchStatus, ProviderTestResult,
+    fetch_provider_models, load_ccswitch_codex_providers, load_default_env_codex_models,
+    test_provider_connection, CcSwitchStatus, ProviderTestResult,
 };
 use orbit_runtime_codex::{detect_codex_binary, CodexBinaryInfo};
-use orbit_storage::CredentialStore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
-use tracing::warn;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::state::{ActiveTaskRef, AppState};
@@ -219,88 +217,9 @@ pub fn provider_set_default(
     Ok(settings)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpsertCustomProviderInput {
-    pub id: Option<String>,
-    pub name: String,
-    pub base_url: String,
-    pub api_key: Option<String>,
-    pub default_model: Option<String>,
-}
-
 #[tauri::command]
-pub fn provider_upsert_custom(
-    state: State<'_, Arc<AppState>>,
-    input: UpsertCustomProviderInput,
-) -> CmdResult<Provider> {
-    let id = input
-        .id
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("custom:{}", Uuid::new_v4()));
-    let cred_ref = CredentialStore::make_ref(&id);
-
-    let effective_key = if let Some(key) = input.api_key.as_deref().filter(|k| !k.trim().is_empty())
-    {
-        state
-            .credentials
-            .set_secret(&cred_ref, key.trim())
-            .map_err(map_err)?;
-        Some(key.trim().to_string())
-    } else {
-        state.credentials.get_secret(&cred_ref).map_err(map_err)?
-    };
-
-    let config_version = compute_config_version(
-        input.base_url.trim(),
-        input.default_model.as_deref(),
-        effective_key.as_deref(),
-    );
-
-    let default_model = input.default_model.filter(|m| !m.trim().is_empty());
-    let models = default_model
-        .clone()
-        .into_iter()
-        .map(|id| ProviderModel {
-            id,
-            display_name: None,
-            reasoning_levels: Vec::new(),
-        })
-        .collect();
-
-    let provider = Provider {
-        id,
-        name: input.name.trim().to_string(),
-        source: ProviderSource::Custom,
-        agent_type: AgentType::Codex,
-        base_url: input.base_url.trim().to_string(),
-        has_credential: effective_key.is_some(),
-        credential_ref: Some(cred_ref),
-        default_model,
-        models,
-        config_version,
-        enabled: true,
-        updated_at: Utc::now().timestamp_millis(),
-    };
-
-    state
-        .db
-        .upsert_custom_provider(&provider)
-        .map_err(map_err)?;
-    Ok(provider)
-}
-
-#[tauri::command]
-pub fn provider_delete_custom(
-    state: State<'_, Arc<AppState>>,
-    provider_id: String,
-) -> CmdResult<()> {
-    let cred_ref = CredentialStore::make_ref(&provider_id);
-    let _ = state.credentials.delete_secret(&cred_ref);
-    state
-        .db
-        .delete_custom_provider(&provider_id)
-        .map_err(map_err)
+pub async fn ccswitch_open() -> CmdResult<()> {
+    crate::ccswitch::open().await
 }
 
 #[tauri::command]
@@ -381,9 +300,29 @@ pub async fn provider_list_models(
 pub struct SendTurnInput {
     pub session_id: String,
     pub prompt: String,
+    /// Missing inherits preferences; explicit null selects the CLI's default environment.
+    #[serde(default, deserialize_with = "deserialize_turn_provider")]
     pub provider_id: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
+}
+
+fn deserialize_turn_provider<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(
+        Option::<String>::deserialize(deserializer)?.unwrap_or_else(|| "default".into()),
+    ))
+}
+
+fn is_missing_thread_error(error: &OrbitError) -> bool {
+    matches!(error, OrbitError::Protocol(message) if {
+        let message = message.to_lowercase();
+        message.contains("thread not found") || message.contains("no rollout found for thread id")
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -424,20 +363,19 @@ pub async fn agent_send_turn(
         .or(settings.default_provider_id.clone())
         .unwrap_or_else(|| "default".to_string());
 
-    let (base_url, api_key, config_version, provider_default_model) = if chosen_provider_id
-        != "default"
-    {
-        match state
-            .resolve_provider_with_secret(&chosen_provider_id)
-            .await
-            .map_err(map_err)?
-        {
-            Some((p, key)) => (Some(p.base_url), key, p.config_version, p.default_model),
-            None => (None, None, "default".to_string(), None),
-        }
-    } else {
-        (None, None, "default".to_string(), None)
-    };
+    let provider = state
+        .resolve_runtime_provider(&chosen_provider_id)
+        .await
+        .map_err(map_err)?;
+    let provider_origin = provider.base_url.as_deref()
+        .and_then(|url| tauri::Url::parse(url).ok())
+        .map(|url| url.origin().ascii_serialization());
+    let (base_url, api_key, config_version, provider_default_model) = (
+        provider.base_url,
+        provider.api_key,
+        provider.config_version,
+        provider.default_model,
+    );
 
     let pool_key = RuntimePoolKey {
         agent_type: AgentType::Codex,
@@ -492,6 +430,14 @@ pub async fn agent_send_turn(
         .or(session.reasoning_effort.clone())
         .or(Some(settings.default_reasoning_effort.clone()));
 
+    info!(
+        session_id = %session.id, runtime_id = %runtime_id,
+        provider_id = %chosen_provider_id, config_version = %config_version,
+        provider_origin = provider_origin.as_deref().unwrap_or("codex-default"),
+        model = chosen_model.as_deref().unwrap_or("codex-default"),
+        "resolved turn route",
+    );
+
     let already_attached = state
         .session_runtime_map
         .read()
@@ -509,8 +455,15 @@ pub async fn agent_send_turn(
                 .resume_session(&runtime_id, &native_id)
                 .await
             {
-                Ok(_) => native_id,
-                Err(err) => {
+                Ok(snapshot) => {
+                    if snapshot.native_session_id != native_id {
+                        state.db
+                            .update_session_native_id(&session.id, &snapshot.native_session_id)
+                            .map_err(map_err)?;
+                    }
+                    snapshot.native_session_id
+                }
+                Err(err) if is_missing_thread_error(&err) => {
                     warn!(
                         "resume_session failed for session {} (thread {}): {err}; creating fresh Codex thread",
                         session.id, native_id
@@ -535,6 +488,7 @@ pub async fn agent_send_turn(
                         .map_err(map_err)?;
                     created.native_session_id
                 }
+                Err(err) => return Err(map_err(err)),
             }
         }
     } else {
@@ -630,7 +584,7 @@ pub async fn agent_send_turn(
 
     let turn_result = match first_attempt {
         Ok(turn) => Ok(turn),
-        Err(err) if err.to_string().to_lowercase().contains("thread not found") => {
+        Err(err) if is_missing_thread_error(&err) => {
             warn!(
                 "send_turn failed with stale thread {} for session {}; recreating thread and retrying once",
                 native_session_id, session.id
@@ -848,4 +802,58 @@ pub async fn codex_detect(
         None => state.db.load_settings().map_err(map_err)?.codex_path,
     };
     Ok(detect_codex_binary(effective.as_deref()).await)
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn only_missing_rollouts_allow_recreating_a_thread() {
+        for message in [
+            "thread not found",
+            "no rollout found for thread id old-thread",
+        ] {
+            assert!(is_missing_thread_error(&OrbitError::Protocol(
+                message.into()
+            )));
+        }
+        for message in [
+            "modelProviderNotConfigured",
+            "Cannot change this thread's model provider",
+            "invalid provider config",
+            "method not found: thread/read",
+        ] {
+            assert!(!is_missing_thread_error(&OrbitError::Protocol(
+                message.into()
+            )));
+        }
+        assert!(!is_missing_thread_error(&OrbitError::Runtime(
+            "RPC timeout".into()
+        )));
+    }
+
+    #[test]
+    fn explicit_default_environment_does_not_reuse_the_sessions_provider() {
+        let input: SendTurnInput = serde_json::from_value(json!({
+            "sessionId": "session", "prompt": "hello", "providerId": null,
+        }))
+        .unwrap();
+        let chosen = input.provider_id.or(Some("previous-provider".into()));
+        assert_eq!(chosen.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn omitted_provider_still_inherits_session_preferences() {
+        let input: SendTurnInput = serde_json::from_value(json!({
+            "sessionId": "session", "prompt": "hello",
+        }))
+        .unwrap();
+        assert!(input.provider_id.is_none());
+        let named: SendTurnInput = serde_json::from_value(json!({
+            "sessionId": "session", "prompt": "hello", "providerId": "selected",
+        }))
+        .unwrap();
+        assert_eq!(named.provider_id.as_deref(), Some("selected"));
+    }
 }

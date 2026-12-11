@@ -22,9 +22,11 @@ export interface TurnTiming {
   completedAt?: number;
   status?: TaskStatus;
 }
-interface Dispatch {
+export interface Dispatch {
   id: string;
+  prompt: string;
   startedAt: number;
+  existingMessageIds?: Record<string, true>;
   terminal?: TaskStatusEvent;
   stopRequested?: boolean;
 }
@@ -43,6 +45,7 @@ interface MessageQueueState {
   dispatching: Record<string, Dispatch | undefined>;
   activeTurns: Record<string, ActiveTurn | undefined>;
   timings: Record<string, TurnTiming>;
+  messageRowKeys: Record<string, string>;
   handledTerminals: Record<string, boolean>;
   immediateSends: Record<string, ImmediateSend | undefined>;
   sendNow: (sessionId: string, id: string) => Promise<void>;
@@ -175,6 +178,7 @@ export const useMessageQueueStore = create<MessageQueueState>((set, get) => ({
   dispatching: {},
   activeTurns: {},
   timings: {},
+  messageRowKeys: {},
   handledTerminals: {},
   immediateSends: {},
 
@@ -308,13 +312,23 @@ export const useMessageQueueStore = create<MessageQueueState>((set, get) => ({
     )
       return;
     const startedAt = Date.now();
+    const chat = useChatStore.getState();
+    const existingMessageIds =
+      chat.activeSessionId === sessionId
+        ? Object.fromEntries(chat.ids.map((id) => [id, true as const]))
+        : undefined;
     set((current) => ({
       paused: immediate
         ? { ...current.paused, [sessionId]: immediate.wasPaused }
         : current.paused,
       dispatching: {
         ...current.dispatching,
-        [sessionId]: { id: entry.id, startedAt },
+        [sessionId]: {
+          id: entry.id,
+          prompt: entry.prompt,
+          startedAt,
+          existingMessageIds,
+        },
       },
     }));
     useSessionStore.getState().updateSessionStatus(sessionId, "running");
@@ -337,6 +351,10 @@ export const useMessageQueueStore = create<MessageQueueState>((set, get) => ({
           ),
         },
         dispatching: { ...current.dispatching, [sessionId]: undefined },
+        messageRowKeys: {
+          ...current.messageRowKeys,
+          [response.userMessage.id]: entry.id,
+        },
         activeTurns: {
           ...current.activeTurns,
           [sessionId]: terminal

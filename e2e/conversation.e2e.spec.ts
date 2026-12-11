@@ -208,3 +208,72 @@ test("活动记录、消息排队和输入框等宽", async ({ page }) => {
     expect(geometry.overflow).toBe(false);
   }
 });
+
+test("发送首条及后续消息时用户提问立即显示在思考状态上方，无延迟闪烁", async ({
+  page,
+}) => {
+  await installOrbitTauriE2E(page, { sendTurnDelayMs: 400 });
+  await page.goto("/");
+  await expect(page.getByText("初始研发会话").first()).toBeVisible();
+
+  const input = page.getByPlaceholder("和 Codex 一起工作");
+  await input.fill("第一条用户提问");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+
+  // Immediately after click (before 400ms RPC resolves), user bubble must already be visible above thinking turn
+  const userBubbles = page.getByLabel("用户消息");
+  const assistantTurns = page.getByLabel("助手消息");
+  await expect(userBubbles).toHaveCount(1);
+  await expect(userBubbles.first()).toContainText("第一条用户提问");
+  await expect(assistantTurns).toHaveCount(1);
+  await expect(assistantTurns.first()).toContainText("思考中");
+
+  const firstOrder = await page.evaluate(() => {
+    const userBox = document
+      .querySelector('[aria-label="用户消息"]')!
+      .getBoundingClientRect();
+    const assistantBox = document
+      .querySelector('[aria-label="助手消息"]')!
+      .getBoundingClientRect();
+    return { userTop: userBox.top, assistantTop: assistantBox.top };
+  });
+  expect(firstOrder.userTop).toBeLessThan(firstOrder.assistantTop);
+
+  // Expand thinking drawer before RPC resolves; it must remain expanded after resolution (no remount flash)
+  const thinkingBtn = page.getByRole("button", { name: /思考中/ }).first();
+  await thinkingBtn.click();
+  await expect(thinkingBtn).toHaveAttribute("aria-expanded", "true");
+
+  // Wait for first turn to complete and confirm no duplicate user bubble
+  await expect(page.getByRole("heading", { name: "诊断结果" })).toBeVisible();
+  await expect(userBubbles).toHaveCount(1);
+  await expect(
+    page.getByRole("button", { name: /用时/ }).first(),
+  ).toHaveAttribute("aria-expanded", "true");
+
+  // Send a follow-up message under RPC delay: previous reply must stay completed and new user bubble appears above new thinking
+  await input.fill("第二条追问");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+
+  await expect(userBubbles).toHaveCount(2);
+  await expect(userBubbles.nth(1)).toContainText("第二条追问");
+  await expect(assistantTurns).toHaveCount(2);
+  await expect(assistantTurns.first()).not.toContainText("思考中");
+  await expect(assistantTurns.nth(1)).toContainText("思考中");
+
+  const secondOrder = await page.evaluate(() => {
+    const users = document.querySelectorAll('[aria-label="用户消息"]');
+    const assistants = document.querySelectorAll('[aria-label="助手消息"]');
+    return {
+      secondUserTop: users[1].getBoundingClientRect().top,
+      secondAssistantTop: assistants[1].getBoundingClientRect().top,
+    };
+  });
+  expect(secondOrder.secondUserTop).toBeLessThan(
+    secondOrder.secondAssistantTop,
+  );
+
+  // Wait for second turn to complete and confirm count remains 2
+  await expect(page.getByRole("heading", { name: "诊断结果" })).toHaveCount(2);
+  await expect(userBubbles).toHaveCount(2);
+});
