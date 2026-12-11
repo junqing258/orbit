@@ -70,6 +70,7 @@ pub fn run() {
             commands::session_create,
             commands::session_rename,
             commands::session_archive,
+            commands::session_delete,
             commands::session_get_messages,
             commands::provider_list,
             commands::provider_refresh,

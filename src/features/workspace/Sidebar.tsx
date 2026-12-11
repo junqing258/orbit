@@ -1,4 +1,4 @@
-import { memo, useCallback, useRef } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Folder,
@@ -17,6 +17,7 @@ import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { SessionActionDialog, SessionMenu, type SessionActionTarget } from "./SessionActions";
 
 const EMPTY_SESSIONS: Session[] = [];
 const SESSION_ROW_HEIGHT = 38;
@@ -26,42 +27,51 @@ const SessionRow = memo(function SessionRow({
   session,
   active,
   onSelect,
+  onAction,
 }: {
   session: Session;
   active: boolean;
   onSelect: (sessionId: string) => void;
+  onAction: (target: SessionActionTarget) => void;
 }) {
   return (
-    <button
-      type="button"
-      onClick={() => onSelect(session.id)}
+    <div
       className={cn(
-        "flex w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-left text-[13px] transition-colors duration-150",
+        "group flex w-full items-center rounded-full text-[13px] transition-colors duration-150",
         active
           ? "bg-canvas font-medium text-ink shadow-lift"
           : "text-charcoal hover:bg-canvas/60 hover:text-ink",
       )}
     >
-      <MessageSquare
-        className={cn(
-          "h-3.5 w-3.5 shrink-0",
-          active ? "text-ink" : "text-steel",
-        )}
-      />
-      <span className="min-w-0 flex-1 truncate">{session.title}</span>
-      <span
-        className={cn(
-          "h-1.5 w-1.5 shrink-0 rounded-full",
-          session.status === "running"
-            ? "animate-pulse bg-ink"
-            : session.status === "waiting_approval"
-              ? "bg-accent-ember"
-              : session.status === "error"
-                ? "bg-destructive"
-                : "bg-steel/50",
-        )}
-      />
-    </button>
+      <button
+        type="button"
+        onClick={() => onSelect(session.id)}
+        title={session.title}
+        aria-current={active ? "true" : undefined}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full py-2 pl-3 pr-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+      >
+        <MessageSquare
+          className={cn(
+            "h-3.5 w-3.5 shrink-0",
+            active ? "text-ink" : "text-steel",
+          )}
+        />
+        <span className="min-w-0 flex-1 truncate">{session.title}</span>
+        <span
+          className={cn(
+            "h-1.5 w-1.5 shrink-0 rounded-full",
+            session.status === "running"
+              ? "animate-pulse bg-ink"
+              : session.status === "waiting_approval"
+                ? "bg-accent-ember"
+                : session.status === "error"
+                  ? "bg-destructive"
+                  : "bg-steel/50",
+          )}
+        />
+      </button>
+      <SessionMenu session={session} onAction={onAction} />
+    </div>
   );
 });
 
@@ -74,7 +84,7 @@ export const Sidebar = memo(function Sidebar() {
   const selectWorkspace = useWorkspaceStore((s) => s.selectWorkspace);
   const removeWorkspace = useWorkspaceStore((s) => s.removeWorkspace);
 
-  const currentSessions = useSessionStore((s) =>
+  const allSessions = useSessionStore((s) =>
     activeWorkspaceId
       ? (s.sessionsByWorkspace[activeWorkspaceId] ?? EMPTY_SESSIONS)
       : EMPTY_SESSIONS,
@@ -82,6 +92,12 @@ export const Sidebar = memo(function Sidebar() {
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const createSession = useSessionStore((s) => s.createSession);
   const selectSession = useSessionStore((s) => s.selectSession);
+  const [showArchived, setShowArchived] = useState(false);
+  const [actionTarget, setActionTarget] = useState<SessionActionTarget | null>(null);
+  const currentSessions = useMemo(
+    () => allSessions.filter((session) => session.isArchived === showArchived),
+    [allSessions, showArchived],
+  );
 
   const defaultProviderId = useProviderStore((s) => s.defaultProviderId);
   const providers = useProviderStore((s) => s.providers);
@@ -155,6 +171,7 @@ export const Sidebar = memo(function Sidebar() {
           disabled={!activeWorkspaceId}
           onClick={() => {
             if (activeWorkspaceId) {
+              setShowArchived(false);
               void createSession(activeWorkspaceId, {
                 providerId: defaultProviderId,
               });
@@ -229,20 +246,28 @@ export const Sidebar = memo(function Sidebar() {
       </div>
 
       {/* Sessions Section */}
-      <div className="px-4 pt-4 pb-1.5">
+      <div className="flex items-center justify-between px-4 pt-4 pb-1.5">
         <span className="text-[11px] font-medium text-steel">
-          会话列表 ({currentSessions.length})
+          {showArchived ? "已归档" : "会话列表"} ({currentSessions.length})
         </span>
+        <button
+          type="button"
+          aria-pressed={showArchived}
+          onClick={() => { setShowArchived((value) => !value); sessionsScrollRef.current?.scrollTo?.({ top: 0 }); }}
+          className="cursor-pointer rounded-full px-2 py-1 text-[11px] text-steel hover:bg-canvas/75 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          {showArchived ? "返回会话" : "已归档"}
+        </button>
       </div>
 
       <nav
         ref={sessionsScrollRef}
-        aria-label="会话列表"
+        aria-label={showArchived ? "已归档会话" : "会话列表"}
         className="flex-1 overflow-y-auto px-3 py-0.5 [overflow-anchor:none]"
       >
         {currentSessions.length === 0 ? (
           <div className="rounded-2xl border border-hairline bg-canvas/50 px-3.5 py-4 text-center text-[11.5px] leading-relaxed text-steel">
-            {activeWorkspaceId
+            {showArchived ? "暂无已归档会话" : activeWorkspaceId
               ? "点击上方「新建会话」开始 Codex 协作"
               : "请先选择或添加本地项目"}
           </div>
@@ -265,6 +290,7 @@ export const Sidebar = memo(function Sidebar() {
                     session={sess}
                     active={sess.id === activeSessionId}
                     onSelect={selectSession}
+                    onAction={setActionTarget}
                   />
                 </div>
               );
@@ -278,11 +304,19 @@ export const Sidebar = memo(function Sidebar() {
                 session={sess}
                 active={sess.id === activeSessionId}
                 onSelect={selectSession}
+                onAction={setActionTarget}
               />
             ))}
           </div>
         )}
       </nav>
+      {actionTarget && (
+        <SessionActionDialog
+          key={`${actionTarget.session.id}:${actionTarget.action}`}
+          target={actionTarget}
+          onClose={() => setActionTarget(null)}
+        />
+      )}
 
       {/* Compact Provider Status Card + Preferences Footer (aligned with Nexo) */}
       <div className="mt-auto space-y-2.5 px-3 pt-2 pb-3">

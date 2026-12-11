@@ -256,7 +256,7 @@ function createMarkdownComponents(variant: "default" | "human"): Components {
           href={href}
           target={isExternal ? "_blank" : undefined}
           rel={isExternal ? "noopener noreferrer" : undefined}
-          className="font-medium text-ink underline decoration-steel underline-offset-2 transition-colors hover:decoration-ink"
+          className="font-medium text-link no-underline underline-offset-[3px] transition-colors hover:text-link-hover hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring [&_strong]:text-inherit [&_code]:text-inherit [overflow-wrap:anywhere]"
         >
           {children}
         </a>

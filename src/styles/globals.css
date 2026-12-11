@@ -62,6 +62,9 @@
   --color-surface-chat: var(--surface-chat);
   --color-surface-panel: var(--surface-panel);
   --color-surface-bubble: var(--surface-bubble);
+  --color-message-human: var(--message-human);
+  --color-link: var(--message-link);
+  --color-link-hover: var(--message-link-hover);
   --color-surface-input: var(--surface-input);
   --color-surface-code: var(--surface-code);
   --color-surface-pill: var(--surface-pill);
@@ -125,7 +128,10 @@
   --surface-sidebar: #f1f1f1;
   --surface-chat: #ffffff;
   --surface-panel: #ffffff;
-  --surface-bubble: #f1f1f1;
+  --surface-bubble: #e6f1fd;
+  --message-human: #12223f;
+  --message-link: #205cbf;
+  --message-link-hover: #164a9e;
   --surface-input: #ffffff;
   --surface-code: #f1f1f1;
   --surface-pill: #e5e7eb;
@@ -181,7 +187,10 @@
   --surface-sidebar: #141414;
   --surface-chat: #0d0d0d;
   --surface-panel: #0d0d0d;
-  --surface-bubble: #1e1e1e;
+  --surface-bubble: #1b304b;
+  --message-human: #e0edff;
+  --message-link: #8ab4f8;
+  --message-link-hover: #b4cfff;
   --surface-input: #171717;
   --surface-code: #171717;
   --surface-pill: #2a2a2a;

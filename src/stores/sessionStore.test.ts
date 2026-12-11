@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ipc } from "@/lib/ipc/client";
 import type { Session } from "@/lib/ipc/types";
 import { useSessionStore } from "./sessionStore";
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("session title updates", () => {
   beforeEach(() => {
@@ -38,5 +40,46 @@ describe("session title updates", () => {
     useSessionStore.setState({ sessionsByWorkspace: { ws: sessions.map(session => session.id === "s1" ? { ...session, title: "手动标题", updatedAt: 30 } : session) } });
     useSessionStore.getState().updateSessionTitle({ sessionId: "s1", title: "过期自动标题", updatedAt: 20 });
     expect(useSessionStore.getState().sessionsByWorkspace.ws[0]).toMatchObject({ title: "手动标题", updatedAt: 30 });
+  });
+
+  it("keeps archived sessions available without selecting them by default", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    const sessions = useSessionStore.getState().sessionsByWorkspace.ws;
+    vi.spyOn(ipc, "sessionList").mockResolvedValue(sessions.map((s, i) => ({ ...s, isArchived: i === 0 })));
+    useSessionStore.setState({ activeSessionId: null });
+    try {
+      await useSessionStore.getState().loadSessions("ws");
+      expect(ipc.sessionList).toHaveBeenCalledWith("ws", true);
+      expect(useSessionStore.getState().sessionsByWorkspace.ws).toHaveLength(2);
+      expect(useSessionStore.getState().activeSessionId).toBe("s2");
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    }
+  });
+
+  it("does not change selection when archiving a background session", async () => {
+    vi.spyOn(ipc, "sessionArchive").mockResolvedValue();
+    await useSessionStore.getState().archiveSession("ws", "s2");
+    expect(useSessionStore.getState().activeSessionId).toBe("s1");
+    expect(useSessionStore.getState().sessionsByWorkspace.ws[1]).toMatchObject({ isArchived: true, status: "archived" });
+  });
+
+  it("retains state when archiving fails", async () => {
+    vi.spyOn(ipc, "sessionArchive").mockRejectedValue(new Error("无法归档"));
+    const before = useSessionStore.getState();
+    await expect(before.archiveSession("ws", "s1")).rejects.toThrow("无法归档");
+    expect(useSessionStore.getState()).toBe(before);
+  });
+
+  it("clears selection and local metadata after deleting the last session", async () => {
+    vi.spyOn(ipc, "sessionDelete").mockResolvedValue();
+    useSessionStore.setState({
+      sessionsByWorkspace: { ws: [useSessionStore.getState().sessionsByWorkspace.ws[0]] },
+      scrollOffsets: { s1: 100, other: 20 },
+      titleUpdates: { s1: { sessionId: "s1", title: "已命名", updatedAt: 10 } },
+    });
+    await useSessionStore.getState().deleteSession("ws", "s1");
+    expect(useSessionStore.getState()).toMatchObject({ activeSessionId: null, sessionsByWorkspace: { ws: [] }, scrollOffsets: { other: 20 }, titleUpdates: {} });
+    expect(useSessionStore.getState().scrollOffsets).not.toHaveProperty("s1");
   });
 });

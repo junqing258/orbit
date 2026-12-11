@@ -304,6 +304,10 @@ impl OrbitDb {
     }
 
     pub fn rename_session(&self, session_id: &str, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(OrbitError::InvalidArgument("会话名称不能为空".into()));
+        }
         let conn = self.lock()?;
         let tx = conn.unchecked_transaction().map_err(map_sql_err)?;
         let now = Utc::now().timestamp_millis();
@@ -359,6 +363,7 @@ impl OrbitDb {
 
     pub fn archive_session(&self, session_id: &str, archived: bool) -> Result<()> {
         let conn = self.lock()?;
+        Self::ensure_session_inactive(&conn, session_id)?;
         let now = Utc::now().timestamp_millis();
         let status = if archived {
             SessionStatus::Archived.as_str()
@@ -370,6 +375,27 @@ impl OrbitDb {
             params![archived as i32, status, now, session_id],
         )
         .map_err(map_sql_err)?;
+        Ok(())
+    }
+
+    pub fn delete_session(&self, session_id: &str) -> Result<()> {
+        let conn = self.lock()?;
+        Self::ensure_session_inactive(&conn, session_id)?;
+        // Foreign keys cascade to messages, tasks, file changes and title metadata.
+        conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
+            .map_err(map_sql_err)?;
+        Ok(())
+    }
+
+    fn ensure_session_inactive(conn: &Connection, session_id: &str) -> Result<()> {
+        let busy: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1 AND status IN ('running', 'waiting_approval'))
+             OR EXISTS(SELECT 1 FROM tasks WHERE session_id = ?1 AND status = 'running')",
+            params![session_id], |row| row.get(0),
+        ).map_err(map_sql_err)?;
+        if busy {
+            return Err(OrbitError::InvalidArgument("请先停止当前执行，再归档或删除会话".into()));
+        }
         Ok(())
     }
 
@@ -808,6 +834,67 @@ mod tests {
         let page = db.list_messages(&sess.id, Some(1), 50).unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].id, m2.id);
+    }
+
+    #[test]
+    fn session_archive_restore_and_delete_preserve_other_history() {
+        let db = OrbitDb::open_in_memory().unwrap();
+        let ws = db.add_workspace("Orbit", "/tmp/session-actions").unwrap();
+        let session = db.create_session(&ws.id, "待整理", AgentType::Codex, None, None, None).unwrap();
+        let other = db.create_session(&ws.id, "保留", AgentType::Codex, None, None, None).unwrap();
+        db.insert_task(&Task {
+            id: "task-delete".into(), session_id: session.id.clone(), native_turn_id: None,
+            runtime_id: None, provider_id: None, config_version: None,
+            status: TaskStatus::Completed, error_message: None, started_at: 1, completed_at: Some(2),
+        }).unwrap();
+        db.append_message(&session.id, Some("task-delete".into()), None, "user", "text", json!({"text":"hello"})).unwrap();
+        db.append_message(&other.id, None, None, "user", "text", json!({"text":"keep"})).unwrap();
+        db.lock().unwrap().execute(
+            "INSERT INTO task_file_changes (id, task_id, session_id, rel_path, change_type, updated_at)
+             VALUES ('file-delete', 'task-delete', ?1, 'README.md', 'modified', 1)",
+            params![session.id],
+        ).unwrap();
+
+        assert!(db.rename_session(&session.id, "   ").is_err());
+        db.rename_session(&session.id, " 新标题 ").unwrap();
+        assert_eq!(db.get_session(&session.id).unwrap().unwrap().title, "新标题");
+        db.archive_session(&session.id, true).unwrap();
+        assert_eq!(db.list_sessions(&ws.id, false).unwrap().len(), 1);
+        assert_eq!(db.list_sessions(&ws.id, true).unwrap().len(), 2);
+        assert_eq!(db.list_messages(&session.id, None, 50).unwrap().len(), 1);
+        db.archive_session(&session.id, false).unwrap();
+        assert_eq!(db.list_sessions(&ws.id, false).unwrap().len(), 2);
+        db.delete_session(&session.id).unwrap();
+        assert!(db.get_session(&session.id).unwrap().is_none());
+        assert!(db.list_messages(&session.id, None, 50).unwrap().is_empty());
+        let conn = db.lock().unwrap();
+        for table in ["tasks", "task_file_changes", "session_title_sources"] {
+            let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE session_id = ?1"), params![session.id], |row| row.get(0)).unwrap();
+            assert_eq!(count, 0, "orphaned records in {table}");
+        }
+        drop(conn);
+        assert_eq!(db.list_messages(&other.id, None, 50).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn active_sessions_cannot_be_archived_or_deleted() {
+        let db = OrbitDb::open_in_memory().unwrap();
+        let ws = db.add_workspace("Orbit", "/tmp/active-session-actions").unwrap();
+        let session = db.create_session(&ws.id, "执行中", AgentType::Codex, None, None, None).unwrap();
+        for status in [SessionStatus::Running, SessionStatus::WaitingApproval] {
+            db.update_session_status(&session.id, status).unwrap();
+            assert!(db.archive_session(&session.id, true).is_err());
+            assert!(db.delete_session(&session.id).is_err());
+        }
+        assert!(db.get_session(&session.id).unwrap().is_some());
+        db.update_session_status(&session.id, SessionStatus::Idle).unwrap();
+        db.insert_task(&Task {
+            id: "still-running".into(), session_id: session.id.clone(), native_turn_id: None,
+            runtime_id: None, provider_id: None, config_version: None,
+            status: TaskStatus::Running, error_message: None, started_at: 1, completed_at: None,
+        }).unwrap();
+        assert!(db.archive_session(&session.id, true).is_err());
+        assert!(db.delete_session(&session.id).is_err());
     }
 
     #[test]

@@ -213,7 +213,28 @@ export async function installOrbitTauriE2E(
         }
         case "session_list": {
           const wsId = String(args.workspaceId);
-          return [...(sessionsByWorkspace[wsId] ?? [])];
+          return (sessionsByWorkspace[wsId] ?? []).filter((session) => args.includeArchived || !session.isArchived);
+        }
+        case "session_rename": {
+          const session = Object.values(sessionsByWorkspace).flat().find((s) => s.id === args.sessionId);
+          if (!session) throw new Error("未找到会话");
+          session.title = String(args.title).trim();
+          session.updatedAt = Date.now();
+          return { ...session };
+        }
+        case "session_archive": {
+          const session = Object.values(sessionsByWorkspace).flat().find((s) => s.id === args.sessionId);
+          if (!session) throw new Error("未找到会话");
+          session.isArchived = Boolean(args.archived);
+          session.status = args.archived ? "archived" : "idle";
+          return null;
+        }
+        case "session_delete": {
+          for (const wsId of Object.keys(sessionsByWorkspace)) {
+            sessionsByWorkspace[wsId] = sessionsByWorkspace[wsId].filter((s) => s.id !== args.sessionId);
+          }
+          delete messagesBySession[String(args.sessionId)];
+          return null;
         }
         case "session_create": {
           const wsId = String(args.workspaceId);

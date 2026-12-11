@@ -126,11 +126,13 @@ pub fn session_rename(
     state: State<'_, Arc<AppState>>,
     session_id: String,
     title: String,
-) -> CmdResult<()> {
+) -> CmdResult<Session> {
     state
         .db
         .rename_session(&session_id, title.trim())
-        .map_err(map_err)
+        .map_err(map_err)?;
+    state.db.get_session(&session_id).map_err(map_err)?
+        .ok_or_else(|| "未找到会话".to_string())
 }
 
 #[tauri::command]
@@ -143,6 +145,11 @@ pub fn session_archive(
         .db
         .archive_session(&session_id, archived)
         .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn session_delete(state: State<'_, Arc<AppState>>, session_id: String) -> CmdResult<()> {
+    state.db.delete_session(&session_id).map_err(map_err)
 }
 
 #[tauri::command]
@@ -348,6 +355,9 @@ pub async fn agent_send_turn(
         .get_session(&input.session_id)
         .map_err(map_err)?
         .ok_or_else(|| format!("未找到会话: {}", input.session_id))?;
+    if session.is_archived {
+        return Err("请先恢复已归档的会话再发送消息".into());
+    }
     let workspace = state
         .db
         .get_workspace(&session.workspace_id)

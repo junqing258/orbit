@@ -15,7 +15,9 @@ interface SessionState {
   ) => Promise<Session>;
   selectSession: (sessionId: string | null) => void;
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void;
-  archiveSession: (workspaceId: string, sessionId: string) => Promise<void>;
+  renameSession: (sessionId: string, title: string) => Promise<void>;
+  archiveSession: (workspaceId: string, sessionId: string, archived?: boolean) => Promise<void>;
+  deleteSession: (workspaceId: string, sessionId: string) => Promise<void>;
   saveScrollOffset: (sessionId: string, offset: number) => void;
 }
 
@@ -33,7 +35,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   loadSessions: async (workspaceId) => {
     if (!isTauriRuntime()) return;
-    const sessions = await ipc.sessionList(workspaceId);
+    const sessions = await ipc.sessionList(workspaceId, true);
     set((state) => {
       const currentSessions = sessions.map(session => {
         const update = state.titleUpdates[session.id];
@@ -43,7 +45,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         state.activeSessionId &&
         sessions.some((s) => s.id === state.activeSessionId)
           ? state.activeSessionId
-          : (sessions[0]?.id ?? null);
+          : (sessions.find((s) => !s.isArchived)?.id ?? null);
       return {
         sessionsByWorkspace: {
           ...state.sessionsByWorkspace,
@@ -78,9 +80,47 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return { sessionsByWorkspace: next };
     }),
 
-  archiveSession: async (workspaceId, sessionId) => {
-    await ipc.sessionArchive(sessionId, true);
-    await get().loadSessions(workspaceId);
+  renameSession: async (sessionId, title) => {
+    const trimmed = title.trim();
+    if (!trimmed) throw new Error("会话名称不能为空");
+    const session = await ipc.sessionRename(sessionId, trimmed);
+    get().updateSessionTitle({ sessionId, title: session.title, updatedAt: session.updatedAt });
+  },
+
+  archiveSession: async (workspaceId, sessionId, archived = true) => {
+    await ipc.sessionArchive(sessionId, archived);
+    set((state) => {
+      const sessions = (state.sessionsByWorkspace[workspaceId] ?? []).map((session) =>
+        session.id === sessionId
+          ? { ...session, isArchived: archived, status: archived ? "archived" as const : "idle" as const }
+          : session,
+      );
+      return {
+        sessionsByWorkspace: { ...state.sessionsByWorkspace, [workspaceId]: sessions },
+        activeSessionId: archived && state.activeSessionId === sessionId
+          ? (sessions.find((s) => !s.isArchived)?.id ?? null)
+          : state.activeSessionId,
+      };
+    });
+  },
+
+  deleteSession: async (workspaceId, sessionId) => {
+    await ipc.sessionDelete(sessionId);
+    set((state) => {
+      const sessions = (state.sessionsByWorkspace[workspaceId] ?? []).filter((s) => s.id !== sessionId);
+      const scrollOffsets = { ...state.scrollOffsets };
+      const titleUpdates = { ...state.titleUpdates };
+      delete scrollOffsets[sessionId];
+      delete titleUpdates[sessionId];
+      return {
+        sessionsByWorkspace: { ...state.sessionsByWorkspace, [workspaceId]: sessions },
+        activeSessionId: state.activeSessionId === sessionId
+          ? (sessions.find((s) => !s.isArchived)?.id ?? null)
+          : state.activeSessionId,
+        scrollOffsets,
+        titleUpdates,
+      };
+    });
   },
 
   saveScrollOffset: (sessionId, offset) =>

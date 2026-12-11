@@ -73,9 +73,11 @@ export const ipc = {
     reasoningEffort?: string | null;
   }) => call<Session>("session_create", params),
   sessionRename: (sessionId: string, title: string) =>
-    call<void>("session_rename", { sessionId, title }),
+    call<Session>("session_rename", { sessionId, title }),
   sessionArchive: (sessionId: string, archived: boolean) =>
     call<void>("session_archive", { sessionId, archived }),
+  sessionDelete: (sessionId: string) =>
+    call<void>("session_delete", { sessionId }),
   sessionGetMessages: (sessionId: string, afterSeq?: number, limit = 200) =>
     call<MessageItem[]>("session_get_messages", { sessionId, afterSeq, limit }),
 

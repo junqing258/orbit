@@ -226,7 +226,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         .filter(
           (item): item is NonNullable<typeof item> =>
             Boolean(item) &&
-            (!activeSessionId || item.sessionId === activeSessionId),
+            item.sessionId === activeSessionId,
         ),
     [ids, entities, activeSessionId],
   );
@@ -319,6 +319,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     if (
       (!trimmed && currentAttachments.length === 0) ||
       sending ||
+      activeSession?.isArchived ||
       !activeWorkspaceId
     ) {
       return;
@@ -379,7 +380,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   };
 
   const sessionApprovals = pendingApprovals.filter(
-    (a) => !activeSessionId || a.sessionId === activeSessionId,
+    (a) => a.sessionId === activeSessionId,
   );
 
   const sessionStatusLabel =
@@ -536,6 +537,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
               <Textarea
                 ref={textareaRef}
                 rows={1}
+                disabled={activeSession?.isArchived}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 onCompositionStart={() => setIsComposing(true)}
@@ -551,7 +553,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                     void handleSend();
                   }
                 }}
-                placeholder="和 Codex 一起工作"
+                placeholder={activeSession?.isArchived ? "此会话已归档，恢复后可继续聊天" : "和 Codex 一起工作"}
                 className="min-h-[44px] border-0 bg-transparent px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-ink shadow-none placeholder:text-mute/75 focus-visible:border-0 focus-visible:ring-0"
               />
 
@@ -561,6 +563,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                   <button
                     type="button"
                     aria-label="添加文件附件"
+                    disabled={activeSession?.isArchived}
                     title="添加文件附件"
                     onClick={() => void handlePickAttachments()}
                     className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-graphite transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
@@ -614,7 +617,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                       type="button"
                       aria-label={isBusy ? "加入队列" : "发送"}
                       title={isBusy ? "加入队列，当前回复结束后发送" : "发送"}
-                      disabled={!hasSendableInput || !activeWorkspaceId || sending}
+                      disabled={!hasSendableInput || !activeWorkspaceId || sending || activeSession?.isArchived}
                       onClick={() => void handleSend()}
                       className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:opacity-85 active:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:bg-ink/20 disabled:text-canvas dark:disabled:bg-white/20 dark:disabled:text-black/75"
                     >

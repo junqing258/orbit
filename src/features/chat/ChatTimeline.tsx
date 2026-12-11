@@ -185,7 +185,7 @@ const UserMessageRow = memo(function UserMessageRow({
 
   return (
     <div className="flex justify-end" aria-label="用户消息">
-      <div className="min-w-0 max-w-[90%] space-y-2 rounded-[24px] bg-surface-bubble px-5 py-3 text-ink sm:max-w-[85%]">
+      <div className="min-w-0 max-w-[90%] space-y-2 rounded-[24px] bg-surface-bubble px-4 py-2.5 text-message-human sm:max-w-[85%]">
         {msgAttachments.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
             {msgAttachments.map((att) => (
@@ -204,7 +204,7 @@ const UserMessageRow = memo(function UserMessageRow({
             ))}
           </div>
         )}
-        {msgText && <MarkdownMessage text={msgText} variant="human" />}
+        {msgText && <MarkdownMessage text={msgText} variant="human" className="font-medium [&_strong]:text-inherit [&_h1]:text-inherit [&_h2]:text-inherit [&_h3]:text-inherit [&_h4]:text-inherit [&_h5]:text-inherit [&_h6]:text-inherit" />}
       </div>
     </div>
   );
