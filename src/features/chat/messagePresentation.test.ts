@@ -29,6 +29,12 @@ function item(
 }
 
 describe("message presentation", () => {
+  it("shows a readable automatic-report receipt while retaining raw result data", () => {
+    const report = item("report", "text", { text: "internal result JSON with source IDs and detailed output", orbitTaskReportId: "worker-task", orbitDisplayText: "收到任务会话的执行结果，正在主会话汇总。" }, "user");
+    expect(getMessageText(report)).toBe("收到任务会话的执行结果，正在主会话汇总。");
+    expect(report.content.text).toContain("detailed output");
+  });
+
   it("describes delegated agents and their results", () => {
     const activity = describeActivity(item("spawn", "collabAgentToolCall", {
       tool: "spawnAgent", status: "completed", prompt: "检查接口",

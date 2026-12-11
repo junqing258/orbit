@@ -37,6 +37,7 @@ pub enum OrbitBridgeEvent {
         task_id: String,
         prompt: String,
         from_bot: bool,
+        internal_report: bool,
     },
     ItemUpsert(MessageItem),
     ApprovalRequested(ApprovalRequestPayload),

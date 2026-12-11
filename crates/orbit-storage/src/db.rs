@@ -11,8 +11,17 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::migrations::{
-    MIGRATION_001_INIT, MIGRATION_002_SESSION_TITLES, MIGRATION_003_BOT_CHANNELS, MIGRATION_004_BOT_TASK_SESSIONS,
+    MIGRATION_001_INIT, MIGRATION_002_SESSION_TITLES, MIGRATION_003_BOT_CHANNELS, MIGRATION_004_BOT_TASK_SESSIONS, MIGRATION_005_BOT_TASK_REPORT_INDEX,
 };
+
+#[derive(Debug, Clone)]
+pub struct BotTaskResult {
+    pub task_id: String,
+    pub session_id: String,
+    pub parent_session_id: String,
+    pub status: TaskStatus,
+    pub error_message: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct OrbitDb {
@@ -72,6 +81,8 @@ impl OrbitDb {
         conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, ?1)", params![now]).map_err(map_sql_err)?;
         conn.execute_batch(MIGRATION_004_BOT_TASK_SESSIONS).map_err(map_sql_err)?;
         conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (4, ?1)", params![now]).map_err(map_sql_err)?;
+        conn.execute_batch(MIGRATION_005_BOT_TASK_REPORT_INDEX).map_err(map_sql_err)?;
+        conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (5, ?1)", params![now]).map_err(map_sql_err)?;
         Ok(())
     }
 
@@ -362,6 +373,44 @@ impl OrbitDb {
 
     pub fn is_bot_task_session(&self, session_id: &str) -> Result<bool> {
         self.lock()?.query_row("SELECT EXISTS(SELECT 1 FROM bot_task_sessions WHERE session_id = ?1)", params![session_id], |row| row.get(0)).map_err(map_sql_err)
+    }
+
+    pub fn bot_task_parent(&self, session_id: &str) -> Result<Option<String>> {
+        self.lock()?.query_row("SELECT parent_session_id FROM bot_task_sessions WHERE session_id = ?1", params![session_id], |row| row.get::<_, Option<String>>(0)).optional().map(|parent| parent.flatten()).map_err(map_sql_err)
+    }
+
+    /// The durable backlog is derived from completed worker tasks and report
+    /// markers already recorded in their parent's message history.
+    pub fn pending_bot_task_results(&self, limit: usize) -> Result<Vec<BotTaskResult>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT t.id, t.session_id, b.parent_session_id, t.status, t.error_message
+             FROM tasks t JOIN bot_task_sessions b ON b.session_id = t.session_id
+             JOIN sessions parent ON parent.id = b.parent_session_id
+             WHERE t.status IN ('completed', 'failed', 'interrupted') AND parent.is_archived = 0 AND parent.status NOT IN ('running', 'waiting_approval')
+             AND NOT EXISTS(SELECT 1 FROM message_cache m WHERE m.session_id = parent.id AND m.role = 'user'
+                 AND json_extract(m.content_json, '$.orbitTaskReportId') IS NOT NULL
+                 AND json_extract(m.content_json, '$.orbitTaskReportId') = t.id)
+             ORDER BY COALESCE(t.completed_at, t.started_at) ASC, t.id ASC LIMIT ?1"
+        ).map_err(map_sql_err)?;
+        let rows = stmt.query_map(params![limit as i64], |row| Ok(BotTaskResult {
+            task_id: row.get(0)?, session_id: row.get(1)?, parent_session_id: row.get(2)?,
+            status: TaskStatus::from_str_lossy(&row.get::<_, String>(3)?), error_message: row.get(4)?,
+        })).map_err(map_sql_err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_sql_err)
+    }
+
+    pub fn task_report_messages(&self, session_id: &str, task_id: &str) -> Result<Vec<MessageItem>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, task_id, native_item_id, seq, role, msg_type, content_json, created_at
+             FROM message_cache WHERE session_id = ?1 AND task_id = ?2 AND (role = 'user' OR (role = 'assistant' AND msg_type IN ('text', 'agentMessage'))) ORDER BY seq ASC"
+        ).map_err(map_sql_err)?;
+        let rows = stmt.query_map(params![session_id, task_id], |row| {
+            let raw: String = row.get(7)?;
+            Ok(MessageItem { id: row.get(0)?, session_id: row.get(1)?, task_id: row.get(2)?, native_item_id: row.get(3)?, seq: row.get(4)?, role: row.get(5)?, msg_type: row.get(6)?, content: serde_json::from_str(&raw).unwrap_or(Value::Null), created_at: row.get(8)? })
+        }).map_err(map_sql_err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_sql_err)
     }
 
     pub fn mark_bot_task_session(&self, session_id: &str, parent_session_id: &str) -> Result<()> {
@@ -955,6 +1004,42 @@ mod tests {
         let page = db.list_messages(&sess.id, Some(1), 50).unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].id, m2.id);
+    }
+
+    #[test]
+    fn worker_results_wait_for_parent_and_report_markers_prevent_duplicate_delivery_after_restart() {
+        let dir = std::env::temp_dir().join(format!("orbit-report-{}", Uuid::new_v4()));
+        let path = dir.join("report.db");
+        let db = OrbitDb::open(&path).unwrap();
+        let ws = db.add_workspace("reports", "/tmp/reports").unwrap();
+        let parent = db.create_session(&ws.id, "main", AgentType::Codex, None, None, None).unwrap();
+        let child = db.create_session(&ws.id, "worker", AgentType::Codex, None, None, None).unwrap();
+        db.mark_bot_task_session(&child.id, &parent.id).unwrap();
+        for (id, session_id, status) in [("completed", &child.id, TaskStatus::Completed), ("failed", &child.id, TaskStatus::Failed), ("interrupted", &child.id, TaskStatus::Interrupted), ("running", &child.id, TaskStatus::Running), ("main-task", &parent.id, TaskStatus::Completed)] {
+            db.insert_task(&Task { id: id.into(), session_id: session_id.clone(), native_turn_id: None, runtime_id: None, provider_id: None, config_version: None,
+                status, error_message: (status == TaskStatus::Failed).then(|| "test failure".into()), started_at: 1, completed_at: (status != TaskStatus::Running).then_some(2) }).unwrap();
+        }
+        for _ in 0..410 { db.append_message(&child.id, None, None, "user", "text", json!({"text":"older history"})).unwrap(); }
+        db.append_message(&child.id, Some("completed".into()), None, "assistant", "text", json!({"text":"latest verified result"})).unwrap();
+        assert_eq!(db.task_report_messages(&child.id, "completed").unwrap()[0].content["text"], "latest verified result");
+        assert_eq!(db.pending_bot_task_results(20).unwrap().len(), 3);
+        db.update_session_status(&parent.id, SessionStatus::Running).unwrap();
+        assert!(db.pending_bot_task_results(20).unwrap().is_empty());
+        db.update_session_status(&parent.id, SessionStatus::Idle).unwrap();
+        db.append_message(&parent.id, None, None, "user", "text", json!({"text":"automatic report", "orbitTaskReportId":"completed"})).unwrap();
+        drop(db);
+        let db = OrbitDb::open(&path).unwrap();
+        let remaining = db.pending_bot_task_results(20).unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().all(|result| result.task_id != "completed"));
+        db.archive_session(&parent.id, true).unwrap();
+        assert!(db.pending_bot_task_results(20).unwrap().is_empty());
+        db.archive_session(&parent.id, false).unwrap();
+        assert_eq!(db.pending_bot_task_results(20).unwrap().len(), 2);
+        db.delete_session(&parent.id).unwrap();
+        assert!(db.pending_bot_task_results(20).unwrap().is_empty());
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

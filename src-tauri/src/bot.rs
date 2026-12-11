@@ -1,4 +1,6 @@
 mod tools;
+mod reports;
+pub(crate) use reports::spawn_task_report_dispatcher;
 pub(crate) use tools::{configure as configure_session_tools, instructions as session_tool_instructions, finish_deletion as finish_tool_deletion};
 
 use std::collections::{HashMap, HashSet};
@@ -64,7 +66,10 @@ pub struct BotGateway {
     queued_prompts: Arc<RwLock<HashMap<String, Vec<QueuedBotPrompt>>>>,
     tool_server: tokio::sync::OnceCell<tools::SessionToolServer>,
     send_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    instruction_roles: RwLock<HashMap<String, (bool, bool)>>,
+    instruction_roles: RwLock<HashMap<String, (bool, bool, bool)>>,
+    report_claims: Mutex<HashMap<String, Option<std::time::Instant>>>,
+    report_wakeup: tokio::sync::Notify,
+    report_dispatcher: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Default for BotGateway {
@@ -85,14 +90,17 @@ impl BotGateway {
             tool_server: tokio::sync::OnceCell::new(),
             send_locks: Mutex::new(HashMap::new()),
             instruction_roles: RwLock::new(HashMap::new()),
+            report_claims: Mutex::new(HashMap::new()),
+            report_wakeup: tokio::sync::Notify::new(),
+            report_dispatcher: std::sync::Mutex::new(None),
         }
     }
 
-    pub(crate) async fn instruction_role_changed(&self, session_id: &str, role: (bool, bool)) -> bool {
+    pub(crate) async fn instruction_role_changed(&self, session_id: &str, role: (bool, bool, bool)) -> bool {
         self.instruction_roles.read().await.get(session_id) != Some(&role)
     }
 
-    pub(crate) async fn remember_instruction_role(&self, session_id: &str, role: (bool, bool)) {
+    pub(crate) async fn remember_instruction_role(&self, session_id: &str, role: (bool, bool, bool)) {
         self.instruction_roles.write().await.insert(session_id.to_string(), role);
     }
 
@@ -105,6 +113,7 @@ impl BotGateway {
     }
 
     pub async fn shutdown(&self) {
+        if let Ok(mut task) = self.report_dispatcher.lock() { if let Some(task) = task.take() { task.abort(); } }
         if let Some(server) = self.tool_server.get() { server.shutdown(); }
         if let Some((_, handle)) = self.qr_login_task.lock().await.take() {
             handle.abort();
@@ -266,8 +275,9 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                     task_id,
                     prompt,
                     from_bot,
+                    internal_report,
                 }) => {
-                    if from_bot {
+                    if from_bot || internal_report {
                         continue;
                     }
                     let Ok(bindings) = state.db.list_bot_bindings_for_session(&session_id) else {
@@ -412,6 +422,20 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                             _ => None,
                         }
                     };
+
+                    if reports::should_return_to_parent(&state.db, &session_id) {
+                        state.bot_gateway.report_wakeup.notify_one();
+                        tools::drain_messages(&app, &state, &session_id, status).await;
+                        // Keep explicitly queued Bot follow-ups in the worker.
+                        if status == TaskStatus::Completed {
+                            let next = state.bot_gateway.queued_prompts.write().await.get_mut(&session_id).and_then(|queue| if queue.is_empty() { None } else { Some(queue.remove(0)) });
+                            if let Some(next) = next {
+                                let app = app.clone(); let state = state.clone(); let session_id = session_id.clone();
+                                tauri::async_runtime::spawn(async move { let _ = dispatch_prompt_to_session(&app, &state, &next.channel_id, &next.peer_id, &session_id, &next.prompt).await; });
+                            }
+                        } else { state.bot_gateway.queued_prompts.write().await.remove(&session_id); }
+                        continue;
+                    }
 
                     // 兜底：如果已绑定 Bot 的会话上有一个较快的桌面端轮次在
                     // UserTurnStarted 被处理之前就已完成，仍要把最终结果转发到微信。
@@ -1356,6 +1380,10 @@ async fn dispatch_prompt_to_session(
         Some(c) => c,
         None => return Err("Bot 渠道已不存在".into()),
     };
+    if state.active_tasks_by_session.read().await.contains_key(session_id) {
+        state.bot_gateway.queued_prompts.write().await.entry(session_id.to_string()).or_default().push(QueuedBotPrompt { channel_id: channel_id.to_string(), peer_id: peer_id.to_string(), prompt: prompt.to_string() });
+        return Ok(session_id.to_string());
+    }
     let settings = parse_wechat_settings(&channel);
     let mut route = resolve_bot_route(state, &channel, false).await;
 
@@ -1430,8 +1458,7 @@ async fn dispatch_prompt_to_session(
 
     // 必须在 send_turn 之前登记活跃的 Bot 任务，
     // 这样即使某个较快的轮次在 send_turn 的 RPC 返回前就已完成，它的回复仍能转发到微信。
-    state.bot_gateway.active_bot_tasks.write().await.insert(
-        active_session_id.clone(),
+    state.bot_gateway.active_bot_tasks.write().await.entry(active_session_id.clone()).or_insert(
         ActiveBotTask {
             channel_id: channel_id.to_string(),
             peer_id: peer_id.to_string(),
@@ -1453,6 +1480,7 @@ async fn dispatch_prompt_to_session(
             reasoning_effort: None,
             approval_policy: None,
             attachments: Vec::new(),
+            task_report_id: None,
         },
         true,
     )
@@ -1474,6 +1502,10 @@ async fn dispatch_prompt_to_session(
             Ok(active_session_id)
         }
         Err(err) => {
+            if err == "当前会话正在执行，请先等待或停止当前任务" {
+                state.bot_gateway.queued_prompts.write().await.entry(active_session_id.clone()).or_default().push(QueuedBotPrompt { channel_id: channel_id.to_string(), peer_id: peer_id.to_string(), prompt: prompt.to_string() });
+                return Ok(active_session_id);
+            }
             state
                 .bot_gateway
                 .active_bot_tasks

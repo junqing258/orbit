@@ -1035,10 +1035,10 @@ async fn handle_incoming_rpc(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let summary = params
-            .get("reason")
-            .or_else(|| params.get("command"))
-            .and_then(Value::as_str)
+        let summary = ["reason", "command"]
+            .iter()
+            .filter_map(|key| params.get(*key).and_then(Value::as_str))
+            .find(|value| !value.trim().is_empty())
             .unwrap_or(method)
             .to_string();
 

@@ -164,3 +164,9 @@ CREATE TABLE IF NOT EXISTS bot_task_sessions (
     parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL
 );
 "#;
+
+pub const MIGRATION_005_BOT_TASK_REPORT_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_message_bot_task_report
+    ON message_cache(session_id, json_extract(content_json, '$.orbitTaskReportId'))
+    WHERE role = 'user' AND json_extract(content_json, '$.orbitTaskReportId') IS NOT NULL;
+"#;

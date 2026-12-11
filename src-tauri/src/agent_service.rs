@@ -35,6 +35,8 @@ pub struct SendTurnInput {
     pub approval_policy: Option<String>,
     #[serde(default)]
     pub attachments: Vec<TurnAttachment>,
+    #[serde(skip_deserializing)]
+    pub task_report_id: Option<String>,
 }
 
 fn deserialize_turn_provider<'de, D>(
@@ -180,7 +182,7 @@ pub async fn send_turn(
         .unwrap_or_default();
     let task_session = state.db.is_bot_task_session(&session.id).map_err(map_err)?;
     let bot_coordinator = from_bot || !state.db.list_bot_bindings_for_session(&session.id).map_err(map_err)?.is_empty();
-    let tool_instructions = crate::bot::session_tool_instructions(&session.id, &workspace.id, bot_coordinator, task_session);
+    let tool_instructions = crate::bot::session_tool_instructions(&session.id, &workspace.id, bot_coordinator, task_session, input.task_report_id.is_some());
     let static_instructions = Some(static_ctx.as_ref().map(|ctx| format!("{}\n\n{tool_instructions}", ctx.developer_instructions)).unwrap_or(tool_instructions));
     let writable_roots = static_ctx
         .as_ref()
@@ -252,13 +254,13 @@ pub async fn send_turn(
         "resolved turn route",
     );
 
-    let tool_config = crate::bot::configure_session_tools(app, state, &session.id, from_bot, &chosen_provider_id, chosen_model.as_deref(), &input.attachments).await?;
+    let tool_config = crate::bot::configure_session_tools(app, state, &session.id, from_bot, &chosen_provider_id, chosen_model.as_deref(), &input.attachments, input.task_report_id.is_some()).await?;
     state.codex_adapter.configure_session_tools(&runtime_id, &session.id, tool_config.clone()).await.map_err(map_err)?;
     if let Some(native_id) = session.native_session_id.as_deref() {
         state.codex_adapter.configure_session_tools(&runtime_id, native_id, tool_config).await.map_err(map_err)?;
     }
 
-    let instruction_role = (bot_coordinator, task_session);
+    let instruction_role = (bot_coordinator, task_session, input.task_report_id.is_some());
     let role_changed = state.bot_gateway.instruction_role_changed(&session.id, instruction_role).await;
     let already_attached = state
         .session_runtime_map
@@ -375,11 +377,15 @@ pub async fn send_turn(
         })
         .map_err(map_err)?;
 
-    let user_content = if input.attachments.is_empty() {
+    let mut user_content = if input.attachments.is_empty() {
         json!({ "text": input.prompt })
     } else {
         json!({ "text": input.prompt, "attachments": input.attachments })
     };
+    if let Some(report_id) = input.task_report_id.as_ref() {
+        user_content["orbitTaskReportId"] = json!(report_id);
+        user_content["orbitDisplayText"] = json!("收到任务会话的执行结果，正在主会话汇总。");
+    }
     let user_message = state
         .db
         .append_message(
@@ -412,6 +418,7 @@ pub async fn send_turn(
             task_id: task_id.clone(),
             prompt: prompt_snapshot,
             from_bot,
+            internal_report: input.task_report_id.is_some(),
         });
 
     if let Some(title) = state

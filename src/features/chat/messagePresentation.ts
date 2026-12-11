@@ -12,6 +12,7 @@ export type TimelineRow =
 
 export function getMessageText(item: MessageItem): string {
   const content = item.content;
+  if (item.role === "user" && typeof content.orbitTaskReportId === "string" && typeof content.orbitDisplayText === "string") return content.orbitDisplayText;
   if (isReasoning(item))
     return reasoningText(content);
   if (item.msgType === "commandExecution" || item.msgType === "command") {

@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useId,
   useRef,
   useState,
   type MouseEvent,
@@ -10,6 +11,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Bot,
+  CircleAlert,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -203,16 +205,21 @@ const SessionRow = memo(function SessionRow({
 }) {
   // The context-menu position doubles as the "menu is open" flag for this row.
   const [menuPoint, setMenuPoint] = useState<MenuAnchorPoint | null>(null);
+  const statusId = useId();
 
   const handleContextMenu = useCallback((event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
     setMenuPoint({ x: event.clientX, y: event.clientY });
   }, []);
 
-  const showStatusDot =
-    session.status === "running" ||
-    session.status === "waiting_approval" ||
-    session.status === "error";
+  const statusLabel =
+    session.status === "running"
+      ? "正在运行"
+      : session.status === "waiting_approval"
+        ? "等待确认"
+        : session.status === "error"
+          ? "执行出错"
+          : null;
 
   return (
     <div
@@ -231,6 +238,7 @@ const SessionRow = memo(function SessionRow({
         onClick={() => onSelect(session)}
         title={session.title}
         aria-current={active ? "true" : undefined}
+        aria-describedby={statusLabel ? statusId : undefined}
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-8 pr-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
         <span className="min-w-0 flex-1 truncate">{session.title}</span>
@@ -240,17 +248,30 @@ const SessionRow = memo(function SessionRow({
             className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400"
           />
         )}
-        {showStatusDot && (
+        {statusLabel && (
           <span
+            id={statusId}
+            aria-hidden="true"
+            title={statusLabel}
             className={cn(
-              "h-1.5 w-1.5 shrink-0 rounded-full",
-              session.status === "running"
-                ? "animate-pulse bg-ink"
-                : session.status === "waiting_approval"
-                  ? "bg-accent-ember"
-                  : "bg-destructive",
+              "flex h-2.5 w-2.5 shrink-0 items-center justify-center",
+              session.status === "running" && "animate-spin motion-reduce:animate-none",
             )}
-          />
+          >
+            {session.status === "running" ? (
+              <span className="h-2.5 w-2.5 rounded-full border border-ink/[0.07] border-t-ink/15" />
+            ) : (
+              <CircleAlert
+                aria-hidden="true"
+                className={cn(
+                  "h-2.5 w-2.5",
+                  session.status === "waiting_approval"
+                    ? "text-accent-ember/30"
+                    : "text-destructive/30",
+                )}
+              />
+            )}
+          </span>
         )}
       </button>
       {menuPoint && (

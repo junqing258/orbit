@@ -34,3 +34,22 @@ test("回车后立即发送，不等待两秒的会话启动响应", async ({ pa
   await expect(input).toHaveValue("下一条草稿");
   await expect(page.getByLabel("用户消息")).toHaveCount(1);
 });
+
+test("主会话展示自动回报与汇总，隐藏内部结果数据", async ({ page }) => {
+  await installOrbitTauriE2E(page);
+  await page.goto("/");
+  await expect(page.getByText("初始研发会话").first()).toBeVisible();
+  await page.evaluate(() => {
+    const api = (window as unknown as { __ORBIT_E2E__: { emitEvent: (name: string, payload: unknown) => void } }).__ORBIT_E2E__;
+    const now = Date.now();
+    api.emitEvent("agent:item_upsert", { id: "auto-report", sessionId: "sess-initial", taskId: "summary-task", nativeItemId: null, seq: 1, role: "user", msgType: "text",
+      content: { text: "INTERNAL_WORKER_RESULT_JSON", orbitTaskReportId: "worker-task", orbitDisplayText: "收到任务会话的执行结果，正在主会话汇总。" }, createdAt: now });
+    api.emitEvent("agent:item_upsert", { id: "auto-summary", sessionId: "sess-initial", taskId: "summary-task", nativeItemId: null, seq: 2, role: "assistant", msgType: "text",
+      content: { text: "任务会话已完成修复，3 项测试通过。", phase: "final_answer", orbitStatus: "completed" }, createdAt: now + 1 });
+    api.emitEvent("task:status_changed", { sessionId: "sess-initial", taskId: "summary-task", status: "completed", errorMessage: null });
+  });
+  await expect(page.getByLabel("自动任务回报")).toContainText("自动回报");
+  await expect(page.getByText("任务会话已完成修复，3 项测试通过。", { exact: true })).toBeVisible();
+  await expect(page.getByText("INTERNAL_WORKER_RESULT_JSON", { exact: true })).toBeHidden();
+  await expect(page.getByText("初始研发会话").first()).toBeVisible();
+});

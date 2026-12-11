@@ -37,6 +37,7 @@ pub fn run() {
             let handle = app.handle().clone();
             spawn_event_bridge(handle.clone(), setup_state.clone());
             bot::spawn_bot_event_listener(handle.clone(), setup_state.clone());
+            bot::spawn_task_report_dispatcher(handle.clone(), setup_state.clone());
             bot::spawn_auto_connect_bots(handle.clone(), setup_state.clone());
 
             let state_for_watch = setup_state.clone();

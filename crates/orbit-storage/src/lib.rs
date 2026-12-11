@@ -5,4 +5,4 @@ pub mod migrations;
 
 pub use bot_store::{BotChannelRecord, BotMessageLogRecord, BotSessionBinding};
 pub use credentials::CredentialStore;
-pub use db::OrbitDb;
+pub use db::{OrbitDb, BotTaskResult};

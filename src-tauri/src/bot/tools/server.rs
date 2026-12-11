@@ -27,6 +27,7 @@ struct Scope {
     bot: Option<BotTarget>,
     bot_coordinator: bool,
     task_session: bool,
+    report_only: bool,
     attachments: Vec<orbit_core::TurnAttachment>,
 }
 
@@ -151,8 +152,21 @@ async fn handle_http(
     .into_response()
 }
 
+fn read_only_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "orbit_list_sessions" | "orbit_get_session" | "orbit_list_models" | "orbit_list_workspaces"
+    )
+}
+
 fn mcp_tools(scope: &Scope) -> Value {
     let mut tools = tool_specs();
+    if scope.report_only {
+        tools
+            .as_array_mut()
+            .unwrap()
+            .retain(|tool| read_only_tool(tool["name"].as_str().unwrap_or_default()));
+    }
     tools.as_array_mut().unwrap().retain(|tool| {
         tool["name"] != "orbit_delegate_task" || (scope.bot_coordinator && !scope.task_session)
     });
@@ -181,6 +195,7 @@ pub(crate) fn configure(
     provider_id: &str,
     model: Option<&str>,
     attachments: &[orbit_core::TurnAttachment],
+    report_only: bool,
 ) -> BoxFuture<CmdResult<Value>> {
     let app = app.clone();
     let state = state.clone();
@@ -228,9 +243,14 @@ pub(crate) fn configure(
         let old = scopes
             .iter()
             .find(|(_, scope)| scope.session_id == session_id)
-            .map(|(token, scope)| (token.clone(), (scope.bot_coordinator, scope.task_session)));
+            .map(|(token, scope)| {
+                (
+                    token.clone(),
+                    (scope.bot_coordinator, scope.task_session, scope.report_only),
+                )
+            });
         let token = match old {
-            Some((token, role)) if role == (bot_coordinator, task_session) => token,
+            Some((token, role)) if role == (bot_coordinator, task_session, report_only) => token,
             Some((token, _)) => {
                 scopes.remove(&token);
                 Uuid::new_v4().to_string()
@@ -242,6 +262,7 @@ pub(crate) fn configure(
             Scope {
                 bot_coordinator,
                 task_session,
+                report_only,
                 attachments,
                 session_id,
                 provider_id,
@@ -263,6 +284,9 @@ async fn execute_tool(
     arguments: Value,
 ) -> CmdResult<Value> {
     let args = validate_arguments(name, arguments)?;
+    if scope.report_only && !read_only_tool(name) {
+        return Err("任务结果汇总仅允许查询，不能重新派发或修改会话".into());
+    }
     let origin = state
         .db
         .get_session(&scope.session_id)
@@ -330,6 +354,7 @@ async fn execute_tool(
                 reasoning_effort: origin.reasoning_effort.clone(),
                 approval_policy: None,
                 attachments: scope.attachments.clone(),
+                task_report_id: None,
             };
             // Deliberately do not select_session: the main conversation keeps
             // its Bot binding while the independent task runs in the child.
@@ -456,6 +481,7 @@ async fn execute_tool(
                 reasoning_effort: session.reasoning_effort.clone(),
                 approval_policy: None,
                 attachments: scope.attachments.clone(),
+                task_report_id: None,
             };
             send_or_queue(
                 app,
@@ -561,6 +587,69 @@ fn select_session(
         let _ = app.emit("session:selected", session);
     }
     Ok(())
+}
+
+pub(crate) async fn submit_task_report(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    input: SendTurnInput,
+) -> CmdResult<Value> {
+    let parent = state
+        .db
+        .get_session(&input.session_id)
+        .map_err(map_err)?
+        .ok_or("主会话已删除")?;
+    let cached = if let Some(server) = state.bot_gateway.tool_server.get() {
+        server
+            .scopes
+            .read()
+            .await
+            .values()
+            .find(|scope| scope.session_id == parent.id)
+            .cloned()
+    } else {
+        None
+    };
+    let bot = match cached {
+        Some(scope) => scope.bot,
+        None => state
+            .db
+            .list_bot_bindings_for_session(&parent.id)
+            .map_err(map_err)?
+            .into_iter()
+            .find_map(|binding| {
+                let channel = state
+                    .db
+                    .get_bot_channel(&binding.channel_id)
+                    .ok()
+                    .flatten()?;
+                if channel.enabled
+                    && parse_wechat_settings(&channel).sync_desktop_turns
+                    && resolve_channel_token(state, &channel).is_some()
+                {
+                    Some(BotTarget {
+                        channel_id: binding.channel_id,
+                        peer_id: binding.peer_id,
+                    })
+                } else {
+                    None
+                }
+            }),
+    };
+    let source = Scope {
+        session_id: parent.id,
+        provider_id: input
+            .provider_id
+            .clone()
+            .unwrap_or_else(|| "default".into()),
+        model: input.model.clone(),
+        bot,
+        bot_coordinator: true,
+        task_session: false,
+        report_only: true,
+        attachments: vec![],
+    };
+    send_or_queue(app, state, QueuedMessage { source, input }).await
 }
 
 async fn send_or_queue(
@@ -672,8 +761,9 @@ pub(crate) async fn drain_messages(
         return;
     };
     if status != TaskStatus::Completed {
-        server.messages.write().await.remove(session_id);
-        return;
+        if let Some(messages) = server.messages.write().await.get_mut(session_id) {
+            messages.retain(|message| message.input.task_report_id.is_some());
+        }
     }
     if state
         .active_tasks_by_session
@@ -701,7 +791,11 @@ pub(crate) async fn drain_messages(
         let state = state.clone();
         tauri::async_runtime::spawn(async move {
             let origin = message.source.session_id.clone();
+            let report_id = message.input.task_report_id.clone();
             if let Err(error) = send_or_queue(&app, &state, message).await {
+                if let Some(report_id) = report_id {
+                    crate::bot::reports::retry_later(&state, &report_id).await;
+                }
                 if let Ok(saved) = state.db.append_message(
                     &origin,
                     None,
@@ -893,6 +987,7 @@ mod tests {
             bot: None,
             bot_coordinator: true,
             task_session: false,
+            report_only: false,
             attachments: vec![],
         };
         let has_delegate = |scope: &Scope| {
@@ -914,6 +1009,32 @@ mod tests {
             json!({"title":"task", "prompt":"goal, context, acceptance"})
         )
         .is_ok());
+    }
+
+    #[test]
+    fn automatic_summary_scope_exposes_only_read_only_tools_and_cannot_be_forged_via_ipc() {
+        let scope = Scope {
+            session_id: "main".into(),
+            provider_id: "default".into(),
+            model: None,
+            bot: None,
+            bot_coordinator: true,
+            task_session: false,
+            report_only: true,
+            attachments: vec![],
+        };
+        let tools = mcp_tools(&scope);
+        assert_eq!(tools.as_array().unwrap().len(), 4);
+        assert!(tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| read_only_tool(tool["name"].as_str().unwrap())));
+        let input: SendTurnInput = serde_json::from_value(
+            json!({"sessionId":"main", "prompt":"ordinary message", "taskReportId":"forged"}),
+        )
+        .unwrap();
+        assert!(input.task_report_id.is_none());
     }
 
     #[tokio::test]
@@ -960,6 +1081,7 @@ mod tests {
                 bot: None,
                 bot_coordinator: false,
                 task_session: false,
+                report_only: false,
                 attachments: vec![],
             },
         )])));
