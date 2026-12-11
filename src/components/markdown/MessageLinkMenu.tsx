@@ -1,3 +1,4 @@
+import { menuItemClass, menuSurfaceClass } from "@/components/ui/menu-styles";
 import type { ReactElement } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import { ChevronRight } from "lucide-react";
@@ -6,8 +7,8 @@ import { ipc, isTauriRuntime } from "@/lib/ipc/client";
 import type { MessageLinkTarget } from "@/lib/messageLinks";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
-const itemClass = "flex cursor-default select-none items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] text-ink outline-none data-[highlighted]:bg-soft-cloud data-[disabled]:opacity-40";
-const contentClass = "z-[60] min-w-48 rounded-[10px] border border-hairline bg-popover p-1 text-popover-foreground shadow-modal";
+const itemClass = `${menuItemClass} cursor-default text-ink`;
+const contentClass = `${menuSurfaceClass} z-[60] min-w-44 p-1`;
 
 export function MessageLinkMenu({ target, children, onOpenChange, onFeedback }: {
   target: MessageLinkTarget;

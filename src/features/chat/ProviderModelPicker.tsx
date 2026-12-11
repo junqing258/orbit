@@ -220,10 +220,10 @@ export function ProviderModelPicker({
       <PopoverContent
         side="top"
         align="end"
-        className="w-[376px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[14px] p-0"
+        className="w-[344px] max-w-[calc(100vw-24px)] overflow-hidden p-0"
       >
         {/* Top Search & Refresh Bar */}
-        <div className="flex items-center gap-2 border-b border-hairline px-3 py-2.5">
+        <div className="flex items-center gap-2 border-b border-hairline px-2.5 py-2">
           <Search className="h-3.5 w-3.5 shrink-0 text-steel" />
           <input
             type="text"
@@ -268,13 +268,13 @@ export function ProviderModelPicker({
         )}
 
         {/* Two-column Provider Rail + Model List (matching reference screenshot 2) */}
-        <div className="flex h-[248px] min-h-0">
+        <div className="flex h-[224px] min-h-0">
           {/* Left Provider Rail */}
           <div
             role="tablist"
             aria-label="选择模型供应商"
             aria-orientation="vertical"
-            className="flex w-[54px] shrink-0 flex-col items-center gap-1.5 overflow-y-auto border-r border-hairline px-1.5 py-2"
+            className="flex w-[46px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-hairline px-1 py-1.5"
           >
             <button
               type="button"
@@ -287,7 +287,7 @@ export function ProviderModelPicker({
                 void onSelectProvider(null);
               }}
               className={cn(
-                "relative flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[10px] transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+                "relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
                 !defaultProviderId && "bg-soft-cloud ring-1 ring-hairline",
               )}
             >
@@ -309,7 +309,7 @@ export function ProviderModelPicker({
                     void onSelectProvider(p.id);
                   }}
                   className={cn(
-                    "relative flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[10px] transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+                    "relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
                     selected && "bg-soft-cloud ring-1 ring-hairline",
                   )}
                 >
@@ -342,7 +342,7 @@ export function ProviderModelPicker({
                         }
                       }}
                       className={cn(
-                        "flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-soft-cloud/75",
+                        "flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-soft-cloud/75",
                         isCurrent
                           ? "bg-soft-cloud font-medium text-ink"
                           : "text-charcoal",
@@ -372,7 +372,7 @@ export function ProviderModelPicker({
                       onSelectModel(search.trim());
                       setSearch("");
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2 border-t border-hairline px-3 py-2 text-left text-xs text-ink transition-colors hover:bg-soft-cloud"
+                    className="flex w-full cursor-pointer items-center gap-2 border-t border-hairline px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-soft-cloud"
                   >
                     <Sparkles className="h-3.5 w-3.5 shrink-0 text-steel" />
                     <span className="truncate">
@@ -426,7 +426,7 @@ export function ProviderModelPicker({
                         type="button"
                         onClick={() => onSelectModel(item.id)}
                         className={cn(
-                          "flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-soft-cloud/75",
+                          "flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-soft-cloud/75",
                           selected
                             ? "bg-soft-cloud font-medium text-ink"
                             : "text-charcoal",
@@ -455,7 +455,7 @@ export function ProviderModelPicker({
         </div>
 
         {/* Bottom Reasoning Effort Slider (matching reference screenshot 2) */}
-        <div className="flex items-center gap-3 border-t border-hairline px-3.5 py-2.5">
+        <div className="flex items-center gap-3 border-t border-hairline px-2.5 py-2">
           <span className="w-10 shrink-0 text-[12px] font-medium text-ink">
             {effortShort}
           </span>

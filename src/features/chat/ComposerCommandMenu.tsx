@@ -1,3 +1,4 @@
+import { menuSurfaceClass } from "@/components/ui/menu-styles";
 import { useEffect, useRef } from "react";
 import {
   Activity,
@@ -166,7 +167,7 @@ export function ComposerCommandMenu({
     <div
       role="listbox"
       aria-label={ariaLabel}
-      className="pointer-events-auto overflow-hidden rounded-[16px] border border-hairline bg-popover text-popover-foreground shadow-modal"
+      className={`${menuSurfaceClass} pointer-events-auto overflow-hidden`}
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-hairline/80 px-3 py-1.5 text-[11px] text-steel">
@@ -227,14 +228,14 @@ export function ComposerCommandMenu({
                     onMouseEnter={() => onActiveIndexChange(idx)}
                     onClick={() => onSelectSlash(item)}
                     className={cn(
-                      "flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-1.5 text-left transition-colors",
+                      "flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1 text-left transition-colors",
                       active
                         ? "bg-soft-cloud text-ink"
                         : "text-charcoal hover:bg-soft-cloud/70",
                     )}
                   >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] bg-soft-cloud/80">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] bg-soft-cloud/80">
                         {item.kind === "builtin" ? (
                           <BuiltinCommandIcon id={item.name} />
                         ) : item.kind === "skill" ? (
@@ -305,7 +306,7 @@ export function ComposerCommandMenu({
                   onMouseEnter={() => onActiveIndexChange(idx)}
                   onClick={() => onSelectSlashArg(opt)}
                   className={cn(
-                    "flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-2 text-left transition-colors",
+                    "flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1 text-left transition-colors",
                     active
                       ? "bg-soft-cloud text-ink"
                       : "text-charcoal hover:bg-soft-cloud/70",
@@ -366,14 +367,14 @@ export function ComposerCommandMenu({
                       onMouseEnter={() => onActiveIndexChange(idx)}
                       onClick={() => onSelectMention(item)}
                       className={cn(
-                        "flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-1.5 text-left transition-colors",
+                        "flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1 text-left transition-colors",
                         active
                           ? "bg-soft-cloud text-ink"
                           : "text-charcoal hover:bg-soft-cloud/70",
                       )}
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] bg-soft-cloud/80">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] bg-soft-cloud/80">
                           <Sparkles className="h-3.5 w-3.5 shrink-0 text-graphite" />
                         </span>
                         <div className="min-w-0">
@@ -427,14 +428,14 @@ export function ComposerCommandMenu({
                     onMouseEnter={() => onActiveIndexChange(idx)}
                     onClick={() => onSelectMention(item)}
                     className={cn(
-                      "flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-1.5 text-left transition-colors",
+                      "flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1 text-left transition-colors",
                       active
                         ? "bg-soft-cloud text-ink"
                         : "text-charcoal hover:bg-soft-cloud/70",
                     )}
                   >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] bg-soft-cloud/80">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] bg-soft-cloud/80">
                         <FileIcon className="h-3.5 w-3.5 shrink-0 text-graphite" />
                       </span>
                       <div className="min-w-0">

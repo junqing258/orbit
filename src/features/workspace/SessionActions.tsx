@@ -1,5 +1,6 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Archive, ArchiveRestore, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { menuItemClass } from "@/components/ui/menu-styles";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -47,20 +48,12 @@ export function SessionMenu({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
   const setOpen = onOpenChange ?? setUncontrolledOpen;
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const anchorRef = useMemo(
     () => ({
-      current: anchorPoint
-        ? {
-            getBoundingClientRect: () => createPointRect(anchorPoint.x, anchorPoint.y),
-          }
-        : {
-            getBoundingClientRect: () =>
-              triggerRef.current?.getBoundingClientRect() ?? createPointRect(0, 0),
-            get contextElement() {
-              return triggerRef.current ?? undefined;
-            },
-          },
+      current: {
+        getBoundingClientRect: () =>
+          createPointRect(anchorPoint?.x ?? 0, anchorPoint?.y ?? 0),
+      },
     }),
     [anchorPoint],
   );
@@ -73,10 +66,9 @@ export function SessionMenu({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverAnchor virtualRef={anchorRef} />
+      {anchorPoint && <PopoverAnchor virtualRef={anchorRef} />}
       <PopoverTrigger asChild>
         <button
-          ref={triggerRef}
           type="button"
           aria-label={`会话菜单 ${session.title}`}
           aria-haspopup="menu"
@@ -93,7 +85,7 @@ export function SessionMenu({
         side="right"
         sideOffset={anchorPoint ? 2 : 8}
         collisionPadding={8}
-        className="w-40"
+        className="w-36"
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -119,7 +111,7 @@ export function SessionMenu({
               setOpen(false);
               onAction({ session, action });
             }}
-            className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] outline-none hover:bg-soft-cloud focus:bg-soft-cloud disabled:cursor-not-allowed disabled:opacity-40 ${action === "delete" ? "text-destructive" : "text-ink"}`}
+            className={`${menuItemClass} cursor-pointer ${action === "delete" ? "text-destructive" : "text-ink"}`}
           >
             <Icon className="h-3.5 w-3.5" />
             {label}

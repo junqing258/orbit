@@ -94,7 +94,7 @@ export function ApprovalPolicyPicker({
           </span>
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" className="w-72 space-y-3 p-3">
+      <PopoverContent side="top" align="start" className="w-64 space-y-2 p-2">
         <div className="space-y-1.5">
           <div className="px-1 text-[11px] font-medium text-steel">
             审批权限策略
@@ -111,7 +111,7 @@ export function ApprovalPolicyPicker({
                   aria-checked={selected}
                   onClick={() => void handleUpdate({ approvalPolicy: opt.value })}
                   className={cn(
-                    "flex w-full cursor-pointer items-start gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-soft-cloud",
+                    "flex w-full cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-soft-cloud",
                     selected && "bg-soft-cloud",
                   )}
                 >
@@ -151,7 +151,7 @@ export function ApprovalPolicyPicker({
           </div>
         </div>
 
-        <div className="space-y-1.5 border-t border-hairline pt-2.5">
+        <div className="space-y-1.5 border-t border-hairline pt-2">
           <div className="px-1 text-[11px] font-medium text-steel">
             工作区沙箱
           </div>
@@ -170,7 +170,7 @@ export function ApprovalPolicyPicker({
                   aria-checked={selected}
                   onClick={() => void handleUpdate({ sandboxMode: opt.value })}
                   className={cn(
-                    "cursor-pointer rounded-full py-1.5 text-[11px] font-medium transition-all",
+                    "cursor-pointer rounded-full py-1 text-[11px] font-medium transition-all",
                     selected
                       ? "bg-canvas text-ink shadow-lift"
                       : "text-graphite hover:text-ink",

@@ -9,6 +9,13 @@ test("会话菜单支持重命名、归档、恢复和确认删除", async ({ pa
   await expect(firstMessage).toBeVisible();
   await sidebar.getByRole("button", { name: "会话菜单 初始研发会话" }).click();
   await expect(page.getByRole("menuitem", { name: "重命名" })).toBeVisible();
+  // Clicking the ellipsis must anchor to the actual button, not the viewport origin.
+  const triggerBox = await sidebar.getByRole("button", { name: "会话菜单 初始研发会话" }).boundingBox();
+  const menuBox = await page.getByRole("menu").boundingBox();
+  expect(triggerBox).not.toBeNull();
+  expect(menuBox).not.toBeNull();
+  expect(Math.abs(menuBox!.x - (triggerBox!.x + triggerBox!.width + 8))).toBeLessThan(2);
+  expect(Math.abs(menuBox!.y - triggerBox!.y)).toBeLessThan(2);
   await page.screenshot({ path: test.info().outputPath("session-menu.png") });
   await page.getByRole("menuitem", { name: "重命名" }).click();
   await page.getByRole("textbox", { name: "会话名称" }).fill("项目方案审核");

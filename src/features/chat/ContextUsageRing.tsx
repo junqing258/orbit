@@ -160,7 +160,7 @@ export const ContextUsageRing = memo(function ContextUsageRing({
         </button>
       </PopoverTrigger>
 
-      <PopoverContent side="top" align="end" className="w-64 space-y-2.5 p-3">
+      <PopoverContent side="top" align="end" className="w-60 space-y-2 p-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <span className="text-xs font-semibold text-ink">上下文容量</span>
