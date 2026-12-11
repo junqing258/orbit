@@ -2,7 +2,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -17,8 +17,8 @@ fn map_err<E: std::fmt::Display>(e: E) -> String {
 }
 
 #[tauri::command]
-pub fn file_open(
-    app: AppHandle,
+pub fn file_open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, Arc<AppState>>,
     path: String,
     workspace_id: Option<String>,
@@ -30,8 +30,8 @@ pub fn file_open(
 }
 
 #[tauri::command]
-pub async fn file_action(
-    app: AppHandle,
+pub async fn file_action<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, Arc<AppState>>,
     path: String,
     workspace_id: Option<String>,

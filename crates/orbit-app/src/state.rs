@@ -178,6 +178,38 @@ impl AppState {
         })
     }
 
+    /// 用内存数据库构造一个不连接任何外部服务的状态，供单元测试使用。
+    #[cfg(test)]
+    pub(crate) fn in_memory(db: OrbitDb) -> Self {
+        Self {
+            db,
+            events: Arc::new(NoopEventSink),
+            home_dir: std::env::temp_dir(),
+            credentials: CredentialStore::new(),
+            runtime_pool: RuntimePool::new(),
+            codex_adapter: Arc::new(CodexAppServerAdapter::new()),
+            ccswitch_status: Arc::new(RwLock::new(CcSwitchStatus {
+                installed: false,
+                config_dir: None,
+                source_format: None,
+                provider_count: 0,
+                last_error: None,
+            })),
+            ccswitch_records: Arc::new(RwLock::new(Vec::new())),
+            session_runtime_map: Arc::new(RwLock::new(HashMap::new())),
+            native_to_orbit_session: Arc::new(RwLock::new(HashMap::new())),
+            active_tasks_by_session: Arc::new(RwLock::new(HashMap::new())),
+            pending_approvals_by_session: Arc::new(RwLock::new(HashMap::new())),
+            orbit_events_tx: broadcast::channel(64).0,
+            watcher_guard: Mutex::new(None),
+            static_server: StaticServerManager::new(orbit_static_server::StaticServerConfig {
+                enabled: false,
+                ..orbit_static_server::StaticServerConfig::default()
+            }),
+            bot_gateway: BotGateway::new(),
+        }
+    }
+
     pub async fn all_providers(&self) -> orbit_core::Result<Vec<Provider>> {
         let mut list: Vec<Provider> = self
             .ccswitch_records

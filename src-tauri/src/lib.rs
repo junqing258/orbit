@@ -2,7 +2,8 @@ mod native_commands;
 
 use std::sync::Arc;
 
-use orbit_app::{bot, commands, composer_catalog, state::AppState, static_server, EventSink};
+use orbit_app::state::AppState;
+use orbit_app::EventSink;
 use tauri::{AppHandle, Emitter, Manager};
 use tracing_subscriber::EnvFilter;
 
@@ -15,6 +16,53 @@ impl EventSink for TauriEventSink {
     }
 }
 
+// TEMP-STEP2: 过渡期的 Tauri 命令。前端把参数放在 `args` 里传入，
+// 这里统一转给 orbit_app::dispatch。第 4 步前端改用 HTTP 后删除。
+macro_rules! orbit_commands {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[tauri::command]
+            async fn $name(
+                state: tauri::State<'_, Arc<AppState>>,
+                args: serde_json::Value,
+            ) -> Result<serde_json::Value, String> {
+                orbit_app::dispatch(&state, stringify!($name), args)
+                    .await
+                    .unwrap_or_else(|| Err(format!("未知命令: {}", stringify!($name))))
+            }
+        )*
+
+        /// 把全部命令（含两个原生命令）注册到桌面壳。
+        fn register_commands<R: tauri::Runtime>(
+            builder: tauri::Builder<R>,
+        ) -> tauri::Builder<R> {
+            builder.invoke_handler(tauri::generate_handler![
+                native_commands::file_open,
+                native_commands::file_action,
+                $($name),*
+            ])
+        }
+    };
+}
+
+orbit_commands! {
+    workspace_list, workspace_add, workspace_rename, workspace_remove,
+    workspace_search_files, slash_commands_list,
+    session_list, session_create, session_fork, session_rename, session_archive,
+    session_delete, session_get_messages, session_suggest_next_step,
+    provider_list, provider_refresh, provider_set_default, ccswitch_open,
+    provider_test, provider_list_models,
+    agent_send_turn, agent_interrupt_turn, agent_respond_approval,
+    runtime_list, request_route_list, runtime_stop,
+    diff_workspace_status, workspace_git_branch, diff_get_file_hunks,
+    settings_get, settings_update, codex_detect,
+    static_server_status, static_server_restart, static_site_list,
+    static_site_publish_path, static_site_delete, static_site_clear,
+    bot_channel_list, bot_wechat_qr_start, bot_wechat_qr_cancel,
+    bot_channel_update, bot_channel_connect, bot_channel_disconnect,
+    bot_channel_unbind, bot_message_logs, bot_bindings_list,
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -23,7 +71,7 @@ pub fn run() {
         )
         .try_init();
 
-    tauri::Builder::default()
+    register_commands(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
@@ -39,57 +87,6 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            native_commands::file_open,
-            native_commands::file_action,
-            commands::workspace_list,
-            commands::workspace_add,
-            commands::workspace_rename,
-            commands::workspace_remove,
-            composer_catalog::workspace_search_files,
-            composer_catalog::slash_commands_list,
-            commands::session_list,
-            commands::session_create,
-            commands::session_fork,
-            commands::session_rename,
-            commands::session_archive,
-            commands::session_delete,
-            commands::session_get_messages,
-            commands::session_suggest_next_step,
-            commands::provider_list,
-            commands::provider_refresh,
-            commands::provider_set_default,
-            commands::ccswitch_open,
-            commands::provider_test,
-            commands::provider_list_models,
-            commands::agent_send_turn,
-            commands::agent_interrupt_turn,
-            commands::agent_respond_approval,
-            commands::runtime_list,
-            commands::request_route_list,
-            commands::runtime_stop,
-            commands::diff_workspace_status,
-            commands::workspace_git_branch,
-            commands::diff_get_file_hunks,
-            commands::settings_get,
-            commands::settings_update,
-            commands::codex_detect,
-            static_server::static_server_status,
-            static_server::static_server_restart,
-            static_server::static_site_list,
-            static_server::static_site_publish_path,
-            static_server::static_site_delete,
-            static_server::static_site_clear,
-            bot::bot_channel_list,
-            bot::bot_wechat_qr_start,
-            bot::bot_wechat_qr_cancel,
-            bot::bot_channel_update,
-            bot::bot_channel_connect,
-            bot::bot_channel_disconnect,
-            bot::bot_channel_unbind,
-            bot::bot_message_logs,
-            bot::bot_bindings_list,
-        ])
         .build(tauri::generate_context!())
         .expect("error while building Orbit desktop application")
         .run(move |app_handle, event| {

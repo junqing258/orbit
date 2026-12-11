@@ -73,7 +73,7 @@ pub struct InterruptTurnOutput {
 
 /// 创建原生的 Codex 分支，并原子地仅缓存所选轮次及之前的历史记录。
 pub async fn fork_session(
-    state: &Arc<AppState>, session_id: &str, message_id: &str,
+    state: &AppState, session_id: &str, message_id: &str,
 ) -> ServiceResult<orbit_core::Session> {
     let source = state.db.get_session(session_id).map_err(map_err)?.ok_or("未找到会话")?;
     if matches!(source.status, SessionStatus::Running | SessionStatus::WaitingApproval) ||
@@ -117,7 +117,7 @@ pub async fn fork_session(
     Ok(fork)
 }
 
-/// 轮次编排的核心逻辑，由桌面端的 Tauri 命令和外部 IM Bot 网关共用。
+/// 轮次编排的核心逻辑，由界面命令和外部 IM Bot 网关共用。
 pub async fn send_turn(
     state: &Arc<AppState>,
     input: SendTurnInput,
@@ -575,7 +575,7 @@ pub async fn send_turn(
 }
 
 pub async fn interrupt_turn(
-    state: &Arc<AppState>,
+    state: &AppState,
     session_id: &str,
 ) -> ServiceResult<InterruptTurnOutput> {
     let tasks = state.active_tasks_by_session.read().await;
@@ -603,7 +603,7 @@ pub async fn interrupt_turn(
 }
 
 pub async fn respond_approval(
-    state: &Arc<AppState>,
+    state: &AppState,
     runtime_id: &str,
     approval_id: &str,
     decision: ApprovalDecisionKind,

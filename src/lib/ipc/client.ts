@@ -47,7 +47,9 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   if (!isTauriRuntime()) {
     throw new Error("当前在纯浏览器预览模式，请通过 `pnpm tauri:dev` 启动完整桌面能力。");
   }
-  return invoke<T>(cmd, args);
+  // TEMP-STEP2: 业务命令统一接收 `args`，两个原生命令仍保留原参数形状。
+  const payload = cmd === "file_open" || cmd === "file_action" ? args : { args: args ?? {} };
+  return invoke<T>(cmd, payload);
 }
 
 export const ipc = {

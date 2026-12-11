@@ -25,7 +25,6 @@ use orbit_storage::{BotChannelRecord, BotMessageLogRecord, BotSessionBinding, Cr
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::task::JoinHandle;
-use tauri::State;
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info, warn};
 
@@ -2220,25 +2219,27 @@ async fn send_text_with_ctx(
     res
 }
 
-// ---- Tauri 命令 ----
+// ---- 界面命令 ----
 
-#[tauri::command]
-pub async fn bot_channel_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<BotChannelView>> {
+pub async fn bot_channel_list(state: &AppState) -> CmdResult<Vec<BotChannelView>> {
     let _ = ensure_default_wechat_channel(&state.db).map_err(map_err)?;
     let channels = state.db.list_bot_channels().map_err(map_err)?;
     let mut views = Vec::with_capacity(channels.len());
     for ch in channels {
-        views.push(build_channel_view(&state, ch).await);
+        views.push(build_channel_view(state, ch).await);
     }
     Ok(views)
 }
 
-#[tauri::command]
-pub async fn bot_wechat_qr_start(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotWechatQrStartArgs {
     channel_id: Option<String>,
     base_url: Option<String>,
-) -> CmdResult<QrCodeStartPayload> {
+}
+
+pub async fn bot_wechat_qr_start(state: &Arc<AppState>, args: BotWechatQrStartArgs) -> CmdResult<QrCodeStartPayload> {
+    let BotWechatQrStartArgs { channel_id, base_url } = args;
     let default_ch = ensure_default_wechat_channel(&state.db).map_err(map_err)?;
     let cid = channel_id.unwrap_or(default_ch.id);
     let channel = state
@@ -2265,7 +2266,7 @@ pub async fn bot_wechat_qr_start(
 
     let login_session_id = payload.login_session_id.clone();
     let qrcode = payload.qrcode.clone();
-    let state_poll = state.inner().clone();
+    let state_poll = state.clone();
     let cid_poll = cid.clone();
     let base_poll = effective_base.clone();
 
@@ -2395,10 +2396,7 @@ pub async fn bot_wechat_qr_start(
     Ok(payload)
 }
 
-#[tauri::command]
-pub async fn bot_wechat_qr_cancel(
-    state: State<'_, Arc<AppState>>,
-) -> CmdResult<()> {
+pub async fn bot_wechat_qr_cancel(state: &AppState) -> CmdResult<()> {
     if let Some((login_session_id, handle)) = state.bot_gateway.qr_login_task.lock().await.take() {
         handle.abort();
         state.emit(
@@ -2413,11 +2411,14 @@ pub async fn bot_wechat_qr_cancel(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn bot_channel_update(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotChannelUpdateArgs {
     input: BotChannelUpdateInput,
-) -> CmdResult<BotChannelView> {
+}
+
+pub async fn bot_channel_update(state: &Arc<AppState>, args: BotChannelUpdateArgs) -> CmdResult<BotChannelView> {
+    let BotChannelUpdateArgs { input } = args;
     let mut rec = state
         .db
         .get_bot_channel(&input.channel_id)
@@ -2450,21 +2451,24 @@ pub async fn bot_channel_update(
     rec.updated_at = Utc::now().timestamp_millis();
     state.db.upsert_bot_channel(&rec).map_err(map_err)?;
 
-    let has_token = resolve_channel_token(&state, &rec).is_some();
+    let has_token = resolve_channel_token(state, &rec).is_some();
     if rec.enabled && has_token {
-        let _ = start_channel_loop(state.inner().clone(), &rec.id).await;
+        let _ = start_channel_loop(state.clone(), &rec.id).await;
     } else if !rec.enabled {
-        stop_channel_loop(state.inner(), &rec.id).await;
+        stop_channel_loop(state, &rec.id).await;
     }
 
-    Ok(build_channel_view(&state, rec).await)
+    Ok(build_channel_view(state, rec).await)
 }
 
-#[tauri::command]
-pub async fn bot_channel_connect(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotChannelConnectArgs {
     channel_id: String,
-) -> CmdResult<BotChannelView> {
+}
+
+pub async fn bot_channel_connect(state: &Arc<AppState>, args: BotChannelConnectArgs) -> CmdResult<BotChannelView> {
+    let BotChannelConnectArgs { channel_id } = args;
     let mut rec = state
         .db
         .get_bot_channel(&channel_id)
@@ -2474,15 +2478,18 @@ pub async fn bot_channel_connect(
     rec.updated_at = Utc::now().timestamp_millis();
     state.db.upsert_bot_channel(&rec).map_err(map_err)?;
 
-    start_channel_loop(state.inner().clone(), &channel_id).await?;
-    Ok(build_channel_view(&state, rec).await)
+    start_channel_loop(state.clone(), &channel_id).await?;
+    Ok(build_channel_view(state, rec).await)
 }
 
-#[tauri::command]
-pub async fn bot_channel_disconnect(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotChannelDisconnectArgs {
     channel_id: String,
-) -> CmdResult<BotChannelView> {
+}
+
+pub async fn bot_channel_disconnect(state: &Arc<AppState>, args: BotChannelDisconnectArgs) -> CmdResult<BotChannelView> {
+    let BotChannelDisconnectArgs { channel_id } = args;
     let mut rec = state
         .db
         .get_bot_channel(&channel_id)
@@ -2492,16 +2499,19 @@ pub async fn bot_channel_disconnect(
     rec.updated_at = Utc::now().timestamp_millis();
     state.db.upsert_bot_channel(&rec).map_err(map_err)?;
 
-    stop_channel_loop(state.inner(), &channel_id).await;
-    Ok(build_channel_view(&state, rec).await)
+    stop_channel_loop(state, &channel_id).await;
+    Ok(build_channel_view(state, rec).await)
 }
 
-#[tauri::command]
-pub async fn bot_channel_unbind(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotChannelUnbindArgs {
     channel_id: String,
-) -> CmdResult<BotChannelView> {
-    stop_channel_loop(state.inner(), &channel_id).await;
+}
+
+pub async fn bot_channel_unbind(state: &Arc<AppState>, args: BotChannelUnbindArgs) -> CmdResult<BotChannelView> {
+    let BotChannelUnbindArgs { channel_id } = args;
+    stop_channel_loop(state, &channel_id).await;
 
     let mut rec = state
         .db
@@ -2527,27 +2537,29 @@ pub async fn bot_channel_unbind(
         .map_err(map_err)?;
     state
         .bot_gateway
-        .set_runtime_state(state.inner(), &channel_id, BotConnectionStatus::Unbound, None, false)
+        .set_runtime_state(state, &channel_id, BotConnectionStatus::Unbound, None, false)
         .await;
     state.emit("bot:bindings_changed", json!({}));
 
-    Ok(build_channel_view(&state, rec).await)
+    Ok(build_channel_view(state, rec).await)
 }
 
-#[tauri::command]
-pub fn bot_message_logs(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMessageLogsArgs {
     channel_id: String,
     limit: Option<usize>,
-) -> CmdResult<Vec<BotMessageLogRecord>> {
+}
+
+pub async fn bot_message_logs(state: &AppState, args: BotMessageLogsArgs) -> CmdResult<Vec<BotMessageLogRecord>> {
+    let BotMessageLogsArgs { channel_id, limit } = args;
     state
         .db
         .list_bot_message_logs(&channel_id, limit.unwrap_or(50))
         .map_err(map_err)
 }
 
-#[tauri::command]
-pub fn bot_bindings_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<BotSessionBinding>> {
+pub async fn bot_bindings_list(state: &AppState) -> CmdResult<Vec<BotSessionBinding>> {
     state.db.list_all_bot_bindings().map_err(map_err)
 }
 

@@ -161,6 +161,10 @@ export async function installOrbitTauriE2E(
       cmd: string,
       args: Record<string, unknown> = {},
     ): Promise<unknown> {
+      // TEMP-STEP2: 与桌面壳的过渡期命令包装保持一致，第 4 步切换真实后端后删除。
+      if (cmd !== "file_open" && cmd !== "file_action" && !cmd.startsWith("plugin:")) {
+        args = (args.args as Record<string, unknown> | undefined) ?? {};
+      }
       commandLog.push({ cmd, args });
 
       switch (cmd) {

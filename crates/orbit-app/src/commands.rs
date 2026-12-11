@@ -16,7 +16,6 @@ use orbit_provider_ccswitch::{
 use orbit_runtime_codex::{detect_codex_binary, CodexBinaryInfo};
 use serde::Serialize;
 use serde_json::json;
-use tauri::State;
 
 use crate::agent_service::{self, InterruptTurnOutput, SendTurnInput, SendTurnOutput};
 use crate::state::AppState;
@@ -43,17 +42,19 @@ pub fn resolve_message_file(path: &str, root: Option<&Path>, home: &Path) -> Cmd
 
 // ---- 项目 ----
 
-#[tauri::command]
-pub fn workspace_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<Workspace>> {
+pub async fn workspace_list(state: &AppState) -> CmdResult<Vec<Workspace>> {
     state.db.list_workspaces().map_err(map_err)
 }
 
-#[tauri::command]
-pub fn workspace_add(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceAddArgs {
     root_path: String,
     name: Option<String>,
-) -> CmdResult<Workspace> {
+}
+
+pub async fn workspace_add(state: &AppState, args: WorkspaceAddArgs) -> CmdResult<Workspace> {
+    let WorkspaceAddArgs { root_path, name } = args;
     let trimmed = root_path.trim();
     if trimmed.is_empty() {
         return Err("项目路径不能为空".into());
@@ -73,43 +74,58 @@ pub fn workspace_add(
         .map_err(map_err)
 }
 
-#[tauri::command]
-pub fn workspace_rename(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRenameArgs {
     id: String,
     name: String,
-) -> CmdResult<()> {
+}
+
+pub async fn workspace_rename(state: &AppState, args: WorkspaceRenameArgs) -> CmdResult<()> {
+    let WorkspaceRenameArgs { id, name } = args;
     state.db.rename_workspace(&id, name.trim()).map_err(map_err)
 }
 
-#[tauri::command]
-pub fn workspace_remove(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRemoveArgs {
+    id: String,
+}
+
+pub async fn workspace_remove(state: &AppState, args: WorkspaceRemoveArgs) -> CmdResult<()> {
+    let WorkspaceRemoveArgs { id } = args;
     state.db.remove_workspace(&id).map_err(map_err)
 }
 
 // ---- 会话 ----
 
-#[tauri::command]
-pub fn session_list(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionListArgs {
     workspace_id: String,
     include_archived: Option<bool>,
-) -> CmdResult<Vec<Session>> {
+}
+
+pub async fn session_list(state: &AppState, args: SessionListArgs) -> CmdResult<Vec<Session>> {
+    let SessionListArgs { workspace_id, include_archived } = args;
     state
         .db
         .list_sessions(&workspace_id, include_archived.unwrap_or(false))
         .map_err(map_err)
 }
 
-#[tauri::command]
-pub async fn session_create(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCreateArgs {
     workspace_id: String,
     title: Option<String>,
     provider_id: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<String>,
-) -> CmdResult<Session> {
+}
+
+pub async fn session_create(state: &AppState, args: SessionCreateArgs) -> CmdResult<Session> {
+    let SessionCreateArgs { workspace_id, title, provider_id, model, reasoning_effort } = args;
     let settings = state.db.load_settings().map_err(map_err)?;
     let chosen_provider = provider_id.or(settings.default_provider_id);
     let provider = match chosen_provider.as_deref() {
@@ -153,19 +169,26 @@ fn new_session_model(
     })
 }
 
-#[tauri::command]
-pub async fn session_fork(
-    state: State<'_, Arc<AppState>>, session_id: String, message_id: String,
-) -> CmdResult<Session> {
-    agent_service::fork_session(state.inner(), &session_id, &message_id).await
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionForkArgs {
+    session_id: String, message_id: String,
 }
 
-#[tauri::command]
-pub fn session_rename(
-    state: State<'_, Arc<AppState>>,
+pub async fn session_fork(state: &AppState, args: SessionForkArgs) -> CmdResult<Session> {
+    let SessionForkArgs { session_id, message_id } = args;
+    agent_service::fork_session(state, &session_id, &message_id).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRenameArgs {
     session_id: String,
     title: String,
-) -> CmdResult<Session> {
+}
+
+pub async fn session_rename(state: &AppState, args: SessionRenameArgs) -> CmdResult<Session> {
+    let SessionRenameArgs { session_id, title } = args;
     state
         .db
         .rename_session(&session_id, title.trim())
@@ -174,30 +197,42 @@ pub fn session_rename(
         .ok_or_else(|| "未找到会话".to_string())
 }
 
-#[tauri::command]
-pub fn session_archive(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionArchiveArgs {
     session_id: String,
     archived: bool,
-) -> CmdResult<()> {
+}
+
+pub async fn session_archive(state: &AppState, args: SessionArchiveArgs) -> CmdResult<()> {
+    let SessionArchiveArgs { session_id, archived } = args;
     state
         .db
         .archive_session(&session_id, archived)
         .map_err(map_err)
 }
 
-#[tauri::command]
-pub fn session_delete(state: State<'_, Arc<AppState>>, session_id: String) -> CmdResult<()> {
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDeleteArgs {
+    session_id: String,
+}
+
+pub async fn session_delete(state: &AppState, args: SessionDeleteArgs) -> CmdResult<()> {
+    let SessionDeleteArgs { session_id } = args;
     state.db.delete_session(&session_id).map_err(map_err)
 }
 
-#[tauri::command]
-pub fn session_get_messages(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionGetMessagesArgs {
     session_id: String,
     after_seq: Option<i64>,
     limit: Option<usize>,
-) -> CmdResult<Vec<MessageItem>> {
+}
+
+pub async fn session_get_messages(state: &AppState, args: SessionGetMessagesArgs) -> CmdResult<Vec<MessageItem>> {
+    let SessionGetMessagesArgs { session_id, after_seq, limit } = args;
     state
         .db
         .list_messages(&session_id, after_seq, limit.unwrap_or(200))
@@ -211,12 +246,15 @@ pub struct SuggestionContext {
 }
 
 /// 一次不使用工具的 Responses 请求：不会启动 Agent 轮次，也不会修改会话内容。
-#[tauri::command]
-pub async fn session_suggest_next_step(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSuggestNextStepArgs {
     session_id: String,
     context: Vec<SuggestionContext>,
-) -> CmdResult<Option<String>> {
+}
+
+pub async fn session_suggest_next_step(state: &AppState, args: SessionSuggestNextStepArgs) -> CmdResult<Option<String>> {
+    let SessionSuggestNextStepArgs { session_id, context } = args;
     let session = state.db.get_session(&session_id).map_err(map_err)?
         .ok_or("未找到会话")?;
     if session.is_archived || session.status != orbit_core::SessionStatus::Idle {
@@ -294,8 +332,7 @@ pub struct ProviderListPayload {
     pub default_provider_id: Option<String>,
 }
 
-#[tauri::command]
-pub async fn provider_list(state: State<'_, Arc<AppState>>) -> CmdResult<ProviderListPayload> {
+pub async fn provider_list(state: &AppState) -> CmdResult<ProviderListPayload> {
     let providers = state.all_providers().await.map_err(map_err)?;
     let ccswitch_status = state.ccswitch_status.read().await.clone();
     let settings = state.db.load_settings().map_err(map_err)?;
@@ -306,10 +343,7 @@ pub async fn provider_list(state: State<'_, Arc<AppState>>) -> CmdResult<Provide
     })
 }
 
-#[tauri::command]
-pub async fn provider_refresh(
-    state: State<'_, Arc<AppState>>,
-) -> CmdResult<ProviderListPayload> {
+pub async fn provider_refresh(state: &AppState) -> CmdResult<ProviderListPayload> {
     let loaded = load_ccswitch_codex_providers();
     *state.ccswitch_status.write().await = loaded.status.clone();
     *state.ccswitch_records.write().await = loaded.records;
@@ -331,27 +365,32 @@ pub async fn provider_refresh(
     })
 }
 
-#[tauri::command]
-pub fn provider_set_default(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSetDefaultArgs {
     provider_id: Option<String>,
-) -> CmdResult<AppSettings> {
+}
+
+pub async fn provider_set_default(state: &AppState, args: ProviderSetDefaultArgs) -> CmdResult<AppSettings> {
+    let ProviderSetDefaultArgs { provider_id } = args;
     let mut settings = state.db.load_settings().map_err(map_err)?;
     settings.default_provider_id = provider_id;
     state.db.save_settings(&settings).map_err(map_err)?;
     Ok(settings)
 }
 
-#[tauri::command]
-pub async fn ccswitch_open() -> CmdResult<()> {
+pub async fn ccswitch_open(_state: &AppState) -> CmdResult<()> {
     crate::ccswitch::open().await
 }
 
-#[tauri::command]
-pub async fn provider_test(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderTestArgs {
     provider_id: String,
-) -> CmdResult<ProviderTestResult> {
+}
+
+pub async fn provider_test(state: &AppState, args: ProviderTestArgs) -> CmdResult<ProviderTestResult> {
+    let ProviderTestArgs { provider_id } = args;
     let Some((provider, secret)) = state
         .resolve_provider_with_secret(&provider_id)
         .await
@@ -363,11 +402,14 @@ pub async fn provider_test(
     Ok(test_provider_connection(&provider.base_url, secret.as_deref()).await)
 }
 
-#[tauri::command]
-pub async fn provider_list_models(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderListModelsArgs {
     provider_id: Option<String>,
-) -> CmdResult<Vec<ProviderModel>> {
+}
+
+pub async fn provider_list_models(state: &AppState, args: ProviderListModelsArgs) -> CmdResult<Vec<ProviderModel>> {
+    let ProviderListModelsArgs { provider_id } = args;
     let Some(pid) = provider_id.filter(|s| !s.trim().is_empty() && s != "default") else {
         return Ok(load_default_env_codex_models());
     };
@@ -430,47 +472,64 @@ pub async fn provider_list_models(
 
 // ---- Agent 运行时执行 ----
 
-#[tauri::command]
-pub async fn agent_send_turn(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSendTurnArgs {
     input: SendTurnInput,
-) -> CmdResult<SendTurnOutput> {
-    agent_service::send_turn(state.inner(), input, false).await
 }
 
-#[tauri::command]
-pub async fn agent_interrupt_turn(
-    state: State<'_, Arc<AppState>>,
+pub async fn agent_send_turn(state: &Arc<AppState>, args: AgentSendTurnArgs) -> CmdResult<SendTurnOutput> {
+    let AgentSendTurnArgs { input } = args;
+    agent_service::send_turn(state, input, false).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInterruptTurnArgs {
     session_id: String,
-) -> CmdResult<InterruptTurnOutput> {
-    agent_service::interrupt_turn(state.inner(), &session_id).await
 }
 
-#[tauri::command]
-pub async fn agent_respond_approval(
-    state: State<'_, Arc<AppState>>,
+pub async fn agent_interrupt_turn(state: &AppState, args: AgentInterruptTurnArgs) -> CmdResult<InterruptTurnOutput> {
+    let AgentInterruptTurnArgs { session_id } = args;
+    agent_service::interrupt_turn(state, &session_id).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRespondApprovalArgs {
     runtime_id: String,
     approval_id: String,
     decision: ApprovalDecisionKind,
-) -> CmdResult<()> {
-    agent_service::respond_approval(state.inner(), &runtime_id, &approval_id, decision).await
 }
 
-#[tauri::command]
-pub async fn runtime_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<RuntimeInfo>> {
+pub async fn agent_respond_approval(state: &AppState, args: AgentRespondApprovalArgs) -> CmdResult<()> {
+    let AgentRespondApprovalArgs { runtime_id, approval_id, decision } = args;
+    agent_service::respond_approval(state, &runtime_id, &approval_id, decision).await
+}
+
+pub async fn runtime_list(state: &AppState) -> CmdResult<Vec<RuntimeInfo>> {
     Ok(state.runtime_pool.list().await)
 }
 
-#[tauri::command]
-pub async fn request_route_list(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestRouteListArgs {
     session_id: Option<String>,
-) -> CmdResult<Vec<orbit_runtime_codex::RequestRouteDiagnostic>> {
+}
+
+pub async fn request_route_list(state: &AppState, args: RequestRouteListArgs) -> CmdResult<Vec<orbit_runtime_codex::RequestRouteDiagnostic>> {
+    let RequestRouteListArgs { session_id } = args;
     Ok(state.codex_adapter.request_diagnostics(session_id.as_deref()).await)
 }
 
-#[tauri::command]
-pub async fn runtime_stop(state: State<'_, Arc<AppState>>, runtime_id: String) -> CmdResult<()> {
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeStopArgs {
+    runtime_id: String,
+}
+
+pub async fn runtime_stop(state: &AppState, args: RuntimeStopArgs) -> CmdResult<()> {
+    let RuntimeStopArgs { runtime_id } = args;
     state.codex_adapter.stop(&runtime_id).await.map_err(map_err)?;
     state.runtime_pool.remove(&runtime_id).await;
     state
@@ -481,11 +540,14 @@ pub async fn runtime_stop(state: State<'_, Arc<AppState>>, runtime_id: String) -
     Ok(())
 }
 
-#[tauri::command]
-pub async fn workspace_git_branch(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitBranchArgs {
     workspace_id: String,
-) -> CmdResult<Option<String>> {
+}
+
+pub async fn workspace_git_branch(state: &AppState, args: WorkspaceGitBranchArgs) -> CmdResult<Option<String>> {
+    let WorkspaceGitBranchArgs { workspace_id } = args;
     let ws = state.db.get_workspace(&workspace_id).map_err(map_err)?
         .ok_or_else(|| format!("未找到项目: {workspace_id}"))?;
     let output = tokio::process::Command::new("git")
@@ -502,11 +564,14 @@ pub async fn workspace_git_branch(
 
 // ---- Git 与差异对比 ----
 
-#[tauri::command]
-pub async fn diff_workspace_status(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffWorkspaceStatusArgs {
     workspace_id: String,
-) -> CmdResult<Vec<WorkingTreeEntry>> {
+}
+
+pub async fn diff_workspace_status(state: &AppState, args: DiffWorkspaceStatusArgs) -> CmdResult<Vec<WorkingTreeEntry>> {
+    let DiffWorkspaceStatusArgs { workspace_id } = args;
     let ws = state
         .db
         .get_workspace(&workspace_id)
@@ -517,12 +582,15 @@ pub async fn diff_workspace_status(
         .map_err(map_err)
 }
 
-#[tauri::command]
-pub async fn diff_get_file_hunks(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffGetFileHunksArgs {
     workspace_id: String,
     rel_path: String,
-) -> CmdResult<StructuredFileDiff> {
+}
+
+pub async fn diff_get_file_hunks(state: &AppState, args: DiffGetFileHunksArgs) -> CmdResult<StructuredFileDiff> {
+    let DiffGetFileHunksArgs { workspace_id, rel_path } = args;
     let ws = state
         .db
         .get_workspace(&workspace_id)
@@ -541,16 +609,18 @@ pub async fn diff_get_file_hunks(
 
 // ---- 设置与诊断 ----
 
-#[tauri::command]
-pub fn settings_get(state: State<'_, Arc<AppState>>) -> CmdResult<AppSettings> {
+pub async fn settings_get(state: &AppState) -> CmdResult<AppSettings> {
     state.db.load_settings().map_err(map_err)
 }
 
-#[tauri::command]
-pub async fn settings_update(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsUpdateArgs {
     settings: AppSettings,
-) -> CmdResult<AppSettings> {
+}
+
+pub async fn settings_update(state: &AppState, args: SettingsUpdateArgs) -> CmdResult<AppSettings> {
+    let SettingsUpdateArgs { settings } = args;
     let previous = state.db.load_settings().map_err(map_err)?;
     state.db.save_settings(&settings).map_err(map_err)?;
     if previous.static_server != settings.static_server {
@@ -563,11 +633,14 @@ pub async fn settings_update(
     Ok(settings)
 }
 
-#[tauri::command]
-pub async fn codex_detect(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexDetectArgs {
     custom_path: Option<String>,
-) -> CmdResult<CodexBinaryInfo> {
+}
+
+pub async fn codex_detect(state: &AppState, args: CodexDetectArgs) -> CmdResult<CodexBinaryInfo> {
+    let CodexDetectArgs { custom_path } = args;
     let effective = match custom_path {
         Some(p) => Some(p),
         None => state.db.load_settings().map_err(map_err)?.codex_path,

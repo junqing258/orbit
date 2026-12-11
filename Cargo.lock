@@ -2816,30 +2816,14 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 name = "orbit"
 version = "0.0.1"
 dependencies = [
- "axum",
- "chrono",
- "dirs 5.0.1",
- "notify",
  "orbit-app",
- "orbit-bot",
- "orbit-core",
- "orbit-git",
- "orbit-provider-ccswitch",
- "orbit-runtime-codex",
- "orbit-static-server",
- "orbit-storage",
- "reqwest 0.12.28",
- "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tokio",
- "tracing",
  "tracing-subscriber",
- "url",
- "uuid",
 ]
 
 [[package]]
@@ -2860,9 +2844,6 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "tauri",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
  "tokio",
  "tracing",
  "url",

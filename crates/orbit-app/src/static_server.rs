@@ -1,9 +1,7 @@
 use std::path::Path;
-use std::sync::Arc;
 
 use orbit_core::StaticServerSettings;
 use orbit_static_server::{StaticServerConfig, StaticServerStatus, StaticSiteEntry};
-use tauri::State;
 
 use crate::commands::resolve_message_file;
 use crate::state::AppState;
@@ -25,17 +23,11 @@ pub fn to_server_config(settings: &StaticServerSettings) -> StaticServerConfig {
     }
 }
 
-#[tauri::command]
-pub async fn static_server_status(
-    state: State<'_, Arc<AppState>>,
-) -> CmdResult<StaticServerStatus> {
+pub async fn static_server_status(state: &AppState) -> CmdResult<StaticServerStatus> {
     Ok(state.static_server.status().await)
 }
 
-#[tauri::command]
-pub async fn static_server_restart(
-    state: State<'_, Arc<AppState>>,
-) -> CmdResult<StaticServerStatus> {
+pub async fn static_server_restart(state: &AppState) -> CmdResult<StaticServerStatus> {
     let settings = state.db.load_settings().map_err(map_err)?;
     let status = state
         .static_server
@@ -45,19 +37,19 @@ pub async fn static_server_restart(
     Ok(status)
 }
 
-#[tauri::command]
-pub async fn static_site_list(
-    state: State<'_, Arc<AppState>>,
-) -> CmdResult<Vec<StaticSiteEntry>> {
+pub async fn static_site_list(state: &AppState) -> CmdResult<Vec<StaticSiteEntry>> {
     state.static_server.list_sites().await.map_err(map_err)
 }
 
-#[tauri::command]
-pub async fn static_site_publish_path(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticSitePublishPathArgs {
     path: String,
     workspace_id: Option<String>,
-) -> CmdResult<StaticSiteEntry> {
+}
+
+pub async fn static_site_publish_path(state: &AppState, args: StaticSitePublishPathArgs) -> CmdResult<StaticSiteEntry> {
+    let StaticSitePublishPathArgs { path, workspace_id } = args;
     let workspace = workspace_id
         .as_deref()
         .map(|id| state.db.get_workspace(id))
@@ -85,15 +77,17 @@ pub async fn static_site_publish_path(
     Ok(entry)
 }
 
-#[tauri::command]
-pub async fn static_site_delete(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticSiteDeleteArgs {
     slug: String,
-) -> CmdResult<()> {
+}
+
+pub async fn static_site_delete(state: &AppState, args: StaticSiteDeleteArgs) -> CmdResult<()> {
+    let StaticSiteDeleteArgs { slug } = args;
     state.static_server.delete_site(&slug).await.map_err(map_err)
 }
 
-#[tauri::command]
-pub async fn static_site_clear(state: State<'_, Arc<AppState>>) -> CmdResult<usize> {
+pub async fn static_site_clear(state: &AppState) -> CmdResult<usize> {
     state.static_server.clear_sites().await.map_err(map_err)
 }

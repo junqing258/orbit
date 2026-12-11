@@ -1,9 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
 use tokio::process::Command;
 
 use crate::state::AppState;
@@ -484,13 +482,16 @@ pub(crate) fn discover_custom_slash_commands(
     commands
 }
 
-#[tauri::command]
-pub async fn workspace_search_files(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSearchFilesArgs {
     workspace_id: String,
     query: String,
     limit: Option<usize>,
-) -> CmdResult<Vec<WorkspaceFileEntry>> {
+}
+
+pub async fn workspace_search_files(state: &AppState, args: WorkspaceSearchFilesArgs) -> CmdResult<Vec<WorkspaceFileEntry>> {
+    let WorkspaceSearchFilesArgs { workspace_id, query, limit } = args;
     let ws = state
         .db
         .get_workspace(&workspace_id)
@@ -500,11 +501,14 @@ pub async fn workspace_search_files(
     Ok(search_workspace_files_in_root(Path::new(&ws.root_path), &query, effective_limit).await)
 }
 
-#[tauri::command]
-pub async fn slash_commands_list(
-    state: State<'_, Arc<AppState>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashCommandsListArgs {
     workspace_id: Option<String>,
-) -> CmdResult<Vec<CustomSlashCommand>> {
+}
+
+pub async fn slash_commands_list(state: &AppState, args: SlashCommandsListArgs) -> CmdResult<Vec<CustomSlashCommand>> {
+    let SlashCommandsListArgs { workspace_id } = args;
     let workspace_root = match workspace_id {
         Some(id) => state
             .db
