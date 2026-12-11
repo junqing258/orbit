@@ -267,6 +267,12 @@ export const ipc = {
           (e) => cb(e.payload),
         )
       : Promise.resolve(() => {}),
+  onSessionChanged: (cb: (payload: { workspaceId: string; deletedSessionId?: string }) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<{ workspaceId: string; deletedSessionId?: string }>("session:changed", (e) => cb(e.payload))
+      : Promise.resolve(() => {}),
+  onSessionSelected: (cb: (session: Session) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? listen<Session>("session:selected", e => cb(e.payload)) : Promise.resolve(() => {}),
   onSessionCreated: (cb: (session: Session) => void): Promise<UnlistenFn> =>
     isTauriRuntime()
       ? listen<Session>("session:created", (e) => cb(e.payload))

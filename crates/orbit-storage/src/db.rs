@@ -358,6 +358,18 @@ impl OrbitDb {
         Ok(())
     }
 
+    pub fn set_session_model(&self, session_id: &str, model: Option<&str>) -> Result<()> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE sessions SET model = ?1, updated_at = ?2 WHERE id = ?3",
+            params![model, Utc::now().timestamp_millis(), session_id],
+        ).map_err(map_sql_err)?;
+        if changed == 0 {
+            return Err(OrbitError::InvalidArgument("未找到会话".into()));
+        }
+        Ok(())
+    }
+
     pub fn rename_session(&self, session_id: &str, title: &str) -> Result<()> {
         let title = title.trim();
         if title.is_empty() {
@@ -927,6 +939,20 @@ mod tests {
         let page = db.list_messages(&sess.id, Some(1), 50).unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].id, m2.id);
+    }
+
+    #[test]
+    fn model_selection_is_isolated_and_can_restore_defaults() {
+        let db = OrbitDb::open_in_memory().unwrap();
+        let ws = db.add_workspace("Orbit", "/tmp/models").unwrap();
+        let first = db.create_session(&ws.id, "first", AgentType::Codex, None, None, None).unwrap();
+        let second = db.create_session(&ws.id, "second", AgentType::Codex, None, Some("original".into()), None).unwrap();
+        db.set_session_model(&first.id, Some("chosen")).unwrap();
+        assert_eq!(db.get_session(&first.id).unwrap().unwrap().model.as_deref(), Some("chosen"));
+        assert_eq!(db.get_session(&second.id).unwrap().unwrap().model.as_deref(), Some("original"));
+        db.set_session_model(&first.id, None).unwrap();
+        assert_eq!(db.get_session(&first.id).unwrap().unwrap().model, None);
+        assert!(db.set_session_model("missing", Some("model")).is_err());
     }
 
     #[test]

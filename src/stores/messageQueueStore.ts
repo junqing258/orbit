@@ -8,7 +8,7 @@ export interface QueuedMessage {
   id: string;
   prompt: string;
   providerId: string | null;
-  model: string;
+  model: string | null;
   reasoningEffort: string;
   approvalPolicy?: string | null;
   attachments?: TurnAttachment[];
@@ -52,7 +52,7 @@ interface MessageQueueState {
   handledTerminals: Record<string, boolean>;
   immediateSends: Record<string, ImmediateSend | undefined>;
   sendNow: (sessionId: string, id: string) => Promise<void>;
-  enqueue: (sessionId: string, input: Omit<QueuedMessage, "id">) => string;
+  enqueue: (sessionId: string, input: Omit<QueuedMessage, "id">, requestId?: string) => string;
   edit: (sessionId: string, id: string, prompt: string) => void;
   remove: (sessionId: string, id: string) => void;
   pause: (sessionId: string) => void;
@@ -235,8 +235,8 @@ export const useMessageQueueStore = create<MessageQueueState>((set, get) => ({
     }
   },
 
-  enqueue: (sessionId, input) => {
-    const id = crypto.randomUUID();
+  enqueue: (sessionId, input, requestId) => {
+    const id = requestId ?? crypto.randomUUID();
     const trimmed = input.prompt.trim();
     const attachments = input.attachments?.length ? input.attachments : undefined;
     if (!trimmed && !attachments) return id;

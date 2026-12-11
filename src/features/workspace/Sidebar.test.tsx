@@ -373,8 +373,9 @@ describe("Sidebar session list virtualization", () => {
 
     render(<Sidebar />);
 
-    // Pin "dove" so it moves above "Orbit"
-    await user.click(screen.getByRole("button", { name: "项目操作 dove" }));
+    // Right-click the project to open the same actions as the ellipsis menu.
+    await user.pointer({ target: screen.getByRole("button", { name: "dove" }), keys: "[MouseRight]" });
+    expect(screen.getByRole("button", { name: "dove" })).toHaveAttribute("aria-expanded", "true");
     await user.click(screen.getByRole("menuitem", { name: "置顶" }));
     expect(useWorkspaceStore.getState().pinnedWorkspaceIds).toEqual(["ws-2"]);
 

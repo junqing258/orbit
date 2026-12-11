@@ -109,8 +109,13 @@ const WorkspaceRow = memo(function WorkspaceRow({
   return (
     <div className={cn(!isFirst && "pt-2")}>
       <div
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setMenuOpen(true);
+        }}
         className={cn(
-          "group flex h-8 w-full items-center gap-0.5 rounded-xl pr-1 transition-colors duration-150",
+          "group flex h-8 w-full items-center gap-0.5 rounded-lg pr-1 transition-colors duration-150",
           menuOpen
             ? "bg-canvas/75 text-ink"
             : isActiveWorkspace
@@ -123,7 +128,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
           onClick={() => onToggleCollapse(workspace.id)}
           aria-expanded={!collapsed}
           title={workspace.rootPath}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl py-1.5 pl-2.5 pr-1 text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2.5 pr-1 text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
           {collapsed ? (
             <Folder
@@ -213,12 +218,12 @@ const SessionRow = memo(function SessionRow({
     <div
       onContextMenu={handleContextMenu}
       className={cn(
-        "flex h-8 w-full items-center rounded-full text-[13px] transition-colors duration-150",
+        "group flex h-8 w-full items-center rounded-lg text-[13px] transition-colors duration-150",
         active
-          ? "bg-canvas font-medium text-ink shadow-lift"
+          ? "bg-surface-pill/70 font-medium text-ink"
           : menuPoint
-            ? "bg-canvas/60 text-ink"
-            : "text-charcoal hover:bg-canvas/60 hover:text-ink",
+            ? "bg-surface-pill/45 text-ink"
+            : "text-graphite hover:bg-surface-pill/45 hover:text-ink",
       )}
     >
       <button
@@ -226,7 +231,7 @@ const SessionRow = memo(function SessionRow({
         onClick={() => onSelect(session)}
         title={session.title}
         aria-current={active ? "true" : undefined}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-full py-1.5 pl-8 pr-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-8 pr-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
         <span className="min-w-0 flex-1 truncate">{session.title}</span>
         {botBound && (

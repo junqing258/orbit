@@ -3,6 +3,7 @@ import type { RequestRouteDiagnostic } from "../../src/lib/ipc/types";
 
 export interface E2ESeedOptions {
   requestRoutes?: RequestRouteDiagnostic[];
+  sessionToolReply?: string;
   initialSessionStatus?: "idle" | "running" | "waiting_approval";
   /** Number of historical messages to pre-populate into the initial session (for virtual list testing). */
   seedMessageCount?: number;
@@ -455,7 +456,7 @@ export async function installOrbitTauriE2E(
               });
             }, 30);
           } else {
-            const chunks = [
+            const chunks = opts.sessionToolReply ? [opts.sessionToolReply] : [
               "### 诊断结果\n\n已分析项目结构，示例修复代码：\n\n",
               "```rust\nfn orbit_ready() -> bool {\n    true\n}\n```\n",
             ];

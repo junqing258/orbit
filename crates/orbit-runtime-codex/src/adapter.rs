@@ -27,6 +27,7 @@ struct RuntimeProcess {
     pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>>,
     pending_approvals: Arc<Mutex<HashMap<String, Value>>>,
     turn_threads: Arc<Mutex<HashMap<String, String>>>,
+    session_tool_configs: Mutex<HashMap<String, Value>>,
     next_rpc_id: AtomicI64,
     child: Arc<Mutex<Child>>,
     thread_routes: Mutex<HashMap<String, ThreadRoute>>,
@@ -212,6 +213,14 @@ impl CodexAppServerAdapter {
         rt.thread_routes.lock().await.insert(native_id.clone(),
             ThreadRoute::from_definition(provider, &definition, "thread_override"));
         Ok(native_id)
+    }
+
+    /// Attach process-local MCP config before starting/resuming a thread.
+    /// This supports existing native histories without replacing their context.
+    pub async fn configure_session_tools(&self, runtime_id: &str, session_key: &str, config: Value) -> Result<()> {
+        let rt = self.get_runtime(runtime_id).await?;
+        rt.session_tool_configs.lock().await.insert(session_key.to_string(), config);
+        Ok(())
     }
 
     pub async fn request_diagnostics(
@@ -425,6 +434,7 @@ impl AgentAdapter for CodexAppServerAdapter {
             pending: pending.clone(),
             pending_approvals: pending_approvals.clone(),
             turn_threads: turn_threads.clone(),
+            session_tool_configs: Mutex::new(HashMap::new()),
             next_rpc_id: AtomicI64::new(1),
             child: Arc::new(Mutex::new(child)),
             thread_routes: Mutex::new(HashMap::new()),
@@ -526,6 +536,7 @@ impl AgentAdapter for CodexAppServerAdapter {
                 &rt,
                 "initialize",
                 json!({
+                    "capabilities": { "experimentalApi": true },
                     "clientInfo": {
                         "name": "orbit",
                         "title": "Orbit Desktop",
@@ -599,6 +610,9 @@ impl AgentAdapter for CodexAppServerAdapter {
                 "model_catalog_json".to_string(),
                 json!(catalog.path_str()),
             );
+        }
+        if let Some(config) = rt.session_tool_configs.lock().await.get(&req.session_id).and_then(Value::as_object) {
+            config_map.extend(config.clone());
         }
         let mut start_params = json!({
             "cwd": req.cwd,
@@ -735,6 +749,9 @@ impl AgentAdapter for CodexAppServerAdapter {
                     json!(catalog.path_str()),
                 );
             }
+            if let Some(config) = rt.session_tool_configs.lock().await.get(native_session_id).and_then(Value::as_object) {
+                fork_config.extend(config.clone());
+            }
             let mut fork_params = json!({
                 "threadId": native_session_id,
                 "modelProvider": ORBIT_MODEL_PROVIDER,
@@ -781,6 +798,9 @@ impl AgentAdapter for CodexAppServerAdapter {
                 "model_catalog_json".to_string(),
                 json!(catalog.path_str()),
             );
+        }
+        if let Some(config) = rt.session_tool_configs.lock().await.get(native_session_id).and_then(Value::as_object) {
+            resume_config.extend(config.clone());
         }
         if !resume_config.is_empty() {
             params["config"] = Value::Object(resume_config);

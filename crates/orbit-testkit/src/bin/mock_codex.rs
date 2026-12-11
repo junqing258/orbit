@@ -94,7 +94,14 @@ fn main() {
                     }),
                 );
             }
+            "thread/read" => {
+                write_json(&stdout, &json!({"id": id, "result": {"thread": {"id": params["threadId"], "modelProvider": "orbit_session", "cwd": "/tmp"}}}));
+            }
             "thread/start" => {
+                if let Ok(expected) = std::env::var("MOCK_MCP_URL") {
+                    assert_eq!(params["config"]["mcp_servers.orbit_sessions"]["url"], expected);
+                    assert!(params.get("dynamicTools").is_none());
+                }
                 thread_counter += 1;
                 let tid = format!("thread-mock-{}-{thread_counter}", std::process::id());
                 if let Some(id) = id {
@@ -109,6 +116,9 @@ fn main() {
                 }
             }
             "thread/resume" => {
+                if let Ok(expected) = std::env::var("MOCK_MCP_URL") {
+                    assert_eq!(params["config"]["mcp_servers.orbit_sessions"]["url"], expected);
+                }
                 let tid = params
                     .get("threadId")
                     .and_then(Value::as_str)
@@ -158,6 +168,9 @@ fn main() {
             }
             "turn/start" => {
                 turn_counter += 1;
+                if params.pointer("/input/0/text").and_then(Value::as_str).is_some_and(|p| p.contains("[ONE_MODEL_TURN]")) {
+                    assert_eq!(turn_counter, 1, "normal chat must not run a classifier turn first");
+                }
                 interrupted.store(false, Ordering::SeqCst);
                 let thread_id = params
                     .get("threadId")
@@ -191,7 +204,6 @@ fn main() {
                 let waiter_ref = approval_waiter.clone();
                 std::thread::spawn(move || {
                     let item_id = format!("item-{turn_id}");
-
                     write_json(
                         &out_ref,
                         &json!({

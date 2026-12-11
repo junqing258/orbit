@@ -1,3 +1,6 @@
+mod tools;
+pub(crate) use tools::{configure as configure_session_tools, instructions as session_tool_instructions, finish_deletion as finish_tool_deletion};
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -59,6 +62,8 @@ pub struct BotGateway {
     qr_login_task: Arc<Mutex<Option<(String, JoinHandle<()>)>>>,
     active_bot_tasks: Arc<RwLock<HashMap<String, ActiveBotTask>>>,
     queued_prompts: Arc<RwLock<HashMap<String, Vec<QueuedBotPrompt>>>>,
+    tool_server: tokio::sync::OnceCell<tools::SessionToolServer>,
+    send_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl Default for BotGateway {
@@ -76,10 +81,21 @@ impl BotGateway {
             qr_login_task: Arc::new(Mutex::new(None)),
             active_bot_tasks: Arc::new(RwLock::new(HashMap::new())),
             queued_prompts: Arc::new(RwLock::new(HashMap::new())),
+            tool_server: tokio::sync::OnceCell::new(),
+            send_locks: Mutex::new(HashMap::new()),
         }
     }
 
+    pub(crate) async fn send_lock(&self, session_id: &str) -> Arc<Mutex<()>> {
+        self.send_locks.lock().await.entry(session_id.to_string()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+    }
+
+    pub(crate) async fn deletion_pending(&self, session_id: &str) -> bool {
+        match self.tool_server.get() { Some(server) => server.deletion_pending(session_id).await, None => false }
+    }
+
     pub async fn shutdown(&self) {
+        if let Some(server) = self.tool_server.get() { server.shutdown(); }
         if let Some((_, handle)) = self.qr_login_task.lock().await.take() {
             handle.abort();
         }
@@ -454,6 +470,7 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                                 .await;
                             }
                         }
+                        tools::drain_messages(&app, &state, &session_id, status).await;
                         continue;
                     };
 
@@ -526,6 +543,7 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                     )
                     .await;
 
+                    tools::drain_messages(&app, &state, &session_id, status).await;
                     // 任务正常完成后，取出队列中的下一条微信提示词继续发送。
                     if matches!(status, TaskStatus::Completed) {
                         let next_item = {
@@ -546,7 +564,7 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                             let app_c = app.clone();
                             let state_c = state.clone();
                             tauri::async_runtime::spawn(async move {
-                                dispatch_prompt_to_session(
+                                let _ = dispatch_prompt_to_session(
                                     &app_c,
                                     &state_c,
                                     &queued.channel_id,
@@ -1099,8 +1117,51 @@ async fn handle_inbound_message(
             )
             .await;
         }
+        BotCommand::RenameSession(_) | BotCommand::DeleteSession(_) => {
+            let current_ws_id = resolve_peer_workspace(state, &channel, existing_binding.as_ref()).map(|w| w.id);
+            let snapshots = collect_all_session_snapshots(state).await;
+            let chosen = match &cmd {
+                BotCommand::DeleteSession(Some(target)) => resolve_session_target(&snapshots, current_ws_id.as_deref(), target),
+                _ => existing_binding.as_ref().and_then(|b| snapshots.iter().find(|s| s.session.id == b.session_id)),
+            };
+            let reply = match chosen {
+                None => "未找到会话，请发送 /sessions 查看列表。".to_string(),
+                Some(snap) => {
+                    let session = &snap.session;
+                    let result = match &cmd {
+                        BotCommand::RenameSession(title) => state.db.rename_session(&session.id, title),
+                        _ => {
+                            if state.active_tasks_by_session.read().await.contains_key(&session.id)
+                                || state.pending_approvals_by_session.read().await.contains_key(&session.id) {
+                                let _ = send_text_with_ctx(app, state, &msg.channel_id, &msg.peer_id, msg.context_token.as_deref(), None, None, "请先 /use 切换到该会话并 /stop 停止执行，再删除会话。").await;
+                                return;
+                            }
+                            state.db.delete_session(&session.id)
+                        }
+                    };
+                    match result {
+                        Ok(()) => {
+                            if matches!(&cmd, BotCommand::DeleteSession(_)) {
+                                state.bot_gateway.queued_prompts.write().await.remove(&session.id);
+                                let _ = app.emit("bot:bindings_changed", json!({}));
+                            }
+                            let _ = app.emit("session:changed", json!({"workspaceId": session.workspace_id}));
+                            match &cmd {
+                                BotCommand::RenameSession(title) => format!("✅ 已重命名为：{}", title.trim()),
+                                _ => format!("✅ 已删除会话：{}", session.title),
+                            }
+                        }
+                        Err(e) => format!("❌ 操作失败：{e}"),
+                    }
+                }
+            };
+            let _ = send_text_with_ctx(app, state, &msg.channel_id, &msg.peer_id, msg.context_token.as_deref(), None, None, &reply).await;
+        }
         BotCommand::ListModels => {
-            let route = resolve_bot_route(state, &channel, true).await;
+            let mut route = resolve_bot_route(state, &channel, true).await;
+            if let Some(session) = existing_binding.as_ref().and_then(|b| state.db.get_session(&b.session_id).ok().flatten()) {
+                route.model = session.model.or(route.model);
+            }
             let current_model = route.model.as_deref().unwrap_or("供应商默认");
             let mut lines = vec![
                 format!("🧠 当前供应商：{}", route.provider_name),
@@ -1132,34 +1193,30 @@ async fn handle_inbound_message(
             .await;
         }
         BotCommand::SwitchModel(target) => {
-            let trimmed = target.trim();
-            let mut next_settings = parse_wechat_settings(&channel);
-            let reply = if matches!(trimmed.to_lowercase().as_str(), "auto" | "default" | "默认" | "重置") {
-                next_settings.model = None;
-                if let Ok(val) = serde_json::to_value(&next_settings) {
-                    let _ = state.db.update_bot_channel_config(&channel.id, &val);
+            let reply = match existing_binding.as_ref().and_then(|b| state.db.get_session(&b.session_id).ok().flatten()) {
+                None => "当前没有绑定会话，请先 /new 或 /use <编号或名称>。".to_string(),
+                Some(session) => {
+                    let trimmed = target.trim();
+                    let route = resolve_bot_route(state, &channel, true).await;
+                    let chosen = if matches!(trimmed.to_lowercase().as_str(), "auto" | "default" | "默认" | "重置") {
+                        None
+                    } else if let Ok(index) = trimmed.parse::<usize>() {
+                        route.available_models.get(index.wrapping_sub(1)).map(|m| m.id.clone())
+                    } else {
+                        Some(trimmed.to_string())
+                    };
+                    if trimmed.parse::<usize>().is_ok() && chosen.is_none() {
+                        "模型编号无效，请发送 /model 查看列表。".to_string()
+                    } else {
+                        match state.db.set_session_model(&session.id, chosen.as_deref()) {
+                            Ok(()) => {
+                                let _ = app.emit("session:changed", json!({"workspaceId": session.workspace_id}));
+                                format!("✅ 会话「{}」模型已设为：{}（下一轮生效）", session.title, chosen.as_deref().unwrap_or("供应商默认"))
+                            }
+                            Err(e) => format!("❌ 切换模型失败：{e}"),
+                        }
+                    }
                 }
-                let updated_ch = state.db.get_bot_channel(&channel.id).ok().flatten().unwrap_or(channel.clone());
-                let route = resolve_bot_route(state, &updated_ch, false).await;
-                format!(
-                    "✅ 已恢复自动跟随供应商默认模型（当前：{} · {}）",
-                    route.provider_name,
-                    route.model.as_deref().unwrap_or("默认")
-                )
-            } else {
-                let route = resolve_bot_route(state, &channel, true).await;
-                let chosen = trimmed
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|idx| idx.checked_sub(1))
-                    .and_then(|idx| route.available_models.get(idx))
-                    .map(|m| m.id.clone())
-                    .unwrap_or_else(|| trimmed.to_string());
-                next_settings.model = Some(chosen.clone());
-                if let Ok(val) = serde_json::to_value(&next_settings) {
-                    let _ = state.db.update_bot_channel_config(&channel.id, &val);
-                }
-                format!("✅ 已切换 Bot 模型为：{}（供应商：{}）", chosen, route.provider_name)
             };
             let _ = send_text_with_ctx(
                 app,
@@ -1254,73 +1311,21 @@ async fn handle_inbound_message(
             .await;
         }
         BotCommand::Prompt(prompt) => {
-            let binding = match ensure_peer_session_binding(
-                app,
-                state,
-                &channel,
-                &msg.peer_id,
-                msg.context_token.as_deref(),
-            )
-            .await
-            {
-                Ok(b) => b,
-                Err(reason) => {
-                    let _ = send_text_with_ctx(
-                        app,
-                        state,
-                        &msg.channel_id,
-                        &msg.peer_id,
-                        msg.context_token.as_deref(),
-                        None,
-                        None,
-                        &reason,
-                    )
-                    .await;
-                    return;
-                }
-            };
-
-            let is_running = state
-                .active_tasks_by_session
-                .read()
-                .await
-                .contains_key(&binding.session_id);
-            if is_running {
-                state
-                    .bot_gateway
-                    .queued_prompts
-                    .write()
-                    .await
-                    .entry(binding.session_id.clone())
-                    .or_default()
-                    .push(QueuedBotPrompt {
-                        channel_id: msg.channel_id.clone(),
-                        peer_id: msg.peer_id.clone(),
-                        prompt,
+            let result = async {
+                let binding = ensure_peer_session_binding(app, state, &channel, &msg.peer_id, msg.context_token.as_deref()).await?;
+                if state.active_tasks_by_session.read().await.contains_key(&binding.session_id) {
+                    state.bot_gateway.queued_prompts.write().await.entry(binding.session_id.clone()).or_default().push(QueuedBotPrompt {
+                        channel_id: msg.channel_id.clone(), peer_id: msg.peer_id.clone(), prompt,
                     });
-                let _ = send_text_with_ctx(
-                    app,
-                    state,
-                    &msg.channel_id,
-                    &msg.peer_id,
-                    msg.context_token.as_deref(),
-                    Some(&binding.session_id),
-                    None,
-                    "⏳ 当前任务正在执行，你的消息已加入队列（回复 /stop 可中断当前任务）。",
-                )
-                .await;
-                return;
+                    return Ok("⏳ 消息已加入当前会话队列。可发送 /stop 中断任务。".to_string());
+                }
+                dispatch_prompt_to_session(app, state, &msg.channel_id, &msg.peer_id, &binding.session_id, &prompt).await?;
+                Ok(String::new())
+            }.await;
+            let reply = result.unwrap_or_else(|error: String| format!("❌ {error}"));
+            if !reply.is_empty() {
+                let _ = send_text_with_ctx(app, state, &msg.channel_id, &msg.peer_id, msg.context_token.as_deref(), None, None, &reply).await;
             }
-
-            dispatch_prompt_to_session(
-                app,
-                state,
-                &msg.channel_id,
-                &msg.peer_id,
-                &binding.session_id,
-                &prompt,
-            )
-            .await;
         }
     }
 }
@@ -1332,21 +1337,22 @@ async fn dispatch_prompt_to_session(
     peer_id: &str,
     session_id: &str,
     prompt: &str,
-) {
+) -> CmdResult<String> {
     let channel = match state.db.get_bot_channel(channel_id).ok().flatten() {
         Some(c) => c,
-        None => return,
+        None => return Err("Bot 渠道已不存在".into()),
     };
     let settings = parse_wechat_settings(&channel);
-    let route = resolve_bot_route(state, &channel, false).await;
+    let mut route = resolve_bot_route(state, &channel, false).await;
 
     let mut session = match state.db.get_session(session_id).ok().flatten() {
         Some(s) => s,
-        None => return,
+        None => return Err("会话已不存在".into()),
     };
+    route.model = session.model.clone().or(route.model);
     let workspace = match state.db.get_workspace(&session.workspace_id).ok().flatten() {
         Some(w) => w,
-        None => return,
+        None => return Err("项目已不存在".into()),
     };
 
     // 如果已绑定的会话中已存在由其他供应商创建的 Codex 线程，
@@ -1451,6 +1457,7 @@ async fn dispatch_prompt_to_session(
                     active.task_id = out.task_id;
                 }
             }
+            Ok(active_session_id)
         }
         Err(err) => {
             state
@@ -1469,6 +1476,7 @@ async fn dispatch_prompt_to_session(
                 &format!("❌ 启动任务失败：{}", redact_secrets(&err)),
             )
             .await;
+            Err(map_err(err))
         }
     }
 }
@@ -1591,10 +1599,7 @@ async fn resolve_bot_route(
 
     if preferred_provider_id == "default" {
         let env_models = load_default_env_codex_models();
-        let model = bot_settings
-            .model
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| env_models.first().map(|m| m.id.clone()))
+        let model = env_models.first().map(|m| m.id.clone())
             .or(app_settings.default_model);
         return ResolvedBotRoute {
             provider_id: "default".to_string(),
@@ -1614,10 +1619,7 @@ async fn resolve_bot_route(
         return ResolvedBotRoute {
             provider_id: preferred_provider_id.clone(),
             provider_name: preferred_provider_id,
-            model: bot_settings
-                .model
-                .filter(|s| !s.trim().is_empty())
-                .or(app_settings.default_model),
+            model: app_settings.default_model,
             available_models: Vec::new(),
         };
     };
@@ -1652,20 +1654,8 @@ async fn resolve_bot_route(
         }
     }
 
-    let chosen_model = bot_settings
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| {
-            provider
-                .default_model
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        })
+    let chosen_model = provider.default_model.as_deref().map(str::trim)
+        .filter(|s| !s.is_empty()).map(ToString::to_string)
         .or_else(|| available_models.first().map(|m| m.id.clone()))
         .or(app_settings.default_model);
 
@@ -2034,7 +2024,8 @@ async fn build_status_message(
         .unwrap_or(0);
 
     let settings = state.db.load_settings().unwrap_or_default();
-    let route = resolve_bot_route(state, channel, false).await;
+    let mut route = resolve_bot_route(state, channel, false).await;
+    route.model = sess.as_ref().and_then(|s| s.model.clone()).or(route.model);
     let model = route.model.as_deref().unwrap_or("默认模型");
 
     let mut lines = vec![
@@ -2692,7 +2683,7 @@ mod tests {
             owner_peer_id: None,
             default_workspace_id: None,
             allowed_peers: vec![],
-            config: json!({}),
+            config: json!({"model": "legacy-channel-model"}),
             created_at: 0,
             updated_at: 0,
         };

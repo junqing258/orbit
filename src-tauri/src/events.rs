@@ -231,6 +231,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                         .write()
                         .await
                         .remove(&session_id);
+                    crate::bot::finish_tool_deletion(&app, &state, &session_id, &task_id, status).await;
                     let _ = app.emit(
                         "task:status_changed",
                         json!({
@@ -273,6 +274,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                             let error = message.as_deref().unwrap_or("运行时已停止");
                             let _ = state.db.update_task_status(&task_id, TaskStatus::Failed, Some(error));
                             let _ = state.db.update_session_status(&sid, SessionStatus::Error);
+                            crate::bot::finish_tool_deletion(&app, &state, &sid, &task_id, TaskStatus::Failed).await;
                             let _ = app.emit("task:status_changed", json!({ "sessionId": sid, "taskId": task_id, "status": TaskStatus::Failed, "errorMessage": error }));
                             let _ = state.orbit_events_tx.send(OrbitBridgeEvent::TaskStatusChanged {
                                 session_id: sid,

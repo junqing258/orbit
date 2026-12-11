@@ -11,10 +11,22 @@ const SERVICE_NAME: &str = "com.orbit.desktop";
 /// with an automatic `0600`-permission local fallback file for unsigned dev binaries or headless
 /// environments where the OS keychain is unavailable. Plaintext secrets are never stored in SQLite
 /// or emitted to logs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CredentialStore {
+    // Shared by clones; hold this lock across storage access to coalesce concurrent reads.
+    cache: Arc<Mutex<HashMap<String, Option<String>>>>,
+    #[cfg(test)]
+    fallback_only: bool,
     fallback_path: Option<PathBuf>,
     fallback_lock: Arc<Mutex<()>>,
+}
+
+impl std::fmt::Debug for CredentialStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialStore")
+            .field("fallback_path", &self.fallback_path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for CredentialStore {
@@ -25,8 +37,12 @@ impl Default for CredentialStore {
 
 impl CredentialStore {
     pub fn new() -> Self {
-        let fallback_path = dirs::data_local_dir().map(|base| base.join("Orbit").join(".credentials.json"));
+        let fallback_path =
+            dirs::data_local_dir().map(|base| base.join("Orbit").join(".credentials.json"));
         Self {
+            cache: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            fallback_only: false,
             fallback_path,
             fallback_lock: Arc::new(Mutex::new(())),
         }
@@ -35,6 +51,8 @@ impl CredentialStore {
     #[cfg(test)]
     pub fn with_fallback_only(path: PathBuf) -> Self {
         Self {
+            cache: Arc::new(Mutex::new(HashMap::new())),
+            fallback_only: true,
             fallback_path: Some(path),
             fallback_lock: Arc::new(Mutex::new(())),
         }
@@ -48,13 +66,32 @@ impl CredentialStore {
         format!("orbit:bot:{channel_id}:token")
     }
 
+    fn keyring_entry(&self, credential_ref: &str) -> Option<keyring::Entry> {
+        #[cfg(test)]
+        if self.fallback_only {
+            return None;
+        }
+        keyring::Entry::new(SERVICE_NAME, credential_ref).ok()
+    }
+
     pub fn set_secret(&self, credential_ref: &str, secret: &str) -> Result<()> {
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| OrbitError::Storage("credential cache lock poisoned".into()))?;
+        cache.remove(credential_ref);
+        self.set_secret_uncached(credential_ref, secret)?;
+        cache.insert(credential_ref.to_string(), Some(secret.to_string()));
+        Ok(())
+    }
+
+    fn set_secret_uncached(&self, credential_ref: &str, secret: &str) -> Result<()> {
         let mut stored_in_keyring = false;
-        if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, credential_ref) {
+        if let Some(entry) = self.keyring_entry(credential_ref) {
             if entry.set_password(secret).is_ok() {
                 // Verify read-back because mock/unsigned keyring environments may report Ok
                 // without persisting across Entry handles.
-                if let Ok(check_entry) = keyring::Entry::new(SERVICE_NAME, credential_ref) {
+                if let Some(check_entry) = self.keyring_entry(credential_ref) {
                     if check_entry.get_password().ok().as_deref() == Some(secret) {
                         stored_in_keyring = true;
                     }
@@ -76,12 +113,29 @@ impl CredentialStore {
     }
 
     pub fn get_secret(&self, credential_ref: &str) -> Result<Option<String>> {
-        if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, credential_ref) {
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| OrbitError::Storage("credential cache lock poisoned".into()))?;
+        if let Some(secret) = cache.get(credential_ref) {
+            return Ok(secret.clone());
+        }
+        let secret = self.get_secret_uncached(credential_ref)?;
+        // Cache absence too, including denied keychain reads with no fallback, to avoid repeated prompts.
+        cache.insert(credential_ref.to_string(), secret.clone());
+        Ok(secret)
+    }
+
+    fn get_secret_uncached(&self, credential_ref: &str) -> Result<Option<String>> {
+        if let Some(entry) = self.keyring_entry(credential_ref) {
             match entry.get_password() {
                 Ok(secret) if !secret.is_empty() => return Ok(Some(secret)),
                 Ok(_) | Err(keyring::Error::NoEntry) => {}
                 Err(e) => {
-                    warn!(credential_ref, "OS keyring read failed ({e}); checking fallback store");
+                    warn!(
+                        credential_ref,
+                        "OS keyring read failed ({e}); checking fallback store"
+                    );
                 }
             }
         }
@@ -89,7 +143,18 @@ impl CredentialStore {
     }
 
     pub fn delete_secret(&self, credential_ref: &str) -> Result<()> {
-        if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, credential_ref) {
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| OrbitError::Storage("credential cache lock poisoned".into()))?;
+        cache.remove(credential_ref);
+        self.delete_secret_uncached(credential_ref)?;
+        cache.insert(credential_ref.to_string(), None);
+        Ok(())
+    }
+
+    fn delete_secret_uncached(&self, credential_ref: &str) -> Result<()> {
+        if let Some(entry) = self.keyring_entry(credential_ref) {
             match entry.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => {}
                 Err(e) => {
@@ -107,8 +172,9 @@ impl CredentialStore {
         if !path.exists() {
             return Ok(HashMap::new());
         }
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| OrbitError::Storage(format!("failed to read fallback credentials: {e}")))?;
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            OrbitError::Storage(format!("failed to read fallback credentials: {e}"))
+        })?;
         if raw.trim().is_empty() {
             return Ok(HashMap::new());
         }
@@ -118,7 +184,9 @@ impl CredentialStore {
 
     fn save_fallback_map(&self, map: &HashMap<String, String>) -> Result<()> {
         let Some(path) = &self.fallback_path else {
-            return Err(OrbitError::Storage("fallback credential path unavailable".into()));
+            return Err(OrbitError::Storage(
+                "fallback credential path unavailable".into(),
+            ));
         };
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -170,6 +238,47 @@ impl CredentialStore {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn cache_is_shared_and_tracks_updates_and_deletion() {
+        let path = std::env::temp_dir().join(format!("orbit-cache-{}.json", Uuid::new_v4()));
+        let store = CredentialStore::with_fallback_only(path.clone());
+        let clone = store.clone();
+        store.set_fallback_secret("key", "first").unwrap();
+        assert_eq!(store.get_secret("key").unwrap().as_deref(), Some("first"));
+        // Removing storage proves the next read is served from the shared cache.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(clone.get_secret("key").unwrap().as_deref(), Some("first"));
+        clone.set_secret("key", "updated").unwrap();
+        assert_eq!(store.get_secret("key").unwrap().as_deref(), Some("updated"));
+        assert!(!format!("{store:?}").contains("updated"));
+        clone.delete_secret("key").unwrap();
+        assert_eq!(store.get_secret("key").unwrap(), None);
+        // Cached absence also avoids repeated backend access.
+        std::fs::write(&path, "invalid json").unwrap();
+        assert_eq!(clone.get_secret("key").unwrap(), None);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn concurrent_reads_share_cache_and_storage_errors_can_be_retried() {
+        let path = std::env::temp_dir().join(format!("orbit-cache-{}.json", Uuid::new_v4()));
+        let store = CredentialStore::with_fallback_only(path.clone());
+        std::fs::write(&path, "invalid json").unwrap();
+        assert!(store.get_secret("key").is_err());
+        std::fs::remove_file(&path).unwrap();
+        store.set_fallback_secret("key", "value").unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let store = store.clone();
+                std::thread::spawn(move || store.get_secret("key").unwrap())
+            })
+            .collect();
+        for thread in threads {
+            assert_eq!(thread.join().unwrap().as_deref(), Some("value"));
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn fallback_credential_store_persists_with_restricted_permissions() {

@@ -64,7 +64,7 @@ import {
 import { ContextUsageRing } from "./ContextUsageRing";
 import { MessageQueue } from "./MessageQueue";
 import { ProviderModelPicker } from "./ProviderModelPicker";
-import { buildSessionTimeline, getMessageText, isResponse } from "./messagePresentation";
+import { buildSessionTimeline, getMessageText, isResponse, type PendingDispatchMessage } from "./messagePresentation";
 import {
   buildBuiltinAgentPrompt,
   buildSlashArgOptions,
@@ -198,6 +198,12 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const [effort, setEffort] = useState("medium");
   const [isComposing, setIsComposing] = useState(false);
   const [sending, setSending] = useState(false);
+  const sendInFlightRef = useRef(false);
+  const [pendingSend, setPendingSend] = useState<{
+    workspaceId: string;
+    sessionId: string | null;
+    dispatch: PendingDispatchMessage;
+  } | null>(null);
   const [composerHeight, setComposerHeight] = useState(148);
   const [alignedContentWidth, setAlignedContentWidth] = useState<number | null>(
     null,
@@ -427,11 +433,23 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         (s) => s.id === activeSessionId,
       )
     : undefined;
+  useEffect(() => {
+    if (!activeSession) return;
+    const next = activeSession.model ?? activeProvider?.defaultModel ?? availableModels[0]?.id ?? DEFAULT_MODEL_PRESETS[0].id;
+    setModel(next);
+    setModelSwitchWarning(null);
+    sessionBaselineByIdRef.current[activeSession.id] = { model: next, providerId: activeSession.providerId };
+  }, [activeSessionId, activeSession?.model]);
+
   const isRunning = activeSession?.status === "running";
   const isBusy =
     isRunning ||
     activeSession?.status === "waiting_approval" ||
     Boolean(activeDispatch);
+  const visiblePendingSend = pendingSend?.workspaceId === activeWorkspaceId && pendingSend.sessionId === activeSessionId ? pendingSend : null;
+  const sendDispatch = visiblePendingSend && activeSessionId && !isBusy ? visiblePendingSend.dispatch : undefined;
+  const timelineDispatch = activeDispatch ?? sendDispatch;
+  const timelineBusy = isBusy || Boolean(sendDispatch);
   const sessionMessages = useMemo(
     () =>
       ids
@@ -564,18 +582,18 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
       buildSessionTimeline({
         sessionId: activeSessionId,
         messages: sessionMessages,
-        dispatching: activeDispatch,
+        dispatching: timelineDispatch,
         timings,
         messageRowKeys,
-        isBusy,
+        isBusy: timelineBusy,
       }),
     [
       activeSessionId,
       sessionMessages,
-      activeDispatch,
+      timelineDispatch,
       timings,
       messageRowKeys,
-      isBusy,
+      timelineBusy,
     ],
   );
 
@@ -787,9 +805,13 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (showNextStep) {
+      el.style.height = "100%";
+      return;
+    }
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [prompt]);
+  }, [prompt, showNextStep]);
 
   const hasHeaderActions = Boolean(headerActions);
 
@@ -914,42 +936,43 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     textToSend: string,
     turnAttachments: TurnAttachment[],
   ) => {
-    if (!activeWorkspaceId) {
-      setError("请先在左侧添加或选择项目目录");
-      return;
-    }
+    if (sendInFlightRef.current) return;
+    if (!activeWorkspaceId) { setError("请先在左侧添加或选择项目目录"); return; }
+    sendInFlightRef.current = true;
+    const requestId = `send-${crypto.randomUUID()}`;
+    const chatAtSend = useChatStore.getState();
+    setPendingSend({ workspaceId: activeWorkspaceId, sessionId: activeSessionId,
+      dispatch: { id: requestId, prompt: textToSend, attachments: turnAttachments, startedAt: Date.now(),
+        existingMessageIds: Object.fromEntries(chatAtSend.ids.map(id => [id, true as const])) } });
+    setPrompt("");
+    setCaretPos(0);
+    setAttachments([]);
     setSending(true);
     setError(null);
+    timelineRef.current?.pinAndScrollToBottom();
     try {
       let sid = activeSessionId;
       if (!sid) {
-        const created = await createSession(activeWorkspaceId, {
-          providerId: defaultProviderId,
-          model,
-        });
+        const created = await createSession(activeWorkspaceId, { providerId: defaultProviderId, model });
         sid = created.id;
         void useChatStore.getState().loadSessionMessages(sid);
       }
-      enqueue(sid, {
-        prompt: textToSend,
-        providerId: defaultProviderId,
-        model,
-        reasoningEffort: effort,
-        approvalPolicy,
-        ...(turnAttachments.length > 0 ? { attachments: turnAttachments } : {}),
-      });
-      sessionBaselineByIdRef.current[sid] = {
-        model,
-        providerId: defaultProviderId,
-      };
-      setModelSwitchWarning((curr) => (curr?.sessionId === sid ? null : curr));
-      setPrompt("");
-      setCaretPos(0);
-      setAttachments([]);
-      timelineRef.current?.pinAndScrollToBottom();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      // One normal turn: the session model decides whether to invoke an Orbit
+      // management tool. No classifier request or second model is involved.
+      enqueue(sid, { prompt: textToSend, providerId: defaultProviderId, model,
+        reasoningEffort: effort, approvalPolicy,
+        ...(turnAttachments.length ? { attachments: turnAttachments } : {}) }, requestId);
+      sessionBaselineByIdRef.current[sid] = { model, providerId: defaultProviderId };
+      setModelSwitchWarning(curr => curr?.sessionId === sid ? null : curr);
+    } catch (error) {
+      if (!textareaRef.current?.value) {
+        setPrompt(current => current || textToSend);
+        setAttachments(current => current.length ? current : turnAttachments);
+      }
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
+      setPendingSend(null);
+      sendInFlightRef.current = false;
       setSending(false);
     }
   };
@@ -1386,6 +1409,13 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     }
 
     if (!activeWorkspaceId) return;
+    // A running model cannot read its next queued message. Recognize these
+    // explicit interrupt phrases locally, without a classifier model.
+    if (isBusy && ["停止当前任务", "暂停当前任务", "取消当前任务", "中断当前任务", "停止当前执行", "请停止当前任务"].includes(trimmed.replace(/[。！!]+$/u, ""))) {
+      setPrompt(""); setAttachments([]); setCaretPos(0);
+      await handleInterrupt();
+      return;
+    }
     await dispatchTurn(trimmed, currentAttachments);
   };
 
@@ -1483,6 +1513,12 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         )}
       </header>
 
+      {visiblePendingSend && !sendDispatch && (
+        <div role="status" className="mx-6 mt-3 rounded-md border border-hairline bg-surface-panel px-4 py-3 text-sm text-ink">
+          <p className="whitespace-pre-wrap">{visiblePendingSend.dispatch.prompt || "已提交附件"}</p>
+          <p className="mt-1 text-xs text-graphite">正在处理…</p>
+        </div>
+      )}
       {/* Ember Guardrail / Error Strip */}
       {errorBanner && (
         <div className="px-6 pt-3">
@@ -1508,9 +1544,9 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           ref={timelineRef}
           activeSessionId={activeSessionId}
           timeline={timeline}
-          isBusy={isBusy}
+          isBusy={timelineBusy}
           timings={timings}
-          activeDispatch={activeDispatch}
+          activeDispatch={timelineDispatch}
           composerHeight={composerHeight}
         />
 
@@ -1664,23 +1700,16 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                 </div>
               )}
 
-              {showNextStep && (
-                <div className="mb-2 flex items-start gap-2 text-[12px] text-mute">
-                  <button
-                    type="button"
-                    onClick={acceptNextStep}
-                    className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                    title="填入输入框，编辑后发送"
+              <div className="relative">
+                {showNextStep && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none min-h-[44px] whitespace-pre-wrap px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-mute/75 [overflow-wrap:anywhere]"
                   >
-                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span><span className="mr-1.5 font-medium">下一步</span>{nextStep}</span>
-                    <kbd className="shrink-0 rounded border border-hairline px-1 text-[10px]">Tab</kbd>
-                  </button>
-                  <button type="button" aria-label="关闭下一步建议" onClick={() => setDismissedNextStep(nextStepKey)} className="rounded p-1 hover:bg-soft-cloud focus-visible:ring-2 focus-visible:ring-focus-ring">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
+                    <span>{nextStep}</span>{" "}
+                    <kbd className="ml-1 inline-block whitespace-nowrap rounded-md border border-hairline bg-soft-cloud px-1.5 py-0.5 font-sans text-[11px] leading-none tracking-normal">Tab</kbd>
+                  </div>
+                )}
               <Textarea
                 ref={textareaRef}
                 rows={1}
@@ -1786,10 +1815,11 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                 placeholder={
                   activeSession?.isArchived
                     ? "此会话已归档，恢复后可继续聊天"
-                    : "和 Codex 一起工作"
+                    : showNextStep ? nextStep! : "和 Codex 一起工作"
                 }
-                className="min-h-[44px] border-0 bg-transparent px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-ink shadow-none placeholder:text-mute/75 focus-visible:border-0 focus-visible:ring-0"
+                className={`min-h-[44px] border-0 bg-transparent px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-ink shadow-none ${showNextStep ? "absolute inset-0 h-full placeholder:text-transparent" : "placeholder:text-mute/75"} focus-visible:border-0 focus-visible:ring-0`}
               />
+              </div>
 
               {/* Inline Control Bar */}
               <div className="mt-2 flex items-center justify-between gap-2">

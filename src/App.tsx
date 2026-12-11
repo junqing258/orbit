@@ -93,6 +93,27 @@ export function App() {
     void (async () => {
       const fns = await Promise.all([
         ipc.onSessionTitleUpdated(updateSessionTitle),
+        ipc.onSessionChanged(({ workspaceId, deletedSessionId }) => {
+          if (deletedSessionId) {
+            // Clear the deleted session synchronously, before the terminal task
+            // event can dispatch its next queued message.
+            useMessageQueueStore.setState(state => ({ queues: { ...state.queues, [deletedSessionId]: [] }, paused: { ...state.paused, [deletedSessionId]: true } }));
+            useSessionStore.setState(state => {
+              const sessions = (state.sessionsByWorkspace[workspaceId] ?? []).filter(s => s.id !== deletedSessionId);
+              return { sessionsByWorkspace: { ...state.sessionsByWorkspace, [workspaceId]: sessions },
+                activeSessionId: state.activeSessionId === deletedSessionId ? sessions.find(s => !s.isArchived)?.id ?? null : state.activeSessionId };
+            });
+          }
+          const store = useSessionStore.getState();
+          const activeBelongsHere = (store.sessionsByWorkspace[workspaceId] ?? []).some(s => s.id === store.activeSessionId);
+          void loadSessions(workspaceId, { preserveActive: !activeBelongsHere });
+        }),
+        ipc.onSessionSelected((session) => {
+          useSessionStore.setState(state => ({ sessionsByWorkspace: { ...state.sessionsByWorkspace,
+            [session.workspaceId]: [session, ...(state.sessionsByWorkspace[session.workspaceId] ?? []).filter(s => s.id !== session.id)] }, activeSessionId: session.id }));
+          useWorkspaceStore.getState().selectWorkspace(session.workspaceId);
+          useProviderStore.getState().setDefaultProvider(session.providerId);
+        }),
         ipc.onSessionCreated((session) => {
           void loadSessions(session.workspaceId, { preserveActive: true });
         }),

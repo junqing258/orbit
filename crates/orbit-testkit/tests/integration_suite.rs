@@ -565,3 +565,35 @@ fn storage_persistence_archiving_and_thousand_message_pagination() {
     assert_eq!(reopened.list_sessions(&ws.id, false).unwrap().len(), 0);
     assert_eq!(reopened.list_sessions(&ws.id, true).unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn session_tools_attach_to_new_and_resumed_threads_without_a_classifier_turn() {
+    let adapter = CodexAppServerAdapter::new();
+    let mut spec = spawn_spec("rt-session-tools", "prov-1", "https://api.example.com/v1", "sk-test");
+    let url = "http://127.0.0.1:18421/mcp/test-scope";
+    spec.env_overrides.insert("MOCK_MCP_URL".into(), url.into());
+    adapter.start(spec).await.unwrap();
+    let config = json!({"mcp_servers.orbit_sessions": {"url": url, "enabled": true}});
+    adapter.configure_session_tools("rt-session-tools", "orbit-session", config.clone()).await.unwrap();
+    let native = adapter.create_session("rt-session-tools", CreateSessionReq {
+        session_id: "orbit-session".into(), cwd: "/tmp".into(), model: None,
+        approval_policy: Some("on-request".into()), sandbox_mode: Some("workspace-write".into()), developer_instructions: Some("Use Orbit tools for session management".into()), writable_roots: vec![],
+    }).await.unwrap();
+    adapter.configure_session_tools("rt-session-tools", &native.native_session_id, config).await.unwrap();
+    let resumed = adapter.resume_session_with_options("rt-session-tools", &native.native_session_id, Some("same-session tools".into()), vec![]).await.unwrap();
+    assert_eq!(resumed.native_session_id, native.native_session_id);
+    let mut events = adapter.subscribe_events();
+    adapter.send_turn("rt-session-tools", SendTurnReq {
+        session_id: "orbit-session".into(), native_session_id: native.native_session_id, task_id: "one-turn".into(),
+        prompt: "[ONE_MODEL_TURN] 普通消息".into(), model: None, reasoning_effort: None,
+        approval_policy: None, sandbox_mode: None, writable_roots: vec![], attachments: vec![],
+    }).await.unwrap();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+        if let AgentEvent::TaskStatusChanged { status, .. } = event {
+            assert_eq!(status, TaskStatus::Completed);
+            break;
+        }
+    }
+    adapter.stop("rt-session-tools").await.unwrap();
+}

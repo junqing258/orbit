@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, ShieldAlert, ShieldCheck, ShieldOff } from "lucide-react";
+import { Check, ChevronDown, ShieldAlert, ShieldCheck, ShieldOff } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -80,23 +80,21 @@ export function ApprovalPolicyPicker({
           aria-label={`审批权限设置：${activePolicy.label}`}
           title={`审批权限：${activePolicy.label} · 沙箱：${activeSandbox.label}`}
           className={cn(
-            "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+            "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-transparent px-2.5 text-[12px] font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
             policy === "never"
-              ? "bg-danger-soft text-destructive ring-1 ring-inset ring-danger-border/70 hover:bg-danger-soft/80"
+              ? "border-danger-border/60 bg-danger-soft/50 text-destructive hover:bg-danger-soft"
               : open
-                ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
-                : "text-steel hover:bg-soft-cloud hover:text-ink",
+                ? "border-hairline bg-soft-cloud text-ink"
+                : "text-graphite hover:bg-soft-cloud hover:text-ink",
           )}
         >
           <TriggerIcon className="h-[15px] w-[15px] shrink-0 stroke-[1.85]" />
-          <span className="hidden whitespace-nowrap tracking-[-0.01em] sm:inline">
-            {activePolicy.label}
-          </span>
+          <ChevronDown aria-hidden="true" className={cn("h-3 w-3 text-steel transition-transform", open && "rotate-180")} />
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" className="w-64 space-y-2 p-2">
+      <PopoverContent side="top" align="start" className="w-[min(320px,calc(100vw-24px))] space-y-3 rounded-xl border border-hairline p-2 shadow-modal">
         <div className="space-y-1.5">
-          <div className="px-1 text-[11px] font-medium text-steel">
+          <div className="px-2 py-1 text-[11px] font-medium text-steel">
             审批权限策略
           </div>
           <div className="space-y-1" role="radiogroup" aria-label="审批权限策略">
@@ -111,7 +109,7 @@ export function ApprovalPolicyPicker({
                   aria-checked={selected}
                   onClick={() => void handleUpdate({ approvalPolicy: opt.value })}
                   className={cn(
-                    "flex w-full cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-soft-cloud",
+                    "flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2.5 text-left transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
                     selected && "bg-soft-cloud",
                   )}
                 >
@@ -141,7 +139,7 @@ export function ApprovalPolicyPicker({
                         <Check className="h-3.5 w-3.5 shrink-0 text-ink" />
                       )}
                     </div>
-                    <p className="mt-0.5 text-[11px] leading-snug text-steel">
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-steel">
                       {opt.desc}
                     </p>
                   </div>
@@ -152,13 +150,13 @@ export function ApprovalPolicyPicker({
         </div>
 
         <div className="space-y-1.5 border-t border-hairline pt-2">
-          <div className="px-1 text-[11px] font-medium text-steel">
+          <div className="px-2 py-1 text-[11px] font-medium text-steel">
             工作区沙箱
           </div>
           <div
             role="radiogroup"
             aria-label="工作区沙箱"
-            className="grid grid-cols-3 gap-1 rounded-full bg-soft-cloud p-1"
+            className="grid grid-cols-3 gap-1 rounded-lg bg-soft-cloud p-1"
           >
             {SANDBOX_OPTIONS.map((opt) => {
               const selected = opt.value === sandbox;
@@ -170,7 +168,7 @@ export function ApprovalPolicyPicker({
                   aria-checked={selected}
                   onClick={() => void handleUpdate({ sandboxMode: opt.value })}
                   className={cn(
-                    "cursor-pointer rounded-full py-1 text-[11px] font-medium transition-all",
+                    "cursor-pointer rounded-md py-1.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring font-medium transition-all",
                     selected
                       ? "bg-canvas text-ink shadow-lift"
                       : "text-graphite hover:text-ink",

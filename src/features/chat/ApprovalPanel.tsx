@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { CheckCircle2, ShieldAlert } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type {
   ApprovalDecisionKind,
@@ -44,19 +43,19 @@ export function ApprovalPanel({ approvals, onRespond }: ApprovalPanelProps) {
   return (
     <section
       aria-label="权限审批请求"
-      className="pointer-events-auto mb-2 overflow-hidden rounded-[18px] border border-danger-border bg-surface-input shadow-lift"
+      className="pointer-events-auto mb-2 overflow-hidden rounded-2xl border border-hairline bg-surface-input shadow-composer"
     >
       {isList && (
-        <div className="flex items-center justify-between gap-2 border-b border-hairline bg-danger-soft/45 px-4 py-2.5">
+        <div className="flex items-center justify-between gap-2 border-b border-hairline bg-soft-cloud/40 px-4 py-3">
           <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-ink">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-destructive" />
+            <ShieldAlert className="h-4 w-4 shrink-0 text-graphite" />
             <span className="truncate">
               权限审批请求 · {approvals.length}
             </span>
           </div>
-          <Badge variant="destructive" className="shrink-0">
+          <span className="shrink-0 rounded-md bg-soft-cloud px-2 py-1 text-[11px] font-medium text-steel">
             等待审批 · {approvals.length}
-          </Badge>
+          </span>
         </div>
       )}
 
@@ -77,14 +76,20 @@ export function ApprovalPanel({ approvals, onRespond }: ApprovalPanelProps) {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-ink">
                   {isList ? (
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-danger-soft text-[11px] font-semibold text-destructive">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-soft-cloud text-[11px] font-semibold text-graphite">
                       {index + 1}
                     </span>
                   ) : (
-                    <ShieldAlert className="h-4 w-4 shrink-0 text-destructive" />
+                    <ShieldAlert className="h-4 w-4 shrink-0 text-graphite" />
                   )}
                   <span className="truncate">
-                    {isList ? req.kind : `权限审批请求：${req.kind}`}
+                    {isList
+                      ? req.kind.includes("commandExecution")
+                        ? "执行命令"
+                        : req.kind.includes("fileChange")
+                          ? "修改文件"
+                          : "请求操作权限"
+                      : "权限审批请求"}
                   </span>
                 </div>
                 {isList ? (
@@ -92,28 +97,28 @@ export function ApprovalPanel({ approvals, onRespond }: ApprovalPanelProps) {
                     等待审批
                   </span>
                 ) : (
-                  <Badge variant="destructive" className="shrink-0">
+                  <span className="shrink-0 rounded-md bg-soft-cloud px-2 py-1 text-[11px] font-medium text-steel">
                     等待审批
-                  </Badge>
+                  </span>
                 )}
               </div>
 
               <pre
                 className={
                   isList
-                    ? "max-h-20 overflow-auto rounded-[10px] border border-hairline bg-surface-code px-3 py-2 font-mono text-xs text-charcoal"
-                    : "max-h-28 overflow-auto rounded-[10px] border border-hairline bg-surface-code px-3 py-2.5 font-mono text-xs text-charcoal"
+                    ? "max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-hairline/60 bg-surface-code/70 px-3 py-2.5 font-mono text-xs leading-relaxed text-charcoal"
+                    : "max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-hairline/60 bg-surface-code/70 px-3 py-3 font-mono text-xs leading-relaxed text-charcoal"
                 }
               >
                 {req.summary}
               </pre>
 
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <Button
                   size="sm"
                   variant="default"
                   disabled={busy}
-                  className={isList ? "h-7 px-3 text-xs" : undefined}
+                  className="h-8 rounded-lg px-3 text-xs"
                   onClick={() => void handleDecision(req, "accept")}
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
@@ -123,16 +128,16 @@ export function ApprovalPanel({ approvals, onRespond }: ApprovalPanelProps) {
                   size="sm"
                   variant="outline"
                   disabled={busy}
-                  className={isList ? "h-7 px-3 text-xs" : undefined}
+                  className="h-8 rounded-lg px-3 text-xs"
                   onClick={() => void handleDecision(req, "accept_for_session")}
                 >
                   本会话允许
                 </Button>
                 <Button
                   size="sm"
-                  variant="destructive"
+                  variant="ghost"
                   disabled={busy}
-                  className={isList ? "h-7 px-3 text-xs" : undefined}
+                  className="h-8 rounded-lg px-3 text-xs"
                   onClick={() => void handleDecision(req, "decline")}
                 >
                   拒绝

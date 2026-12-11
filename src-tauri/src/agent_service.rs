@@ -21,7 +21,7 @@ fn map_err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SendTurnInput {
     pub session_id: String,
@@ -111,7 +111,8 @@ pub async fn fork_session(
         &workspace.root_path, source.model.as_deref()).await.map_err(map_err)?;
     let fork = state.db.fork_session_history(&source, &fork_id, end_seq).map_err(map_err)?;
     state.native_to_orbit_session.write().await.insert(fork_id, fork.id.clone());
-    state.session_runtime_map.write().await.insert(fork.id.clone(), runtime_id);
+    // The fork inherits its parent's MCP scope. Resume it on first send to
+    // install the fork's own tools and instructions before any model turn.
     Ok(fork)
 }
 
@@ -122,6 +123,12 @@ pub async fn send_turn(
     input: SendTurnInput,
     from_bot: bool,
 ) -> ServiceResult<SendTurnOutput> {
+    let send_lock = state.bot_gateway.send_lock(&input.session_id).await;
+    let _send_guard = send_lock.lock().await;
+    if state.bot_gateway.deletion_pending(&input.session_id).await { return Err("当前会话已安排删除，请等待本轮结束".into()); }
+    if state.active_tasks_by_session.read().await.contains_key(&input.session_id) {
+        return Err("当前会话正在执行，请先等待或停止当前任务".into());
+    }
     let session = state
         .db
         .get_session(&input.session_id)
@@ -171,9 +178,8 @@ pub async fn send_turn(
         .as_ref()
         .map(|ctx| ctx.env_overrides.clone())
         .unwrap_or_default();
-    let static_instructions = static_ctx
-        .as_ref()
-        .map(|ctx| ctx.developer_instructions.clone());
+    let tool_instructions = crate::bot::session_tool_instructions(&session.id, &workspace.id);
+    let static_instructions = Some(static_ctx.as_ref().map(|ctx| format!("{}\n\n{tool_instructions}", ctx.developer_instructions)).unwrap_or(tool_instructions));
     let writable_roots = static_ctx
         .as_ref()
         .map(|ctx| vec![ctx.root_dir.clone()])
@@ -243,6 +249,12 @@ pub async fn send_turn(
         model = chosen_model.as_deref().unwrap_or("codex-default"),
         "resolved turn route",
     );
+
+    let tool_config = crate::bot::configure_session_tools(app, state, &session.id, from_bot, &chosen_provider_id, chosen_model.as_deref()).await?;
+    state.codex_adapter.configure_session_tools(&runtime_id, &session.id, tool_config.clone()).await.map_err(map_err)?;
+    if let Some(native_id) = session.native_session_id.as_deref() {
+        state.codex_adapter.configure_session_tools(&runtime_id, native_id, tool_config).await.map_err(map_err)?;
+    }
 
     let already_attached = state
         .session_runtime_map
