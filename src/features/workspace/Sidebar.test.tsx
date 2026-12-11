@@ -7,6 +7,11 @@ import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { Sidebar } from "./Sidebar";
 import { ipc } from "@/lib/ipc/client";
 
+/** Session menus are right-click only, so tests open them the same way. */
+function openContextMenu(target: HTMLElement) {
+  fireEvent.contextMenu(target, { clientX: 96, clientY: 140, button: 2 });
+}
+
 describe("Sidebar session list virtualization", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -27,6 +32,8 @@ describe("Sidebar session list virtualization", () => {
         },
       ],
       activeWorkspaceId: "ws-1",
+      pinnedWorkspaceIds: [],
+      collapsedWorkspaceIds: [],
       loading: false,
     });
 
@@ -63,12 +70,22 @@ describe("Sidebar session list virtualization", () => {
     });
   });
 
-  it("renders only the visible window for 300 sessions and handles selection", () => {
+  it("caps sessions per project at 5 by default, expands with virtualization for 300 sessions, and handles selection", async () => {
+    const user = userEvent.setup();
     const { container } = render(<Sidebar />);
 
-    expect(screen.getByText("会话列表 (300)")).toBeInTheDocument();
+    expect(screen.getByText("项目 (1)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Orbit" })).toBeInTheDocument();
+
+    // Initially capped at 5 sessions + "展开显示"
+    expect(container.querySelectorAll("[data-session-index]")).toHaveLength(5);
+    expect(screen.getByRole("button", { name: "长列表会话 #5" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "长列表会话 #6" })).not.toBeInTheDocument();
+
+    // Expanding shows more sessions via virtualization (only visible window rendered)
+    await user.click(screen.getByRole("button", { name: "展开显示 Orbit 的更多会话" }));
     const renderedRows = container.querySelectorAll("[data-session-index]");
-    expect(renderedRows.length).toBeGreaterThan(0);
+    expect(renderedRows.length).toBeGreaterThan(5);
     expect(renderedRows.length).toBeLessThan(40);
 
     fireEvent.click(screen.getByRole("button", { name: "长列表会话 #2" }));
@@ -77,10 +94,11 @@ describe("Sidebar session list virtualization", () => {
 
   it("opens a menu without selecting the row and saves a trimmed name", async () => {
     const user = userEvent.setup();
+    expect(screen.queryByRole("button", { name: /^会话菜单 / })).not.toBeInTheDocument();
     const session = useSessionStore.getState().sessionsByWorkspace["ws-1"][1];
     const rename = vi.spyOn(ipc, "sessionRename").mockResolvedValue({ ...session, title: "审核方案", updatedAt: 1000 });
     render(<Sidebar />);
-    await user.click(screen.getByRole("button", { name: "会话菜单 长列表会话 #2" }));
+    openContextMenu(screen.getByRole("button", { name: "长列表会话 #2" }));
     expect(useSessionStore.getState().activeSessionId).toBe("sess-1");
     await user.click(screen.getByRole("menuitem", { name: "重命名" }));
     const input = screen.getByRole("textbox", { name: "会话名称" });
@@ -100,7 +118,7 @@ describe("Sidebar session list virtualization", () => {
     const user = userEvent.setup();
     const archive = vi.spyOn(ipc, "sessionArchive").mockResolvedValue();
     render(<Sidebar />);
-    await user.click(screen.getByRole("button", { name: "会话菜单 长列表会话 #1" }));
+    openContextMenu(screen.getByRole("button", { name: "长列表会话 #1" }));
     await user.click(screen.getByRole("menuitem", { name: "归档" }));
     await user.click(screen.getByRole("button", { name: "归档会话" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -109,7 +127,7 @@ describe("Sidebar session list virtualization", () => {
     expect(useSessionStore.getState().activeSessionId).toBe("sess-2");
     await user.click(screen.getByRole("button", { name: "已归档" }));
     expect(screen.getByText("已归档 (1)")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "会话菜单 长列表会话 #1" }));
+    openContextMenu(screen.getByRole("button", { name: "长列表会话 #1" }));
     await user.click(screen.getByRole("menuitem", { name: "恢复会话" }));
     await user.click(screen.getByRole("button", { name: "恢复会话" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -122,7 +140,7 @@ describe("Sidebar session list virtualization", () => {
     const user = userEvent.setup();
     const remove = vi.spyOn(ipc, "sessionDelete").mockRejectedValueOnce(new Error("删除失败")).mockResolvedValue();
     render(<Sidebar />);
-    await user.click(screen.getByRole("button", { name: "会话菜单 长列表会话 #1" }));
+    openContextMenu(screen.getByRole("button", { name: "长列表会话 #1" }));
     await user.click(screen.getByRole("menuitem", { name: "删除" }));
     expect(remove).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
@@ -139,7 +157,7 @@ describe("Sidebar session list virtualization", () => {
     const user = userEvent.setup();
     useSessionStore.getState().updateSessionStatus("sess-1", "running");
     render(<Sidebar />);
-    await user.click(screen.getByRole("button", { name: "会话菜单 长列表会话 #1" }));
+    openContextMenu(screen.getByRole("button", { name: "长列表会话 #1" }));
     const menu = screen.getByRole("menu");
     expect(within(menu).getByRole("menuitem", { name: "归档" })).toBeDisabled();
     expect(within(menu).getByRole("menuitem", { name: "删除" })).toBeDisabled();
@@ -201,5 +219,196 @@ describe("Sidebar session list virtualization", () => {
 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("groups sessions under their respective projects, switches workspace on session click, and collapses without hijacking active chat", async () => {
+    const user = userEvent.setup();
+    useWorkspaceStore.setState({
+      workspaces: [
+        {
+          id: "ws-1",
+          name: "Orbit",
+          rootPath: "/tmp/orbit",
+          createdAt: 1,
+          updatedAt: 1,
+          lastOpenedAt: 2,
+        },
+        {
+          id: "ws-2",
+          name: "dove",
+          rootPath: "/tmp/dove",
+          createdAt: 1,
+          updatedAt: 1,
+          lastOpenedAt: 1,
+        },
+      ],
+      activeWorkspaceId: "ws-1",
+      pinnedWorkspaceIds: [],
+      collapsedWorkspaceIds: [],
+    });
+    useSessionStore.setState({
+      sessionsByWorkspace: {
+        "ws-1": [
+          {
+            id: "s-orbit-1",
+            workspaceId: "ws-1",
+            nativeSessionId: null,
+            agentType: "codex",
+            providerId: null,
+            model: "gpt-5.3-codex",
+            reasoningEffort: "medium",
+            title: "Orbit 架构梳理",
+            status: "idle",
+            isArchived: false,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        ],
+        "ws-2": [
+          {
+            id: "s-dove-1",
+            workspaceId: "ws-2",
+            nativeSessionId: null,
+            agentType: "codex",
+            providerId: null,
+            model: "gpt-5.3-codex",
+            reasoningEffort: "medium",
+            title: "查找短视频 Skill 双目录原因",
+            status: "idle",
+            isArchived: false,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        ],
+      },
+      activeSessionId: "s-orbit-1",
+    });
+
+    render(<Sidebar />);
+
+    expect(screen.getByText("项目 (2)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Orbit 架构梳理" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "查找短视频 Skill 双目录原因" })).toBeInTheDocument();
+
+    // Collapse "dove" without hijacking active session in Orbit
+    await user.click(screen.getByRole("button", { name: "dove" }));
+    expect(screen.queryByRole("button", { name: "查找短视频 Skill 双目录原因" })).not.toBeInTheDocument();
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("ws-1");
+    expect(useSessionStore.getState().activeSessionId).toBe("s-orbit-1");
+
+    // Expand "dove" and click its session -> switches both workspace & session
+    await user.click(screen.getByRole("button", { name: "dove" }));
+    await user.click(screen.getByRole("button", { name: "查找短视频 Skill 双目录原因" }));
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("ws-2");
+    expect(useSessionStore.getState().activeSessionId).toBe("s-dove-1");
+  });
+
+  it("supports project menu actions: pin, rename, archive all chats, new chat in project, and remove project", async () => {
+    const user = userEvent.setup();
+    const renameWs = vi.spyOn(ipc, "workspaceRename").mockResolvedValue();
+    const removeWs = vi.spyOn(ipc, "workspaceRemove").mockResolvedValue();
+    const archiveSess = vi.spyOn(ipc, "sessionArchive").mockResolvedValue();
+    const createSess = vi.spyOn(ipc, "sessionCreate").mockResolvedValue({
+      id: "s-dove-new",
+      workspaceId: "ws-2",
+      nativeSessionId: null,
+      agentType: "codex",
+      providerId: null,
+      model: "gpt-5.3-codex",
+      reasoningEffort: "medium",
+      title: "新会话",
+      status: "idle",
+      isArchived: false,
+      createdAt: 10,
+      updatedAt: 10,
+    });
+
+    useWorkspaceStore.setState({
+      workspaces: [
+        { id: "ws-1", name: "Orbit", rootPath: "/tmp/orbit", createdAt: 1, updatedAt: 1, lastOpenedAt: 2 },
+        { id: "ws-2", name: "dove", rootPath: "/tmp/dove", createdAt: 1, updatedAt: 1, lastOpenedAt: 1 },
+      ],
+      activeWorkspaceId: "ws-1",
+      pinnedWorkspaceIds: [],
+      collapsedWorkspaceIds: [],
+    });
+    useSessionStore.setState({
+      sessionsByWorkspace: {
+        "ws-1": [
+          {
+            id: "s-1",
+            workspaceId: "ws-1",
+            nativeSessionId: null,
+            agentType: "codex",
+            providerId: null,
+            model: "gpt-5.3-codex",
+            reasoningEffort: "medium",
+            title: "Orbit 会话",
+            status: "idle",
+            isArchived: false,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        "ws-2": [
+          {
+            id: "s-2",
+            workspaceId: "ws-2",
+            nativeSessionId: null,
+            agentType: "codex",
+            providerId: null,
+            model: "gpt-5.3-codex",
+            reasoningEffort: "medium",
+            title: "Dove 会话",
+            status: "idle",
+            isArchived: false,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      },
+      activeSessionId: "s-1",
+    });
+
+    render(<Sidebar />);
+
+    // Pin "dove" so it moves above "Orbit"
+    await user.click(screen.getByRole("button", { name: "项目操作 dove" }));
+    await user.click(screen.getByRole("menuitem", { name: "置顶" }));
+    expect(useWorkspaceStore.getState().pinnedWorkspaceIds).toEqual(["ws-2"]);
+
+    // Rename "dove" -> "dove-app"
+    await user.click(screen.getByRole("button", { name: "项目操作 dove" }));
+    await user.click(screen.getByRole("menuitem", { name: "编辑" }));
+    const nameInput = screen.getByRole("textbox", { name: "项目名称" });
+    await user.clear(nameInput);
+    await user.type(nameInput, "dove-app");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(renameWs).toHaveBeenCalledWith("ws-2", "dove-app");
+    expect(screen.getByRole("button", { name: "dove-app" })).toBeInTheDocument();
+
+    // Archive all chats in "dove-app"
+    await user.click(screen.getByRole("button", { name: "项目操作 dove-app" }));
+    await user.click(screen.getByRole("menuitem", { name: "归档聊天" }));
+    await user.click(screen.getByRole("button", { name: "归档聊天" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(archiveSess).toHaveBeenCalledWith("s-2", true);
+    expect(screen.queryByRole("button", { name: "Dove 会话" })).not.toBeInTheDocument();
+
+    // Create a new session directly inside "dove-app" via project compose button
+    await user.click(screen.getByRole("button", { name: "在 dove-app 中新开对话" }));
+    await waitFor(() => expect(createSess).toHaveBeenCalledWith({ workspaceId: "ws-2", providerId: null, model: undefined }));
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("ws-2");
+    expect(useSessionStore.getState().activeSessionId).toBe("s-dove-new");
+
+    // Remove "dove-app" via confirmation dialog
+    await user.click(screen.getByRole("button", { name: "项目操作 dove-app" }));
+    await user.click(screen.getByRole("menuitem", { name: "移除项目" }));
+    await user.click(screen.getByRole("button", { name: "移除项目" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(removeWs).toHaveBeenCalledWith("ws-2");
+    expect(screen.queryByRole("button", { name: "dove-app" })).not.toBeInTheDocument();
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("ws-1");
   });
 });

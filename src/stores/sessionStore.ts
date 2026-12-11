@@ -8,7 +8,10 @@ interface SessionState {
   scrollOffsets: Record<string, number>;
   titleUpdates: Record<string, SessionTitleUpdate>;
   updateSessionTitle: (update: SessionTitleUpdate) => void;
-  loadSessions: (workspaceId: string) => Promise<void>;
+  loadSessions: (
+    workspaceId: string,
+    opts?: { preserveActive?: boolean },
+  ) => Promise<void>;
   createSession: (
     workspaceId: string,
     opts?: { providerId?: string | null; model?: string | null },
@@ -17,7 +20,12 @@ interface SessionState {
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   archiveSession: (workspaceId: string, sessionId: string, archived?: boolean) => Promise<void>;
+  archiveAllWorkspaceSessions: (workspaceId: string) => Promise<number>;
   deleteSession: (workspaceId: string, sessionId: string) => Promise<void>;
+  clearWorkspaceSessions: (
+    workspaceId: string,
+    fallbackWorkspaceId?: string | null,
+  ) => void;
   saveScrollOffset: (sessionId: string, offset: number) => void;
 }
 
@@ -33,17 +41,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     return { sessionsByWorkspace, titleUpdates: { ...state.titleUpdates, [update.sessionId]: update } };
   }),
 
-  loadSessions: async (workspaceId) => {
+  loadSessions: async (workspaceId, opts) => {
     if (!isTauriRuntime()) return;
+    const preserveActive = opts?.preserveActive ?? false;
     const sessions = await ipc.sessionList(workspaceId, true);
     set((state) => {
       const currentSessions = sessions.map(session => {
         const update = state.titleUpdates[session.id];
         return update && update.updatedAt >= session.updatedAt ? { ...session, title: update.title, updatedAt: update.updatedAt } : session;
       });
-      const nextActive =
-        state.activeSessionId &&
-        sessions.some((s) => s.id === state.activeSessionId)
+      const nextActive = preserveActive
+        ? state.activeSessionId
+        : state.activeSessionId &&
+            sessions.some((s) => s.id === state.activeSessionId)
           ? state.activeSessionId
           : (sessions.find((s) => !s.isArchived)?.id ?? null);
       return {
@@ -62,7 +72,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       providerId: opts?.providerId,
       model: opts?.model,
     });
-    await get().loadSessions(workspaceId);
+    if (isTauriRuntime()) {
+      await get().loadSessions(workspaceId);
+    } else {
+      set((state) => {
+        const existing = state.sessionsByWorkspace[workspaceId] ?? [];
+        if (existing.some((s) => s.id === created.id)) return state;
+        return {
+          sessionsByWorkspace: {
+            ...state.sessionsByWorkspace,
+            [workspaceId]: [created, ...existing],
+          },
+        };
+      });
+    }
     set({ activeSessionId: created.id });
     return created;
   },
@@ -104,6 +127,44 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  archiveAllWorkspaceSessions: async (workspaceId) => {
+    const targets = (get().sessionsByWorkspace[workspaceId] ?? []).filter(
+      (s) => !s.isArchived && s.status !== "running" && s.status !== "waiting_approval",
+    );
+    if (targets.length === 0) return 0;
+    const archivedIds = new Set<string>();
+    let firstError: unknown = null;
+    for (const session of targets) {
+      try {
+        await ipc.sessionArchive(session.id, true);
+        archivedIds.add(session.id);
+      } catch (err) {
+        if (!firstError) firstError = err;
+      }
+    }
+    if (archivedIds.size > 0) {
+      set((state) => {
+        const sessions = (state.sessionsByWorkspace[workspaceId] ?? []).map((session) =>
+          archivedIds.has(session.id)
+            ? { ...session, isArchived: true, status: "archived" as const }
+            : session,
+        );
+        return {
+          sessionsByWorkspace: {
+            ...state.sessionsByWorkspace,
+            [workspaceId]: sessions,
+          },
+          activeSessionId:
+            state.activeSessionId && archivedIds.has(state.activeSessionId)
+              ? (sessions.find((s) => !s.isArchived)?.id ?? null)
+              : state.activeSessionId,
+        };
+      });
+    }
+    if (firstError) throw firstError;
+    return archivedIds.size;
+  },
+
   deleteSession: async (workspaceId, sessionId) => {
     await ipc.sessionDelete(sessionId);
     set((state) => {
@@ -122,6 +183,34 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
     });
   },
+
+  clearWorkspaceSessions: (workspaceId, fallbackWorkspaceId = null) =>
+    set((state) => {
+      const removed = state.sessionsByWorkspace[workspaceId] ?? [];
+      const removedIds = new Set(removed.map((s) => s.id));
+      const sessionsByWorkspace = { ...state.sessionsByWorkspace };
+      delete sessionsByWorkspace[workspaceId];
+      const scrollOffsets = { ...state.scrollOffsets };
+      const titleUpdates = { ...state.titleUpdates };
+      for (const id of removedIds) {
+        delete scrollOffsets[id];
+        delete titleUpdates[id];
+      }
+      const needsFallback =
+        state.activeSessionId !== null && removedIds.has(state.activeSessionId);
+      const fallbackSessionId = needsFallback
+        ? (fallbackWorkspaceId
+            ? (sessionsByWorkspace[fallbackWorkspaceId]?.find((s) => !s.isArchived)
+                ?.id ?? null)
+            : null)
+        : state.activeSessionId;
+      return {
+        sessionsByWorkspace,
+        activeSessionId: fallbackSessionId,
+        scrollOffsets,
+        titleUpdates,
+      };
+    }),
 
   saveScrollOffset: (sessionId, offset) =>
     set((state) => {

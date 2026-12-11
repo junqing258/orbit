@@ -457,3 +457,79 @@ test("输入框支持文件附件、审批权限设置、供应商模型双栏�
     ],
   });
 });
+
+test("顶部移除 debug 图标且会话右边线在各桌面宽度下与顶部分割线对齐", async ({
+  page,
+}) => {
+  await installOrbitTauriE2E(page);
+  await page.goto("/");
+  await expect(page.getByText("初始研发会话").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "请求路由调试" })).toHaveCount(0);
+
+  await page.evaluate(() => {
+    const api = (
+      window as unknown as {
+        __ORBIT_E2E__: { emitEvent: (name: string, payload: unknown) => void };
+      }
+    ).__ORBIT_E2E__;
+    const now = Date.now();
+    api.emitEvent("agent:item_upsert", {
+      id: "align-user",
+      sessionId: "sess-initial",
+      taskId: "t-align",
+      role: "user",
+      msgType: "userMessage",
+      createdAt: now - 2000,
+      content: { text: "请输出对齐校验表格" },
+    });
+    api.emitEvent("agent:item_upsert", {
+      id: "align-answer",
+      sessionId: "sess-initial",
+      taskId: "t-align",
+      role: "assistant",
+      msgType: "agentMessage",
+      createdAt: now,
+      content: {
+        text: "| 列A | 列B | 列C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |",
+        phase: "final_answer",
+        orbitStatus: "completed",
+        orbitCompletedAt: now,
+      },
+    });
+  });
+
+  await expect(page.locator("main table")).toBeVisible();
+
+  for (const width of [1360, 1440, 1100, 960]) {
+    await page.setViewportSize({ width, height: 960 });
+    await page.waitForTimeout(60);
+    const geometry = await page.evaluate(() => {
+      const divider = document
+        .querySelector("main [data-chat-header-divider]")!
+        .getBoundingClientRect();
+      const timeline = document
+        .querySelector("main .chat-content.relative")!
+        .getBoundingClientRect();
+      const tableBox = document
+        .querySelector("main table")!
+        .parentElement!.getBoundingClientRect();
+      const composer = document
+        .querySelector('textarea[placeholder="和 Codex 一起工作"]')!
+        .closest(".chat-content")!
+        .getBoundingClientRect();
+      const scroller = document.querySelector("main .overflow-y-auto")!;
+      return {
+        timelineRightDiff: timeline.right - divider.right,
+        tableRightDiff: tableBox.right - divider.right,
+        composerRightDiff: composer.right - divider.right,
+        leftDiff: timeline.left - composer.left,
+        overflow: scroller.scrollWidth > scroller.clientWidth,
+      };
+    });
+    expect(Math.abs(geometry.timelineRightDiff)).toBeLessThan(1);
+    expect(Math.abs(geometry.tableRightDiff)).toBeLessThan(1);
+    expect(Math.abs(geometry.composerRightDiff)).toBeLessThan(1);
+    expect(Math.abs(geometry.leftDiff)).toBeLessThan(1);
+    expect(geometry.overflow).toBe(false);
+  }
+});

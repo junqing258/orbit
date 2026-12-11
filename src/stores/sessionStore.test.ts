@@ -82,4 +82,31 @@ describe("session title updates", () => {
     expect(useSessionStore.getState()).toMatchObject({ activeSessionId: null, sessionsByWorkspace: { ws: [] }, scrollOffsets: { other: 20 }, titleUpdates: {} });
     expect(useSessionStore.getState().scrollOffsets).not.toHaveProperty("s1");
   });
+
+  it("preserves activeSessionId when loading sessions for a background workspace", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    vi.spyOn(ipc, "sessionList").mockResolvedValue([
+      {
+        id: "bg-1",
+        workspaceId: "ws-bg",
+        nativeSessionId: null,
+        agentType: "codex",
+        providerId: null,
+        model: null,
+        reasoningEffort: null,
+        title: "后台项目会话",
+        status: "idle",
+        isArchived: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]);
+    try {
+      await useSessionStore.getState().loadSessions("ws-bg", { preserveActive: true });
+      expect(useSessionStore.getState().activeSessionId).toBe("s1");
+      expect(useSessionStore.getState().sessionsByWorkspace["ws-bg"]).toHaveLength(1);
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    }
+  });
 });

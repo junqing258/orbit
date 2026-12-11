@@ -123,7 +123,7 @@
 
   /* Near-monochrome two-surface workbench: paper white canvas + soft-cloud sidebar/utility */
   --workbench-header-height: 52px;
-  --chat-content-width: 880px;
+  --chat-content-width: 892px;
   --surface-titlebar: #ffffff;
   --surface-sidebar: #f1f1f1;
   --surface-chat: #ffffff;

@@ -1,17 +1,25 @@
-import { memo, useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Folder,
+  FolderOpen,
   FolderPlus,
-  MessageSquare,
+  Pin,
   RefreshCw,
   Settings,
   SquarePen,
-  Trash2,
 } from "lucide-react";
 import { OrbitLogo } from "@/components/OrbitLogo";
 import { Badge } from "@/components/ui/badge";
-import type { Session } from "@/lib/ipc/types";
+import type { Session, Workspace } from "@/lib/ipc/types";
 import { cn } from "@/lib/utils";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -23,10 +31,155 @@ import {
   type MenuAnchorPoint,
   type SessionActionTarget,
 } from "./SessionActions";
+import {
+  WorkspaceActionDialog,
+  WorkspaceMenu,
+  type WorkspaceActionTarget,
+} from "./WorkspaceActions";
 
 const EMPTY_SESSIONS: Session[] = [];
-const SESSION_ROW_HEIGHT = 38;
-const SESSION_VIRTUALIZE_THRESHOLD = 40;
+const DEFAULT_VISIBLE_SESSIONS = 5;
+const TREE_VIRTUALIZE_THRESHOLD = 40;
+
+const ROW_HEIGHT_WORKSPACE = 34;
+const ROW_HEIGHT_WORKSPACE_GAP = 42;
+const ROW_HEIGHT_SESSION = 34;
+const ROW_HEIGHT_EMPTY = 30;
+const ROW_HEIGHT_TOGGLE_MORE = 30;
+
+type SidebarTreeRow =
+  | {
+      kind: "workspace";
+      key: string;
+      workspace: Workspace;
+      collapsed: boolean;
+      pinned: boolean;
+      archivableCount: number;
+      runningCount: number;
+      activeSessionCount: number;
+      isFirst: boolean;
+    }
+  | {
+      kind: "session";
+      key: string;
+      session: Session;
+      sessionIndex: number;
+    }
+  | {
+      kind: "empty";
+      key: string;
+      workspaceId: string;
+    }
+  | {
+      kind: "toggle-more";
+      key: string;
+      workspaceId: string;
+      workspaceName: string;
+      expanded: boolean;
+      remainingCount: number;
+    };
+
+const WorkspaceRow = memo(function WorkspaceRow({
+  workspace,
+  isActiveWorkspace,
+  collapsed,
+  pinned,
+  archivableCount,
+  runningCount,
+  isFirst,
+  onToggleCollapse,
+  onNewSession,
+  onAction,
+}: {
+  workspace: Workspace;
+  isActiveWorkspace: boolean;
+  collapsed: boolean;
+  pinned: boolean;
+  archivableCount: number;
+  runningCount: number;
+  isFirst: boolean;
+  onToggleCollapse: (workspaceId: string) => void;
+  onNewSession: (workspaceId: string) => void;
+  onAction: (target: WorkspaceActionTarget) => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  return (
+    <div className={cn(!isFirst && "pt-2")}>
+      <div
+        className={cn(
+          "group flex h-8 w-full items-center gap-0.5 rounded-xl pr-1 transition-colors duration-150",
+          menuOpen
+            ? "bg-canvas/75 text-ink"
+            : isActiveWorkspace
+              ? "text-ink hover:bg-canvas/70"
+              : "text-charcoal hover:bg-canvas/70 hover:text-ink",
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => onToggleCollapse(workspace.id)}
+          aria-expanded={!collapsed}
+          title={workspace.rootPath}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl py-1.5 pl-2.5 pr-1 text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          {collapsed ? (
+            <Folder
+              aria-hidden="true"
+              className={cn(
+                "h-3.5 w-3.5 shrink-0",
+                isActiveWorkspace ? "text-ink" : "text-graphite",
+              )}
+            />
+          ) : (
+            <FolderOpen
+              aria-hidden="true"
+              className={cn(
+                "h-3.5 w-3.5 shrink-0",
+                isActiveWorkspace ? "text-ink" : "text-graphite",
+              )}
+            />
+          )}
+          <span className="min-w-0 truncate">{workspace.name}</span>
+          {pinned && (
+            <Pin
+              aria-hidden="true"
+              className="h-2.5 w-2.5 shrink-0 text-steel"
+            />
+          )}
+        </button>
+
+        <WorkspaceMenu
+          workspace={workspace}
+          pinned={pinned}
+          archivableCount={archivableCount}
+          runningCount={runningCount}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          onAction={onAction}
+        />
+
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onNewSession(workspace.id);
+          }}
+          title={`在 ${workspace.name} 中新开对话`}
+          aria-label={`在 ${workspace.name} 中新开对话`}
+          className={cn(
+            "flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-steel transition-all hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+            menuOpen
+              ? "opacity-100"
+              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100",
+          )}
+        >
+          <SquarePen className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+});
 
 const SessionRow = memo(function SessionRow({
   session,
@@ -36,69 +189,63 @@ const SessionRow = memo(function SessionRow({
 }: {
   session: Session;
   active: boolean;
-  onSelect: (sessionId: string) => void;
+  onSelect: (session: Session) => void;
   onAction: (target: SessionActionTarget) => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [menuAnchorPoint, setMenuAnchorPoint] = useState<MenuAnchorPoint | null>(null);
-
-  const handleMenuOpenChange = useCallback((nextOpen: boolean) => {
-    setMenuOpen(nextOpen);
-    if (!nextOpen) setMenuAnchorPoint(null);
-  }, []);
+  // The context-menu position doubles as the "menu is open" flag for this row.
+  const [menuPoint, setMenuPoint] = useState<MenuAnchorPoint | null>(null);
 
   const handleContextMenu = useCallback((event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
-    setMenuAnchorPoint({ x: event.clientX, y: event.clientY });
-    setMenuOpen(true);
+    setMenuPoint({ x: event.clientX, y: event.clientY });
   }, []);
+
+  const showStatusDot =
+    session.status === "running" ||
+    session.status === "waiting_approval" ||
+    session.status === "error";
 
   return (
     <div
       onContextMenu={handleContextMenu}
       className={cn(
-        "group flex w-full items-center rounded-full text-[13px] transition-colors duration-150",
+        "flex h-8 w-full items-center rounded-full text-[13px] transition-colors duration-150",
         active
           ? "bg-canvas font-medium text-ink shadow-lift"
-          : menuOpen
+          : menuPoint
             ? "bg-canvas/60 text-ink"
             : "text-charcoal hover:bg-canvas/60 hover:text-ink",
       )}
     >
       <button
         type="button"
-        onClick={() => onSelect(session.id)}
+        onClick={() => onSelect(session)}
         title={session.title}
         aria-current={active ? "true" : undefined}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full py-2 pl-3 pr-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-full py-1.5 pl-8 pr-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
-        <MessageSquare
-          className={cn(
-            "h-3.5 w-3.5 shrink-0",
-            active ? "text-ink" : "text-steel",
-          )}
-        />
         <span className="min-w-0 flex-1 truncate">{session.title}</span>
-        <span
-          className={cn(
-            "h-1.5 w-1.5 shrink-0 rounded-full",
-            session.status === "running"
-              ? "animate-pulse bg-ink"
-              : session.status === "waiting_approval"
-                ? "bg-accent-ember"
-                : session.status === "error"
-                  ? "bg-destructive"
-                  : "bg-steel/50",
-          )}
-        />
+        {showStatusDot && (
+          <span
+            className={cn(
+              "h-1.5 w-1.5 shrink-0 rounded-full",
+              session.status === "running"
+                ? "animate-pulse bg-ink"
+                : session.status === "waiting_approval"
+                  ? "bg-accent-ember"
+                  : "bg-destructive",
+            )}
+          />
+        )}
       </button>
-      <SessionMenu
-        session={session}
-        onAction={onAction}
-        open={menuOpen}
-        onOpenChange={handleMenuOpenChange}
-        anchorPoint={menuAnchorPoint}
-      />
+      {menuPoint && (
+        <SessionMenu
+          session={session}
+          onAction={onAction}
+          anchorPoint={menuPoint}
+          onClose={() => setMenuPoint(null)}
+        />
+      )}
     </div>
   );
 });
@@ -106,26 +253,32 @@ const SessionRow = memo(function SessionRow({
 export const Sidebar = memo(function Sidebar() {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const pinnedWorkspaceIds = useWorkspaceStore((s) => s.pinnedWorkspaceIds);
+  const collapsedWorkspaceIds = useWorkspaceStore((s) => s.collapsedWorkspaceIds);
   const addWorkspaceFromDialog = useWorkspaceStore(
     (s) => s.addWorkspaceFromDialog,
   );
   const selectWorkspace = useWorkspaceStore((s) => s.selectWorkspace);
-  const removeWorkspace = useWorkspaceStore((s) => s.removeWorkspace);
-
-  const allSessions = useSessionStore((s) =>
-    activeWorkspaceId
-      ? (s.sessionsByWorkspace[activeWorkspaceId] ?? EMPTY_SESSIONS)
-      : EMPTY_SESSIONS,
+  const toggleWorkspaceCollapsed = useWorkspaceStore(
+    (s) => s.toggleWorkspaceCollapsed,
   );
+  const setWorkspaceCollapsed = useWorkspaceStore(
+    (s) => s.setWorkspaceCollapsed,
+  );
+
+  const sessionsByWorkspace = useSessionStore((s) => s.sessionsByWorkspace);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const createSession = useSessionStore((s) => s.createSession);
   const selectSession = useSessionStore((s) => s.selectSession);
+
   const [showArchived, setShowArchived] = useState(false);
-  const [actionTarget, setActionTarget] = useState<SessionActionTarget | null>(null);
-  const currentSessions = useMemo(
-    () => allSessions.filter((session) => session.isArchived === showArchived),
-    [allSessions, showArchived],
-  );
+  const [expandedMoreByWorkspace, setExpandedMoreByWorkspace] = useState<
+    Record<string, boolean>
+  >({});
+  const [sessionActionTarget, setSessionActionTarget] =
+    useState<SessionActionTarget | null>(null);
+  const [workspaceActionTarget, setWorkspaceActionTarget] =
+    useState<WorkspaceActionTarget | null>(null);
 
   const defaultProviderId = useProviderStore((s) => s.defaultProviderId);
   const providers = useProviderStore((s) => s.providers);
@@ -133,28 +286,273 @@ export const Sidebar = memo(function Sidebar() {
   const refreshing = useProviderStore((s) => s.refreshing);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
 
-  const sessionsScrollRef = useRef<HTMLElement | null>(null);
-  const currentSessionsRef = useRef(currentSessions);
-  currentSessionsRef.current = currentSessions;
+  const orderedWorkspaces = useMemo(() => {
+    if (pinnedWorkspaceIds.length === 0) return workspaces;
+    const pinRank = new Map(pinnedWorkspaceIds.map((id, idx) => [id, idx]));
+    return [...workspaces].sort((a, b) => {
+      const aRank = pinRank.get(a.id);
+      const bRank = pinRank.get(b.id);
+      if (aRank !== undefined && bRank !== undefined) return aRank - bRank;
+      if (aRank !== undefined) return -1;
+      if (bRank !== undefined) return 1;
+      return 0;
+    });
+  }, [workspaces, pinnedWorkspaceIds]);
 
-  const getSessionKey = useCallback(
-    (index: number) => currentSessionsRef.current[index]?.id ?? index,
+  const pinnedSet = useMemo(
+    () => new Set(pinnedWorkspaceIds),
+    [pinnedWorkspaceIds],
+  );
+  const collapsedSet = useMemo(
+    () => new Set(collapsedWorkspaceIds),
+    [collapsedWorkspaceIds],
+  );
+
+  const { treeRows, totalArchivedCount } = useMemo(() => {
+    const rows: SidebarTreeRow[] = [];
+    let archivedTotal = 0;
+    let visibleWorkspaceCount = 0;
+    let sessionIndexCounter = 0;
+
+    for (const ws of orderedWorkspaces) {
+      const allWsSessions = sessionsByWorkspace[ws.id] ?? EMPTY_SESSIONS;
+      const activeSessions: Session[] = [];
+      const archivedSessions: Session[] = [];
+      let archivableCount = 0;
+      let runningCount = 0;
+
+      for (const s of allWsSessions) {
+        if (s.isArchived) {
+          archivedSessions.push(s);
+        } else {
+          activeSessions.push(s);
+          if (s.status === "running" || s.status === "waiting_approval") {
+            runningCount++;
+          } else {
+            archivableCount++;
+          }
+        }
+      }
+
+      archivedTotal += archivedSessions.length;
+
+      const list = showArchived ? archivedSessions : activeSessions;
+      if (showArchived && list.length === 0) {
+        continue;
+      }
+
+      const collapsed = showArchived ? false : collapsedSet.has(ws.id);
+      const isFirst = visibleWorkspaceCount === 0;
+      visibleWorkspaceCount++;
+
+      rows.push({
+        kind: "workspace",
+        key: `ws:${ws.id}`,
+        workspace: ws,
+        collapsed,
+        pinned: pinnedSet.has(ws.id),
+        archivableCount,
+        runningCount,
+        activeSessionCount: activeSessions.length,
+        isFirst,
+      });
+
+      if (collapsed) continue;
+
+      if (list.length === 0) {
+        rows.push({
+          kind: "empty",
+          key: `empty:${ws.id}`,
+          workspaceId: ws.id,
+        });
+        continue;
+      }
+
+      const expandedMore = Boolean(expandedMoreByWorkspace[ws.id]);
+      const hasOverflow = list.length > DEFAULT_VISIBLE_SESSIONS;
+      const visibleSessions =
+        hasOverflow && !expandedMore
+          ? list.slice(0, DEFAULT_VISIBLE_SESSIONS)
+          : list;
+
+      for (const session of visibleSessions) {
+        rows.push({
+          kind: "session",
+          key: `sess:${session.id}`,
+          session,
+          sessionIndex: sessionIndexCounter++,
+        });
+      }
+
+      if (hasOverflow) {
+        rows.push({
+          kind: "toggle-more",
+          key: `more:${ws.id}`,
+          workspaceId: ws.id,
+          workspaceName: ws.name,
+          expanded: expandedMore,
+          remainingCount: list.length - DEFAULT_VISIBLE_SESSIONS,
+        });
+      }
+    }
+
+    return { treeRows: rows, totalArchivedCount: archivedTotal };
+  }, [
+    orderedWorkspaces,
+    sessionsByWorkspace,
+    showArchived,
+    collapsedSet,
+    pinnedSet,
+    expandedMoreByWorkspace,
+  ]);
+
+  const handleToggleWorkspace = useCallback(
+    (workspaceId: string) => {
+      if (showArchived) return;
+      const wsSessions = (sessionsByWorkspace[workspaceId] ?? EMPTY_SESSIONS).filter(
+        (s) => !s.isArchived,
+      );
+      if (wsSessions.length === 0 && workspaceId !== activeWorkspaceId) {
+        selectWorkspace(workspaceId);
+      }
+      toggleWorkspaceCollapsed(workspaceId);
+    },
+    [
+      showArchived,
+      sessionsByWorkspace,
+      activeWorkspaceId,
+      selectWorkspace,
+      toggleWorkspaceCollapsed,
+    ],
+  );
+
+  const handleCreateSessionInWorkspace = useCallback(
+    (workspaceId: string) => {
+      setShowArchived(false);
+      setWorkspaceCollapsed(workspaceId, false);
+      if (workspaceId !== activeWorkspaceId) {
+        selectWorkspace(workspaceId);
+      }
+      void createSession(workspaceId, {
+        providerId: defaultProviderId,
+      });
+    },
+    [
+      setWorkspaceCollapsed,
+      activeWorkspaceId,
+      selectWorkspace,
+      createSession,
+      defaultProviderId,
+    ],
+  );
+
+  const handleSelectSession = useCallback(
+    (session: Session) => {
+      if (session.workspaceId !== activeWorkspaceId) {
+        selectWorkspace(session.workspaceId);
+      }
+      selectSession(session.id);
+    },
+    [activeWorkspaceId, selectWorkspace, selectSession],
+  );
+
+  const handleToggleMore = useCallback((workspaceId: string) => {
+    setExpandedMoreByWorkspace((prev) => ({
+      ...prev,
+      [workspaceId]: !prev[workspaceId],
+    }));
+  }, []);
+
+  const treeScrollRef = useRef<HTMLElement | null>(null);
+  const treeRowsRef = useRef(treeRows);
+  treeRowsRef.current = treeRows;
+
+  const getRowKey = useCallback(
+    (index: number) => treeRowsRef.current[index]?.key ?? index,
     [],
   );
-  const getScrollElement = useCallback(() => sessionsScrollRef.current, []);
-  const estimateSize = useCallback(() => SESSION_ROW_HEIGHT, []);
+  const getScrollElement = useCallback(() => treeScrollRef.current, []);
+  const estimateSize = useCallback((index: number) => {
+    const row = treeRowsRef.current[index];
+    if (!row) return ROW_HEIGHT_SESSION;
+    switch (row.kind) {
+      case "workspace":
+        return row.isFirst ? ROW_HEIGHT_WORKSPACE : ROW_HEIGHT_WORKSPACE_GAP;
+      case "session":
+        return ROW_HEIGHT_SESSION;
+      case "empty":
+        return ROW_HEIGHT_EMPTY;
+      case "toggle-more":
+        return ROW_HEIGHT_TOGGLE_MORE;
+    }
+  }, []);
 
-  const shouldVirtualizeSessions =
-    currentSessions.length > SESSION_VIRTUALIZE_THRESHOLD;
+  const shouldVirtualize = treeRows.length > TREE_VIRTUALIZE_THRESHOLD;
 
-  const sessionVirtualizer = useVirtualizer({
-    count: shouldVirtualizeSessions ? currentSessions.length : 0,
-    getItemKey: getSessionKey,
+  const treeVirtualizer = useVirtualizer({
+    count: shouldVirtualize ? treeRows.length : 0,
+    getItemKey: getRowKey,
     getScrollElement,
     estimateSize,
     overscan: 6,
     initialRect: { width: 224, height: 600 },
   });
+
+  useEffect(() => {
+    if (shouldVirtualize) {
+      treeVirtualizer.measure();
+    }
+  }, [shouldVirtualize, treeRows, treeVirtualizer]);
+
+  const renderTreeRow = (row: SidebarTreeRow) => {
+    switch (row.kind) {
+      case "workspace":
+        return (
+          <WorkspaceRow
+            workspace={row.workspace}
+            isActiveWorkspace={row.workspace.id === activeWorkspaceId}
+            collapsed={row.collapsed}
+            pinned={row.pinned}
+            archivableCount={row.archivableCount}
+            runningCount={row.runningCount}
+            isFirst={row.isFirst}
+            onToggleCollapse={handleToggleWorkspace}
+            onNewSession={handleCreateSessionInWorkspace}
+            onAction={setWorkspaceActionTarget}
+          />
+        );
+      case "session":
+        return (
+          <SessionRow
+            session={row.session}
+            active={row.session.id === activeSessionId}
+            onSelect={handleSelectSession}
+            onAction={setSessionActionTarget}
+          />
+        );
+      case "empty":
+        return (
+          <div className="flex h-7 items-center pl-8 pr-3 text-[12px] text-steel/80">
+            暂无会话
+          </div>
+        );
+      case "toggle-more":
+        return (
+          <button
+            type="button"
+            onClick={() => handleToggleMore(row.workspaceId)}
+            aria-label={
+              row.expanded
+                ? `收起 ${row.workspaceName} 的会话`
+                : `展开显示 ${row.workspaceName} 的更多会话`
+            }
+            className="flex h-7 w-full cursor-pointer items-center rounded-full pl-8 pr-3 text-left text-[12.5px] text-steel transition-colors hover:bg-canvas/50 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          >
+            {row.expanded ? "收起" : "展开显示"}
+          </button>
+        );
+    }
+  };
 
   const activeProvider = providers.find((p) => p.id === defaultProviderId);
 
@@ -199,10 +597,7 @@ export const Sidebar = memo(function Sidebar() {
           disabled={!activeWorkspaceId}
           onClick={() => {
             if (activeWorkspaceId) {
-              setShowArchived(false);
-              void createSession(activeWorkspaceId, {
-                providerId: defaultProviderId,
-              });
+              handleCreateSessionInWorkspace(activeWorkspaceId);
             }
           }}
           className="flex w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-[13px] font-medium text-charcoal transition-colors hover:bg-canvas/75 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
@@ -212,16 +607,32 @@ export const Sidebar = memo(function Sidebar() {
         </button>
       </div>
 
-      {/* Workspaces Section */}
-      <div className="px-4 pt-2 pb-1.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium text-steel">
-            本地项目 ({workspaces.length})
-          </span>
-        </div>
+      {/* Projects & Sessions Tree Header */}
+      <div className="flex items-center justify-between px-4 pt-2 pb-1.5">
+        <span className="text-[11px] font-medium text-steel">
+          {showArchived
+            ? `已归档 (${totalArchivedCount})`
+            : `项目 (${workspaces.length})`}
+        </span>
+        <button
+          type="button"
+          aria-pressed={showArchived}
+          onClick={() => {
+            setShowArchived((value) => !value);
+            treeScrollRef.current?.scrollTo?.({ top: 0 });
+          }}
+          className="cursor-pointer rounded-full px-2 py-1 text-[11px] text-steel hover:bg-canvas/75 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          {showArchived ? "返回会话" : "已归档"}
+        </button>
       </div>
 
-      <div className="max-h-40 space-y-0.5 overflow-y-auto px-3 py-0.5">
+      {/* Unified Project-Owned Session Tree */}
+      <nav
+        ref={treeScrollRef}
+        aria-label={showArchived ? "已归档会话" : "项目与会话"}
+        className="flex-1 overflow-y-auto px-3 py-0.5 [overflow-anchor:none]"
+      >
         {workspaces.length === 0 ? (
           <button
             type="button"
@@ -231,118 +642,61 @@ export const Sidebar = memo(function Sidebar() {
             <FolderPlus className="h-3.5 w-3.5 shrink-0" />
             <span>添加本地项目目录</span>
           </button>
-        ) : (
-          workspaces.map((ws) => {
-            const active = ws.id === activeWorkspaceId;
-            return (
-              <div
-                key={ws.id}
-                className={cn(
-                  "group flex w-full items-center gap-1 rounded-full pr-1.5 transition-colors duration-150",
-                  active
-                    ? "bg-canvas font-medium text-ink shadow-lift"
-                    : "text-charcoal hover:bg-canvas/60 hover:text-ink",
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => selectWorkspace(ws.id)}
-                  title={ws.rootPath}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                >
-                  <Folder
-                    className={cn(
-                      "h-3.5 w-3.5 shrink-0",
-                      active ? "text-ink" : "text-steel",
-                    )}
-                  />
-                  <span className="truncate">{ws.name}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void removeWorkspace(ws.id)}
-                  title="移除项目索引（不删除本地文件）"
-                  aria-label={`移除项目 ${ws.name}`}
-                  className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel opacity-0 transition-all hover:bg-soft-cloud hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      {/* Sessions Section */}
-      <div className="flex items-center justify-between px-4 pt-4 pb-1.5">
-        <span className="text-[11px] font-medium text-steel">
-          {showArchived ? "已归档" : "会话列表"} ({currentSessions.length})
-        </span>
-        <button
-          type="button"
-          aria-pressed={showArchived}
-          onClick={() => { setShowArchived((value) => !value); sessionsScrollRef.current?.scrollTo?.({ top: 0 }); }}
-          className="cursor-pointer rounded-full px-2 py-1 text-[11px] text-steel hover:bg-canvas/75 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-        >
-          {showArchived ? "返回会话" : "已归档"}
-        </button>
-      </div>
-
-      <nav
-        ref={sessionsScrollRef}
-        aria-label={showArchived ? "已归档会话" : "会话列表"}
-        className="flex-1 overflow-y-auto px-3 py-0.5 [overflow-anchor:none]"
-      >
-        {currentSessions.length === 0 ? (
+        ) : treeRows.length === 0 ? (
           <div className="rounded-2xl border border-hairline bg-canvas/50 px-3.5 py-4 text-center text-[11.5px] leading-relaxed text-steel">
-            {showArchived ? "暂无已归档会话" : activeWorkspaceId
-              ? "点击上方「新建会话」开始 Codex 协作"
-              : "请先选择或添加本地项目"}
+            {showArchived ? "暂无已归档会话" : "点击上方「新建会话」开始 Codex 协作"}
           </div>
-        ) : shouldVirtualizeSessions ? (
+        ) : shouldVirtualize ? (
           <div
             className="relative w-full"
-            style={{ height: `${sessionVirtualizer.getTotalSize()}px` }}
+            style={{ height: `${treeVirtualizer.getTotalSize()}px` }}
           >
-            {sessionVirtualizer.getVirtualItems().map((vItem) => {
-              const sess = currentSessions[vItem.index];
-              if (!sess) return null;
+            {treeVirtualizer.getVirtualItems().map((vItem) => {
+              const row = treeRows[vItem.index];
+              if (!row) return null;
               return (
                 <div
-                  key={sess.id}
-                  data-session-index={vItem.index}
+                  key={row.key}
+                  data-session-index={
+                    row.kind === "session" ? row.sessionIndex : undefined
+                  }
                   className="absolute top-0 left-0 w-full pb-0.5 [contain:layout_style]"
                   style={{ transform: `translateY(${vItem.start}px)` }}
                 >
-                  <SessionRow
-                    session={sess}
-                    active={sess.id === activeSessionId}
-                    onSelect={selectSession}
-                    onAction={setActionTarget}
-                  />
+                  {renderTreeRow(row)}
                 </div>
               );
             })}
           </div>
         ) : (
           <div className="space-y-0.5">
-            {currentSessions.map((sess) => (
-              <SessionRow
-                key={sess.id}
-                session={sess}
-                active={sess.id === activeSessionId}
-                onSelect={selectSession}
-                onAction={setActionTarget}
-              />
+            {treeRows.map((row) => (
+              <div
+                key={row.key}
+                data-session-index={
+                  row.kind === "session" ? row.sessionIndex : undefined
+                }
+              >
+                {renderTreeRow(row)}
+              </div>
             ))}
           </div>
         )}
       </nav>
-      {actionTarget && (
+
+      {sessionActionTarget && (
         <SessionActionDialog
-          key={`${actionTarget.session.id}:${actionTarget.action}`}
-          target={actionTarget}
-          onClose={() => setActionTarget(null)}
+          key={`${sessionActionTarget.session.id}:${sessionActionTarget.action}`}
+          target={sessionActionTarget}
+          onClose={() => setSessionActionTarget(null)}
+        />
+      )}
+
+      {workspaceActionTarget && (
+        <WorkspaceActionDialog
+          key={`${workspaceActionTarget.workspace.id}:${workspaceActionTarget.action}`}
+          target={workspaceActionTarget}
+          onClose={() => setWorkspaceActionTarget(null)}
         />
       )}
 

@@ -15,7 +15,9 @@ test("请求路由调试显示 Codex 配置与 HTTP 地址的不一致", async (
   });
   await page.goto("/");
   await expect(page.getByText("初始研发会话").first()).toBeVisible();
-  await page.getByRole("button", { name: "请求路由调试", exact: true }).click();
+  await expect(page.getByRole("button", { name: "请求路由调试" })).toHaveCount(0);
+  await page.getByRole("button", { name: "展开/收起工作区详情", exact: true }).click();
+  await page.getByRole("tab", { name: /Runtime/ }).click();
   const diagnostics = page.getByRole("region", { name: "请求路由调试" });
   await expect(diagnostics).toBeVisible();
   await expect(diagnostics.getByText("https://api.deepseek.com/responses", { exact: true })).toBeVisible();

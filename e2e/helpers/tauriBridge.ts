@@ -215,6 +215,14 @@ export async function installOrbitTauriE2E(
           sessionsByWorkspace[ws.id] = [];
           return ws;
         }
+        case "workspace_rename": {
+          const target = workspaces.find((w) => w.id === args.id);
+          if (target) {
+            target.name = String(args.name).trim();
+            target.updatedAt = Date.now();
+          }
+          return null;
+        }
         case "workspace_remove": {
           const idx = workspaces.findIndex((w) => w.id === args.id);
           if (idx >= 0) workspaces.splice(idx, 1);

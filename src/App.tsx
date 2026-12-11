@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Bug, Moon, PanelRight, Settings, Sun } from "lucide-react";
+import { Moon, PanelRight, Settings, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { ChatPane } from "@/features/chat/ChatPane";
 import { RightPanel } from "@/features/diff/RightPanel";
@@ -24,6 +24,7 @@ function resolveIsDark(theme: "light" | "dark" | "system"): boolean {
 }
 
 export function App() {
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const loadWorkspaces = useWorkspaceStore((s) => s.loadWorkspaces);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
@@ -47,8 +48,6 @@ export function App() {
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
-  const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
-  const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
 
   const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(theme));
 
@@ -124,6 +123,17 @@ export function App() {
   ]);
 
   useEffect(() => {
+    if (workspaces.length === 0) return;
+    const loaded = useSessionStore.getState().sessionsByWorkspace;
+    for (const ws of workspaces) {
+      if (ws.id === activeWorkspaceId) continue;
+      if (!(ws.id in loaded)) {
+        void loadSessions(ws.id, { preserveActive: true });
+      }
+    }
+  }, [workspaces, activeWorkspaceId, loadSessions]);
+
+  useEffect(() => {
     if (activeWorkspaceId) {
       void loadSessions(activeWorkspaceId);
     }
@@ -169,16 +179,6 @@ export function App() {
         className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-graphite transition-colors hover:bg-soft-cloud hover:text-ink"
       >
         <Settings className="h-3.5 w-3.5" />
-      </button>
-
-      <button
-        type="button"
-        onClick={() => { setRightPanelTab("runtime"); setRightPanelOpen(true); }}
-        title="请求路由调试"
-        aria-label="请求路由调试"
-        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-graphite transition-colors hover:bg-soft-cloud hover:text-ink"
-      >
-        <Bug className="h-3.5 w-3.5" />
       </button>
 
       <button

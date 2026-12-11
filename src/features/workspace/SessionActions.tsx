@@ -1,10 +1,10 @@
-import { useMemo, useState } from "react";
-import { Archive, ArchiveRestore, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Archive, ArchiveRestore, Pencil, Trash2 } from "lucide-react";
 import { menuItemClass } from "@/components/ui/menu-styles";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import type { Session } from "@/lib/ipc/types";
 import { useSessionStore } from "@/stores/sessionStore";
 
@@ -32,31 +32,23 @@ function createPointRect(x: number, y: number): DOMRect {
   };
 }
 
+// Right-click only: no inline trigger, the menu is anchored at the pointer position.
 export function SessionMenu({
   session,
   onAction,
-  open: controlledOpen,
-  onOpenChange,
-  anchorPoint = null,
+  anchorPoint,
+  onClose,
 }: {
   session: Session;
   onAction: (target: SessionActionTarget) => void;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  anchorPoint?: MenuAnchorPoint | null;
+  anchorPoint: MenuAnchorPoint;
+  onClose: () => void;
 }) {
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const open = controlledOpen ?? uncontrolledOpen;
-  const setOpen = onOpenChange ?? setUncontrolledOpen;
-  const anchorRef = useMemo(
-    () => ({
-      current: {
-        getBoundingClientRect: () =>
-          createPointRect(anchorPoint?.x ?? 0, anchorPoint?.y ?? 0),
-      },
-    }),
-    [anchorPoint],
-  );
+  const anchorRef = {
+    current: {
+      getBoundingClientRect: () => createPointRect(anchorPoint.x, anchorPoint.y),
+    },
+  };
   const busy = session.status === "running" || session.status === "waiting_approval";
   const actions = [
     { action: "rename" as const, label: "重命名", Icon: Pencil, disabled: false },
@@ -65,25 +57,14 @@ export function SessionMenu({
   ];
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      {anchorPoint && <PopoverAnchor virtualRef={anchorRef} />}
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={`会话菜单 ${session.title}`}
-          aria-haspopup="menu"
-          title="会话菜单"
-          className="mr-1.5 flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel opacity-0 transition-all hover:bg-soft-cloud hover:text-ink group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring [@media(hover:none)]:opacity-100"
-        >
-          <MoreHorizontal className="h-4 w-4" />
-        </button>
-      </PopoverTrigger>
+    <Popover open onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}>
+      <PopoverAnchor virtualRef={anchorRef} />
       <PopoverContent
         role="menu"
         aria-label={`会话操作 ${session.title}`}
         align="start"
         side="right"
-        sideOffset={anchorPoint ? 2 : 8}
+        sideOffset={2}
         collisionPadding={8}
         className="w-36"
         onContextMenu={(event) => {
@@ -108,7 +89,7 @@ export function SessionMenu({
             disabled={disabled}
             title={disabled ? "请先停止当前执行" : undefined}
             onClick={() => {
-              setOpen(false);
+              onClose();
               onAction({ session, action });
             }}
             className={`${menuItemClass} cursor-pointer ${action === "delete" ? "text-destructive" : "text-ink"}`}

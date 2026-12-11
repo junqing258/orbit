@@ -1,5 +1,12 @@
 import type React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertTriangle,
   ArrowUp,
@@ -177,6 +184,9 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const [isComposing, setIsComposing] = useState(false);
   const [sending, setSending] = useState(false);
   const [composerHeight, setComposerHeight] = useState(148);
+  const [alignedContentWidth, setAlignedContentWidth] = useState<number | null>(
+    null,
+  );
 
   const [customCommands, setCustomCommands] = useState<CustomSlashCommand[]>([]);
   const [mentionFiles, setMentionFiles] = useState<WorkspaceFileEntry[]>([]);
@@ -193,6 +203,9 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     toModel: string;
   } | null>(null);
 
+  const mainRef = useRef<HTMLElement | null>(null);
+  const headerActionsRef = useRef<HTMLDivElement | null>(null);
+  const headerDividerRef = useRef<HTMLSpanElement | null>(null);
   const timelineRef = useRef<ChatTimelineHandle | null>(null);
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const commandMenuRef = useRef<HTMLDivElement | null>(null);
@@ -705,6 +718,57 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [prompt]);
+
+  const hasHeaderActions = Boolean(headerActions);
+
+  // Keep conversation right edge aligned with the top header divider across window sizes
+  useLayoutEffect(() => {
+    if (!hasHeaderActions) {
+      setAlignedContentWidth(null);
+      return;
+    }
+
+    const mainEl = mainRef.current;
+    const dividerEl = headerDividerRef.current;
+    if (!mainEl || !dividerEl) {
+      setAlignedContentWidth(null);
+      return;
+    }
+
+    const syncAlignedWidth = () => {
+      const mainRect = mainEl.getBoundingClientRect();
+      const dividerRect = dividerEl.getBoundingClientRect();
+      if (mainRect.width <= 0 || dividerRect.width <= 0) {
+        setAlignedContentWidth(null);
+        return;
+      }
+
+      const rightInset = mainRect.right - dividerRect.right;
+      const nextWidth = mainRect.width - rightInset * 2;
+      const resolved = nextWidth >= 480 ? nextWidth : null;
+      setAlignedContentWidth((prev) =>
+        prev != null && resolved != null && Math.abs(prev - resolved) < 0.25
+          ? prev
+          : resolved,
+      );
+    };
+
+    syncAlignedWidth();
+
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+
+    const ro = new ResizeObserver(syncAlignedWidth);
+    ro.observe(mainEl);
+    if (headerActionsRef.current) {
+      ro.observe(headerActionsRef.current);
+    }
+
+    return () => {
+      ro.disconnect();
+    };
+  }, [hasHeaderActions]);
 
   // Track floating composer height so message timeline keeps clean bottom clearance
   useEffect(() => {
@@ -1282,7 +1346,17 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           : null;
 
   return (
-    <main className="relative flex h-full min-w-0 flex-1 flex-col bg-surface-chat">
+    <main
+      ref={mainRef}
+      style={
+        alignedContentWidth != null
+          ? ({
+              "--chat-content-width": `${alignedContentWidth}px`,
+            } as React.CSSProperties)
+          : undefined
+      }
+      className="relative flex h-full min-w-0 flex-1 flex-col bg-surface-chat"
+    >
       {/* Unified Top Workbench Header — 52px integrated titlebar aligned with RightPanel */}
       <header
         data-tauri-drag-region
@@ -1327,8 +1401,13 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         </div>
 
         {headerActions && (
-          <div className="titlebar-no-drag flex shrink-0 items-center gap-2">
+          <div
+            ref={headerActionsRef}
+            className="titlebar-no-drag flex shrink-0 items-center gap-2"
+          >
             <span
+              ref={headerDividerRef}
+              data-chat-header-divider=""
               aria-hidden="true"
               className="h-4 w-px shrink-0 bg-hairline"
             />
