@@ -2,7 +2,8 @@
 use std::{collections::HashMap, time::Duration};
 
 use orbit_core::{
-    AgentAdapter, AgentEvent, AgentType, CreateSessionReq, RuntimeSpawnSpec, SendTurnReq,
+    AgentAdapter, AgentEvent, AgentType, CreateSessionReq, ProviderModel, RuntimeSpawnSpec,
+    SendTurnReq, TaskStatus,
 };
 use orbit_runtime_codex::{detect_codex_binary, CodexAppServerAdapter};
 use orbit_testkit::TempDir;
@@ -137,6 +138,7 @@ env_key = "OPENAI_API_KEY"
                 base_url: selected.then(|| format!("{origin}/{id}")),
                 api_key: (!key.is_empty()).then(|| key.into()),
                 env_overrides,
+                models: Vec::new(),
             })
             .await
             .unwrap();
@@ -158,6 +160,8 @@ env_key = "OPENAI_API_KEY"
                             model: Some("deepseek-flash".into()),
                             approval_policy: Some("never".into()),
                             sandbox_mode: Some("read-only".into()),
+                            developer_instructions: None,
+                            writable_roots: Vec::new(),
                         },
                     )
                     .await
@@ -176,6 +180,8 @@ env_key = "OPENAI_API_KEY"
                     model: Some("deepseek-flash".into()),
                     reasoning_effort: None,
                     approval_policy: None,
+                    sandbox_mode: None,
+                    writable_roots: Vec::new(),
                     attachments: Vec::new(),
                 },
             )
@@ -248,5 +254,169 @@ env_key = "OPENAI_API_KEY"
         native_id = Some(session);
         adapter.stop(id).await.unwrap();
     }
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires an installed Codex CLI; uses only a local HTTP fixture"]
+async fn provider_model_catalog_applies_context_window_without_compaction_loop() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let bin = detect_codex_binary(None).await;
+    assert!(bin.found, "{}", bin.message);
+    let root = TempDir::new("orbit-catalog-window");
+    std::fs::write(root.path().join("config.toml"), "model = \"gpt-5.3-codex\"\n").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let request_count = Arc::new(AtomicUsize::new(0));
+    let count_clone = request_count.clone();
+
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let count = count_clone.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let method = line.split_whitespace().next().unwrap_or_default().to_string();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((key, value)) = line.split_once(':') {
+                        if key.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0; length];
+                if length > 0 {
+                    stream.read_exact(&mut body).await.unwrap();
+                }
+                if method == "GET" {
+                    let _ = stream
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    return;
+                }
+                let idx = count.fetch_add(1, Ordering::SeqCst) + 1;
+                let events = [
+                    serde_json::json!({"type": "response.created", "response": {"id": format!("resp_{idx}"), "status": "in_progress"}}),
+                    serde_json::json!({"type": "response.output_item.added", "output_index": 0, "item": {"id": format!("msg_{idx}"), "type": "message", "role": "assistant", "status": "in_progress", "content": []}}),
+                    serde_json::json!({"type": "response.output_text.delta", "item_id": format!("msg_{idx}"), "output_index": 0, "content_index": 0, "delta": "ok"}),
+                    serde_json::json!({"type": "response.output_item.done", "output_index": 0, "item": {"id": format!("msg_{idx}"), "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok"}]}}),
+                    serde_json::json!({"type": "response.completed", "response": {"id": format!("resp_{idx}"), "status": "completed", "usage": {"input_tokens": 245_000, "input_tokens_details": {"cached_tokens": 244_000}, "output_tokens": 10, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 245_010}}}),
+                ];
+                let mut sse = String::new();
+                for ev in events {
+                    let kind = ev["type"].as_str().unwrap();
+                    sse.push_str(&format!("event: {kind}\ndata: {ev}\n\n"));
+                }
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+                let _ = stream.get_mut().write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+
+    let adapter = CodexAppServerAdapter::new();
+    let mut events = adapter.subscribe_events();
+    let env_overrides = HashMap::from([("CODEX_HOME".into(), root.path().display().to_string())]);
+    adapter
+        .start(RuntimeSpawnSpec {
+            runtime_id: "rt-catalog-window".into(),
+            agent_type: AgentType::Codex,
+            provider_id: "ccswitch:deepseek".into(),
+            config_version: "ds-1m".into(),
+            executable_path: bin.path.clone().unwrap(),
+            base_url: Some(format!("{origin}/v1")),
+            api_key: Some("local-ds-key".into()),
+            env_overrides,
+            models: vec![ProviderModel {
+                id: "deepseek-flash".into(),
+                display_name: Some("DeepSeek V4 Flash".into()),
+                reasoning_levels: vec!["low".into(), "high".into()],
+                context_window: Some(1_048_576),
+                auto_compact_token_limit: None,
+            }],
+        })
+        .await
+        .unwrap();
+
+    let session = adapter
+        .create_session(
+            "rt-catalog-window",
+            CreateSessionReq {
+                session_id: "sess-ds".into(),
+                cwd: root.path().display().to_string(),
+                model: Some("deepseek-flash".into()),
+                approval_policy: Some("never".into()),
+                sandbox_mode: Some("read-only".into()),
+                developer_instructions: None,
+                writable_roots: Vec::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .native_session_id;
+
+    adapter
+        .send_turn(
+            "rt-catalog-window",
+            SendTurnReq {
+                session_id: "sess-ds".into(),
+                native_session_id: session,
+                task_id: "task-ds".into(),
+                prompt: "hi".into(),
+                model: Some("deepseek-flash".into()),
+                reasoning_effort: None,
+                approval_policy: None,
+                sandbox_mode: None,
+                writable_roots: Vec::new(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut observed_window = None;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match events.recv().await.unwrap() {
+                AgentEvent::TokenUsageUpdated(payload) => {
+                    observed_window = payload.context_window;
+                }
+                AgentEvent::TaskStatusChanged { status, error_message, .. } => {
+                    assert_eq!(status, TaskStatus::Completed, "unexpected turn error: {error_message:?}");
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("turn should complete cleanly");
+
+    assert_eq!(
+        observed_window,
+        Some(996_147),
+        "Codex should apply 1M * 95% effective context window from Orbit's synthesized model catalog"
+    );
+    assert_eq!(
+        request_count.load(Ordering::SeqCst),
+        1,
+        "245K input tokens must not trigger auto-compaction under a 1M context window"
+    );
+
+    adapter.stop("rt-catalog-window").await.unwrap();
     server.abort();
 }

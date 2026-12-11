@@ -25,6 +25,7 @@ fn spawn_spec(runtime_id: &str, provider_id: &str, base_url: &str, api_key: &str
         base_url: Some(base_url.to_string()),
         api_key: Some(api_key.to_string()),
         env_overrides: HashMap::new(),
+        models: Vec::new(),
     }
 }
 
@@ -52,6 +53,8 @@ async fn codex_binary_detection_and_streaming_turn() {
                 model: Some("gpt-5.3-codex".into()),
                 approval_policy: Some("on-request".into()),
                 sandbox_mode: Some("workspace-write".into()),
+                developer_instructions: None,
+                writable_roots: Vec::new(),
             },
         )
         .await
@@ -68,6 +71,8 @@ async fn codex_binary_detection_and_streaming_turn() {
                 model: Some("gpt-5.3-codex".into()),
                 reasoning_effort: Some("medium".into()),
                 approval_policy: None,
+                sandbox_mode: None,
+                writable_roots: Vec::new(),
                 attachments: Vec::new(),
             },
         )
@@ -123,6 +128,8 @@ async fn codex_approval_request_and_decision_roundtrip() {
                 model: None,
                 approval_policy: Some("on-request".into()),
                 sandbox_mode: Some("workspace-write".into()),
+                developer_instructions: None,
+                writable_roots: Vec::new(),
             },
         )
         .await
@@ -139,6 +146,8 @@ async fn codex_approval_request_and_decision_roundtrip() {
                 model: None,
                 reasoning_effort: None,
                 approval_policy: None,
+                sandbox_mode: None,
+                writable_roots: Vec::new(),
                 attachments: Vec::new(),
             },
         )
@@ -203,6 +212,8 @@ async fn codex_interrupt_slow_turn() {
                 model: None,
                 approval_policy: None,
                 sandbox_mode: None,
+                developer_instructions: None,
+                writable_roots: Vec::new(),
             },
         )
         .await
@@ -219,6 +230,8 @@ async fn codex_interrupt_slow_turn() {
                 model: None,
                 reasoning_effort: None,
                 approval_policy: None,
+                sandbox_mode: None,
+                writable_roots: Vec::new(),
                 attachments: Vec::new(),
             },
         )
@@ -277,6 +290,8 @@ async fn multi_runtime_provider_isolation_and_crash_containment() {
                 model: None,
                 approval_policy: None,
                 sandbox_mode: None,
+                developer_instructions: None,
+                writable_roots: Vec::new(),
             },
         )
         .await
@@ -290,6 +305,8 @@ async fn multi_runtime_provider_isolation_and_crash_containment() {
                 model: None,
                 approval_policy: None,
                 sandbox_mode: None,
+                developer_instructions: None,
+                writable_roots: Vec::new(),
             },
         )
         .await
@@ -307,6 +324,8 @@ async fn multi_runtime_provider_isolation_and_crash_containment() {
                 model: None,
                 reasoning_effort: None,
                 approval_policy: None,
+                sandbox_mode: None,
+                writable_roots: Vec::new(),
                 attachments: Vec::new(),
             },
         )
@@ -323,6 +342,8 @@ async fn multi_runtime_provider_isolation_and_crash_containment() {
                 model: None,
                 reasoning_effort: None,
                 approval_policy: None,
+                sandbox_mode: None,
+                writable_roots: Vec::new(),
                 attachments: Vec::new(),
             },
         )
@@ -360,6 +381,8 @@ async fn multi_runtime_provider_isolation_and_crash_containment() {
                 model: None,
                 reasoning_effort: None,
                 approval_policy: None,
+                sandbox_mode: None,
+                writable_roots: Vec::new(),
                 attachments: Vec::new(),
             },
         )
@@ -393,6 +416,8 @@ async fn multi_runtime_provider_isolation_and_crash_containment() {
                 model: None,
                 reasoning_effort: None,
                 approval_policy: None,
+                sandbox_mode: None,
+                writable_roots: Vec::new(),
                 attachments: Vec::new(),
             },
         )

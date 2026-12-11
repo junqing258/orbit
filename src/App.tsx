@@ -12,6 +12,7 @@ import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { useStaticServerStore } from "@/stores/staticServerStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
@@ -39,6 +40,8 @@ export function App() {
   const loadProviders = useProviderStore((s) => s.loadProviders);
   const applyRefreshed = useProviderStore((s) => s.applyRefreshed);
   const loadSettings = useSettingsStore((s) => s.loadSettings);
+  const refreshStaticPreview = useStaticServerStore((s) => s.refreshAll);
+  const setStaticServerStatus = useStaticServerStore((s) => s.setStatus);
   const theme = useUiStore((s) => s.theme);
   const setTheme = useUiStore((s) => s.setTheme);
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
@@ -70,6 +73,7 @@ export function App() {
     void loadWorkspaces();
     void loadProviders();
     void loadSettings();
+    void refreshStaticPreview();
 
     const unlisteners: Array<() => void> = [];
     let disposed = false;
@@ -89,6 +93,9 @@ export function App() {
         }),
         ipc.onProviderRefreshed(({ providers, ccswitchDetected }) => {
           applyRefreshed(providers, ccswitchDetected);
+        }),
+        ipc.onStaticServerStatusChanged((status) => {
+          setStaticServerStatus(status);
         }),
       ]);
       if (disposed) {

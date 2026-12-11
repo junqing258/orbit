@@ -18,6 +18,8 @@ import type {
   Session,
   SessionTitleUpdate,
   SessionTokenUsage,
+  StaticServerStatus,
+  StaticSiteEntry,
   StreamDelta,
   StructuredFileDiff,
   TaskStatus,
@@ -147,6 +149,16 @@ export const ipc = {
   codexDetect: (customPath?: string | null) =>
     call<CodexBinaryInfo>("codex_detect", { customPath }),
 
+  // Built-in Static HTTP Preview Server
+  staticServerStatus: () => call<StaticServerStatus>("static_server_status"),
+  staticServerRestart: () => call<StaticServerStatus>("static_server_restart"),
+  staticSiteList: () => call<StaticSiteEntry[]>("static_site_list"),
+  staticSitePublishPath: (path: string, workspaceId: string | null) =>
+    call<StaticSiteEntry>("static_site_publish_path", { path, workspaceId }),
+  staticSiteDelete: (slug: string) =>
+    call<void>("static_site_delete", { slug }),
+  staticSiteClear: () => call<number>("static_site_clear"),
+
   // Event subscriptions
   onSessionTitleUpdated: (cb: (payload: SessionTitleUpdate) => void): Promise<UnlistenFn> =>
     isTauriRuntime()
@@ -202,6 +214,14 @@ export const ipc = {
     isTauriRuntime()
       ? listen("provider:config_refreshed", (e) =>
           cb(e.payload as { providers: Provider[]; ccswitchDetected: boolean }),
+        )
+      : Promise.resolve(() => {}),
+  onStaticServerStatusChanged: (
+    cb: (status: StaticServerStatus) => void,
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<StaticServerStatus>("static_server:status_changed", (e) =>
+          cb(e.payload),
         )
       : Promise.resolve(() => {}),
 };

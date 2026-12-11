@@ -6,6 +6,7 @@ members = [
     "crates/orbit-provider-ccswitch",
     "crates/orbit-storage",
     "crates/orbit-git",
+    "crates/orbit-static-server",
     "crates/orbit-testkit",
     "src-tauri",
 ]
@@ -41,3 +42,4 @@ orbit-runtime-codex = { path = "crates/orbit-runtime-codex" }
 orbit-provider-ccswitch = { path = "crates/orbit-provider-ccswitch" }
 orbit-storage = { path = "crates/orbit-storage" }
 orbit-git = { path = "crates/orbit-git" }
+orbit-static-server = { path = "crates/orbit-static-server" }

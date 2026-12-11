@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-export type RightPanelTab = "diff" | "runtime";
+export type RightPanelTab = "diff" | "runtime" | "preview";
 export type ThemeMode = "light" | "dark" | "system";
 
 const THEME_STORAGE_KEY = "orbit-theme";

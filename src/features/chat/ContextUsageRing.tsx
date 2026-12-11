@@ -14,11 +14,15 @@ interface ContextUsageRingProps {
   messages: MessageItem[];
   draftText: string;
   usage?: SessionTokenUsage;
+  modelContextWindow?: number | null;
 }
 
 export function inferModelContextWindow(model: string): number {
   const lower = model.toLowerCase();
   if (lower.includes("gemini")) return 1_000_000;
+  if (lower.includes("deepseek-flash") || lower.includes("deepseek-v4")) {
+    return 1_048_576;
+  }
   if (lower.includes("deepseek")) return 128_000;
   if (lower.includes("gpt-5") || lower.includes("codex")) return 272_000;
   return 200_000;
@@ -56,6 +60,7 @@ export const ContextUsageRing = memo(function ContextUsageRing({
   messages,
   draftText,
   usage,
+  modelContextWindow,
 }: ContextUsageRingProps) {
   const hasRealUsage = Boolean(usage && usage.usedTokens > 0);
   const messagesEstimatedTokens = useMemo(() => {
@@ -68,9 +73,13 @@ export const ContextUsageRing = memo(function ContextUsageRing({
   }, [hasRealUsage, messages]);
 
   const stats = useMemo(() => {
-    const inferredWindow = inferModelContextWindow(model);
+    const configuredWindow =
+      typeof modelContextWindow === "number" && modelContextWindow > 0
+        ? modelContextWindow
+        : null;
+    const fallbackWindow = configuredWindow ?? inferModelContextWindow(model);
     if (usage && usage.usedTokens > 0) {
-      const contextWindow = usage.contextWindow ?? inferredWindow;
+      const contextWindow = usage.contextWindow ?? fallbackWindow;
       const ratio =
         contextWindow > 0
           ? Math.min(1, Math.max(0, usage.usedTokens / contextWindow))
@@ -85,16 +94,16 @@ export const ContextUsageRing = memo(function ContextUsageRing({
 
     const estimated = messagesEstimatedTokens + estimateTextTokens(draftText);
     const ratio =
-      inferredWindow > 0
-        ? Math.min(1, Math.max(0, estimated / inferredWindow))
+      fallbackWindow > 0
+        ? Math.min(1, Math.max(0, estimated / fallbackWindow))
         : 0;
     return {
       usedTokens: estimated,
-      contextWindow: inferredWindow,
+      contextWindow: fallbackWindow,
       ratio,
       isEstimated: true,
     };
-  }, [model, messagesEstimatedTokens, draftText, usage]);
+  }, [model, modelContextWindow, messagesEstimatedTokens, draftText, usage]);
 
   const rawPercent = stats.ratio * 100;
   const percentLabel =

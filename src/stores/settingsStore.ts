@@ -1,6 +1,15 @@
 import { create } from "zustand";
 import { ipc, isTauriRuntime } from "@/lib/ipc/client";
-import type { AppSettings } from "@/lib/ipc/types";
+import type { AppSettings, StaticServerSettings } from "@/lib/ipc/types";
+
+export const DEFAULT_STATIC_SERVER_SETTINGS: StaticServerSettings = {
+  enabled: true,
+  bindLan: true,
+  port: 18420,
+  rootDir: null,
+  hostOverride: null,
+  autoInjectPrompt: true,
+};
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   codexPath: null,
@@ -10,6 +19,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   approvalPolicy: "on-request",
   sandboxMode: "workspace-write",
   theme: "system",
+  staticServer: { ...DEFAULT_STATIC_SERVER_SETTINGS },
 };
 
 interface SettingsState {

@@ -38,12 +38,36 @@ pub fn default_ccswitch_dir() -> Option<PathBuf> {
 }
 
 pub fn compute_config_version(base_url: &str, model: Option<&str>, api_key: Option<&str>) -> String {
+    compute_config_version_with_models(base_url, model, api_key, &[])
+}
+
+pub fn compute_config_version_with_models(
+    base_url: &str,
+    model: Option<&str>,
+    api_key: Option<&str>,
+    models: &[ProviderModel],
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(base_url.as_bytes());
     hasher.update(b"|");
     hasher.update(model.unwrap_or_default().as_bytes());
     hasher.update(b"|");
     hasher.update(api_key.unwrap_or_default().as_bytes());
+    for item in models {
+        if item.context_window.is_some() || item.auto_compact_token_limit.is_some() {
+            hasher.update(b"|m:");
+            hasher.update(item.id.as_bytes());
+            hasher.update(b":");
+            hasher.update(item.context_window.unwrap_or(0).to_string().as_bytes());
+            hasher.update(b":");
+            hasher.update(
+                item.auto_compact_token_limit
+                    .unwrap_or(0)
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+    }
     let full = format!("{:x}", hasher.finalize());
     full[..12].to_string()
 }
@@ -213,7 +237,12 @@ fn read_from_sqlite(db_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
             row.map_err(|e| OrbitError::Provider(format!("decode cc-switch row failed: {e}")))?;
         let parsed: Value = serde_json::from_str(&settings_raw).unwrap_or(Value::Null);
         let (base_url, default_model, api_key, models) = extract_codex_fields(&parsed);
-        let version = compute_config_version(&base_url, default_model.as_deref(), api_key.as_deref());
+        let version = compute_config_version_with_models(
+            &base_url,
+            default_model.as_deref(),
+            api_key.as_deref(),
+            &models,
+        );
 
         records.push(CcSwitchProviderRecord {
             provider: Provider {
@@ -283,8 +312,12 @@ fn read_from_json(json_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
                     .map(ToString::to_string),
             );
             let (base_url, default_model, api_key, models) = extract_codex_fields(settings);
-            let version =
-                compute_config_version(&base_url, default_model.as_deref(), api_key.as_deref());
+            let version = compute_config_version_with_models(
+                &base_url,
+                default_model.as_deref(),
+                api_key.as_deref(),
+                &models,
+            );
 
             records.push(CcSwitchProviderRecord {
                 provider: Provider {
@@ -332,6 +365,8 @@ pub fn load_default_env_codex_models() -> Vec<ProviderModel> {
                             id: m.to_string(),
                             display_name: None,
                             reasoning_levels: Vec::new(),
+                            context_window: None,
+                            auto_compact_token_limit: None,
                         },
                     );
                 }
@@ -347,6 +382,8 @@ pub fn load_default_env_codex_models() -> Vec<ProviderModel> {
                 id: preset.to_string(),
                 display_name: None,
                 reasoning_levels: Vec::new(),
+                context_window: None,
+                auto_compact_token_limit: None,
             },
         );
     }
@@ -365,6 +402,14 @@ fn push_unique_model(models: &mut Vec<ProviderModel>, candidate: ProviderModel) 
         if existing.reasoning_levels.is_empty() && !candidate.reasoning_levels.is_empty() {
             existing.reasoning_levels = candidate.reasoning_levels;
         }
+        if existing.context_window.is_none() && candidate.context_window.is_some() {
+            existing.context_window = candidate.context_window;
+        }
+        if existing.auto_compact_token_limit.is_none()
+            && candidate.auto_compact_token_limit.is_some()
+        {
+            existing.auto_compact_token_limit = candidate.auto_compact_token_limit;
+        }
         return;
     }
     models.push(ProviderModel {
@@ -374,6 +419,8 @@ fn push_unique_model(models: &mut Vec<ProviderModel>, candidate: ProviderModel) 
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()),
         reasoning_levels: candidate.reasoning_levels,
+        context_window: candidate.context_window.filter(|&w| w > 0),
+        auto_compact_token_limit: candidate.auto_compact_token_limit.filter(|&l| l > 0),
     });
 }
 
@@ -387,11 +434,14 @@ fn parse_model_entry(entry: &Value) -> Option<ProviderModel> {
             id: trimmed.to_string(),
             display_name: None,
             reasoning_levels: Vec::new(),
+            context_window: None,
+            auto_compact_token_limit: None,
         });
     }
     let obj = entry.as_object()?;
     let id = obj
         .get("model")
+        .or_else(|| obj.get("slug"))
         .or_else(|| obj.get("id"))
         .and_then(Value::as_str)?
         .trim();
@@ -418,11 +468,25 @@ fn parse_model_entry(entry: &Value) -> Option<ProviderModel> {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let context_window = obj
+        .get("contextWindow")
+        .or_else(|| obj.get("context_window"))
+        .or_else(|| obj.get("maxContextWindow"))
+        .or_else(|| obj.get("max_context_window"))
+        .and_then(Value::as_u64)
+        .filter(|&w| w > 0);
+    let auto_compact_token_limit = obj
+        .get("autoCompactTokenLimit")
+        .or_else(|| obj.get("auto_compact_token_limit"))
+        .and_then(Value::as_u64)
+        .filter(|&l| l > 0);
 
     Some(ProviderModel {
         id: id.to_string(),
         display_name,
         reasoning_levels,
+        context_window,
+        auto_compact_token_limit,
     })
 }
 
@@ -440,6 +504,8 @@ fn extract_toml_nux_models(doc: &toml::Table, models: &mut Vec<ProviderModel>) {
                     id: key.clone(),
                     display_name: None,
                     reasoning_levels: Vec::new(),
+                    context_window: None,
+                    auto_compact_token_limit: None,
                 },
             );
         }
@@ -550,6 +616,8 @@ fn extract_codex_fields(
                     id: def.clone(),
                     display_name: None,
                     reasoning_levels: Vec::new(),
+                    context_window: None,
+                    auto_compact_token_limit: None,
                 },
             );
         }
@@ -695,5 +763,43 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_context_window_and_invalidates_config_version_when_changed() {
+        let settings = json!({
+            "auth": { "OPENAI_API_KEY": "sk-ds" },
+            "config": "model = \"deepseek-flash\"\nmodel_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://api.deepseek.com\"\n",
+            "modelCatalog": {
+                "models": [
+                    {
+                        "model": "deepseek-flash",
+                        "displayName": "DeepSeek V4 Flash",
+                        "contextWindow": 1048576
+                    },
+                    {
+                        "model": "deepseek-v4-pro",
+                        "displayName": "DeepSeek V4 Pro",
+                        "contextWindow": 1048576,
+                        "autoCompactTokenLimit": 900000
+                    }
+                ]
+            }
+        });
+        let (base_url, default_model, api_key, models) = extract_codex_fields(&settings);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].context_window, Some(1_048_576));
+        assert_eq!(models[0].auto_compact_token_limit, None);
+        assert_eq!(models[1].context_window, Some(1_048_576));
+        assert_eq!(models[1].auto_compact_token_limit, Some(900_000));
+
+        let v_with = compute_config_version_with_models(
+            &base_url,
+            default_model.as_deref(),
+            api_key.as_deref(),
+            &models,
+        );
+        let v_without = compute_config_version(&base_url, default_model.as_deref(), api_key.as_deref());
+        assert_ne!(v_with, v_without);
     }
 }

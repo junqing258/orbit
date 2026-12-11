@@ -4,6 +4,7 @@ mod composer_catalog;
 mod events;
 mod file_actions;
 mod state;
+mod static_server;
 
 use std::sync::Arc;
 
@@ -58,6 +59,17 @@ pub fn run() {
                 *guard = watcher;
             }
 
+            let state_for_static = setup_state.clone();
+            let handle_for_static = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let settings = state_for_static.db.load_settings().unwrap_or_default();
+                let status = state_for_static
+                    .static_server
+                    .apply_config(static_server::to_server_config(&settings.static_server))
+                    .await;
+                let _ = handle_for_static.emit("static_server:status_changed", &status);
+            });
+
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_title("Orbit — Coding Agent Workbench");
             }
@@ -95,7 +107,21 @@ pub fn run() {
             commands::settings_get,
             commands::settings_update,
             commands::codex_detect,
+            static_server::static_server_status,
+            static_server::static_server_restart,
+            static_server::static_site_list,
+            static_server::static_site_publish_path,
+            static_server::static_site_delete,
+            static_server::static_site_clear,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Orbit desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building Orbit desktop application")
+        .run(move |app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app_handle.state::<Arc<AppState>>().inner().clone();
+                tauri::async_runtime::block_on(async move {
+                    state.static_server.shutdown().await;
+                });
+            }
+        });
 }

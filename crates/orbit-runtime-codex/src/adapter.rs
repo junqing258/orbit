@@ -19,6 +19,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
 use tracing::{debug, error, warn};
 use uuid::Uuid;
 use crate::diagnostics::{observe_notification, safe_url, RequestRouteDiagnostic, ThreadRoute};
+use crate::model_catalog::{resolve_codex_home, write_runtime_model_catalog, RuntimeModelCatalog};
 
 struct RuntimeProcess {
     spec: RuntimeSpawnSpec,
@@ -29,6 +30,7 @@ struct RuntimeProcess {
     next_rpc_id: AtomicI64,
     child: Arc<Mutex<Child>>,
     thread_routes: Mutex<HashMap<String, ThreadRoute>>,
+    model_catalog: Option<RuntimeModelCatalog>,
 }
 
 const ORBIT_MODEL_PROVIDER: &str = "orbit_session";
@@ -346,6 +348,16 @@ impl AgentAdapter for CodexAppServerAdapter {
             }
         }
 
+        let codex_home = resolve_codex_home(&spec.env_overrides);
+        let model_catalog =
+            write_runtime_model_catalog(&spec.runtime_id, &spec.models, codex_home.as_deref())?;
+        if let Some(catalog) = &model_catalog {
+            let quoted_path = serde_json::to_string(&catalog.path_str())
+                .map_err(|e| OrbitError::Runtime(format!("encode catalog path failed: {e}")))?;
+            cmd.arg("-c")
+                .arg(format!("model_catalog_json={quoted_path}"));
+        }
+
         let mut child = cmd.spawn().map_err(|e| {
             OrbitError::Runtime(format!(
                 "failed to spawn codex app-server ({}): {e}",
@@ -381,6 +393,7 @@ impl AgentAdapter for CodexAppServerAdapter {
             next_rpc_id: AtomicI64::new(1),
             child: Arc::new(Mutex::new(child)),
             thread_routes: Mutex::new(HashMap::new()),
+            model_catalog,
         });
 
         // Writer task
@@ -533,21 +546,43 @@ impl AgentAdapter for CodexAppServerAdapter {
         req: CreateSessionReq,
     ) -> Result<NativeSessionInfo> {
         let rt = self.get_runtime(runtime_id).await?;
+        let mut config_map = serde_json::Map::new();
+        if has_provider_override(&rt.spec) {
+            config_map.insert(
+                format!("model_providers.{ORBIT_MODEL_PROVIDER}"),
+                provider_config(&rt.spec),
+            );
+        }
+        if !req.writable_roots.is_empty() {
+            config_map.insert(
+                "sandbox_workspace_write.writable_roots".to_string(),
+                json!(req.writable_roots),
+            );
+        }
+        if let Some(catalog) = &rt.model_catalog {
+            config_map.insert(
+                "model_catalog_json".to_string(),
+                json!(catalog.path_str()),
+            );
+        }
+        let mut start_params = json!({
+            "cwd": req.cwd,
+            "model": req.model,
+            "modelProvider": has_provider_override(&rt.spec).then_some(ORBIT_MODEL_PROVIDER),
+            "config": (!config_map.is_empty()).then_some(Value::Object(config_map)),
+            "approvalPolicy": req.approval_policy,
+            "sandbox": req.sandbox_mode,
+        });
+        if let Some(instructions) = req
+            .developer_instructions
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            start_params["developerInstructions"] = json!(instructions);
+        }
         let resp = self
-            .rpc_call(
-                &rt,
-                "thread/start",
-                json!({
-                    "cwd": req.cwd,
-                    "model": req.model,
-                    "modelProvider": has_provider_override(&rt.spec).then_some(ORBIT_MODEL_PROVIDER),
-                    "config": has_provider_override(&rt.spec).then(|| json!({
-                        format!("model_providers.{ORBIT_MODEL_PROVIDER}"): provider_config(&rt.spec),
-                    })),
-                    "approvalPolicy": req.approval_policy,
-                    "sandbox": req.sandbox_mode,
-                }),
-            )
+            .rpc_call(&rt, "thread/start", start_params)
             .await?;
 
         let native_id = resp
@@ -581,6 +616,17 @@ impl AgentAdapter for CodexAppServerAdapter {
         &self,
         runtime_id: &str,
         native_session_id: &str,
+    ) -> Result<NativeSessionSnapshot> {
+        self.resume_session_with_options(runtime_id, native_session_id, None, Vec::new())
+            .await
+    }
+
+    async fn resume_session_with_options(
+        &self,
+        runtime_id: &str,
+        native_session_id: &str,
+        developer_instructions: Option<String>,
+        writable_roots: Vec<String>,
     ) -> Result<NativeSessionSnapshot> {
         let rt = self.get_runtime(runtime_id).await?;
         // Codex rejects changing a persisted thread's provider ID on resume.
@@ -633,20 +679,38 @@ impl AgentAdapter for CodexAppServerAdapter {
         } else {
             self.default_provider_config(&rt, cwd.as_deref()).await?
         };
+        let instructions = developer_instructions
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
         if provider == "openai" && selected_provider != "openai" {
             // Built-in provider definitions are reserved and cannot be overridden.
             // Forking preserves the conversation while allowing a different provider.
+            let mut fork_config = serde_json::Map::new();
+            fork_config.insert(format!("model_providers.{ORBIT_MODEL_PROVIDER}"), definition.clone());
+            if !writable_roots.is_empty() {
+                fork_config.insert(
+                    "sandbox_workspace_write.writable_roots".to_string(),
+                    json!(writable_roots),
+                );
+            }
+            if let Some(catalog) = &rt.model_catalog {
+                fork_config.insert(
+                    "model_catalog_json".to_string(),
+                    json!(catalog.path_str()),
+                );
+            }
+            let mut fork_params = json!({
+                "threadId": native_session_id,
+                "modelProvider": ORBIT_MODEL_PROVIDER,
+                "excludeTurns": true,
+                "config": Value::Object(fork_config),
+            });
+            if let Some(text) = instructions {
+                fork_params["developerInstructions"] = json!(text);
+            }
             let response = self
-                .rpc_call(
-                    &rt,
-                    "thread/fork",
-                    json!({
-                        "threadId": native_session_id,
-                        "modelProvider": ORBIT_MODEL_PROVIDER,
-                        "excludeTurns": true,
-                        "config": { format!("model_providers.{ORBIT_MODEL_PROVIDER}"): definition },
-                    }),
-                )
+                .rpc_call(&rt, "thread/fork", fork_params)
                 .await?;
             let native_session_id = response
                 .pointer("/thread/id")
@@ -667,8 +731,27 @@ impl AgentAdapter for CodexAppServerAdapter {
             });
         }
         let mut params = json!({ "threadId": native_session_id, "modelProvider": provider });
+        let mut resume_config = serde_json::Map::new();
         if provider != "openai" {
-            params["config"] = json!({ format!("model_providers.{provider}"): definition });
+            resume_config.insert(format!("model_providers.{provider}"), definition.clone());
+        }
+        if !writable_roots.is_empty() {
+            resume_config.insert(
+                "sandbox_workspace_write.writable_roots".to_string(),
+                json!(writable_roots),
+            );
+        }
+        if let Some(catalog) = &rt.model_catalog {
+            resume_config.insert(
+                "model_catalog_json".to_string(),
+                json!(catalog.path_str()),
+            );
+        }
+        if !resume_config.is_empty() {
+            params["config"] = Value::Object(resume_config);
+        }
+        if let Some(text) = instructions {
+            params["developerInstructions"] = json!(text);
         }
         let _resp = self.rpc_call(&rt, "thread/resume", params).await?;
         rt.thread_routes.lock().await.insert(
@@ -749,6 +832,12 @@ impl AgentAdapter for CodexAppServerAdapter {
         });
         if let Some(policy) = req.approval_policy.as_deref() {
             turn_params["approvalPolicy"] = json!(policy);
+        }
+        if req.sandbox_mode.as_deref() == Some("workspace-write") && !req.writable_roots.is_empty() {
+            turn_params["sandboxPolicy"] = json!({
+                "type": "workspaceWrite",
+                "writableRoots": req.writable_roots,
+            });
         }
         let resp = self
             .rpc_call(&rt, "turn/start", turn_params)

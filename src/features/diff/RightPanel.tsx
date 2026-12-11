@@ -1,6 +1,6 @@
 import type React from "react";
 import { useEffect, useState } from "react";
-import { Cpu, FileDiff, RefreshCw, X } from "lucide-react";
+import { Cpu, FileDiff, Globe, RefreshCw, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,8 +13,10 @@ import type {
 } from "@/lib/ipc/types";
 import { cn } from "@/lib/utils";
 import { type RightPanelTab, useUiStore } from "@/stores/uiStore";
+import { useStaticServerStore } from "@/stores/staticServerStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { RequestDiagnostics } from "./RequestDiagnostics";
+import { StaticPreviewPanel } from "./StaticPreviewPanel";
 
 interface RightPanelProps {
   headerActions?: React.ReactNode;
@@ -23,6 +25,9 @@ interface RightPanelProps {
 export function RightPanel({ headerActions }: RightPanelProps) {
   const { activeWorkspaceId } = useWorkspaceStore();
   const { rightPanelTab, setRightPanelTab, setRightPanelOpen } = useUiStore();
+  const staticSitesCount = useStaticServerStore((s) => s.sites.length);
+  const staticLoading = useStaticServerStore((s) => s.loading);
+  const refreshStaticPreview = useStaticServerStore((s) => s.refreshAll);
 
   const [entries, setEntries] = useState<WorkingTreeEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -57,10 +62,12 @@ export function RightPanel({ headerActions }: RightPanelProps) {
   useEffect(() => {
     if (rightPanelTab === "diff") {
       void loadGit();
-    } else {
+    } else if (rightPanelTab === "runtime") {
       void loadRuntimes();
+    } else {
+      void refreshStaticPreview();
     }
-  }, [activeWorkspaceId, rightPanelTab]);
+  }, [activeWorkspaceId, rightPanelTab, refreshStaticPreview]);
 
   const openDiff = async (relPath: string) => {
     if (!activeWorkspaceId || !isTauriRuntime()) return;
@@ -107,6 +114,10 @@ export function RightPanel({ headerActions }: RightPanelProps) {
               <FileDiff className="h-3.5 w-3.5" />
               代码变更 ({entries.length})
             </TabsTrigger>
+            <TabsTrigger value="preview" className="gap-1.5">
+              <Globe className="h-3.5 w-3.5" />
+              静态预览 ({staticSitesCount})
+            </TabsTrigger>
             <TabsTrigger value="runtime" className="gap-1.5">
               <Cpu className="h-3.5 w-3.5" />
               Runtime ({runtimes.length})
@@ -117,16 +128,34 @@ export function RightPanel({ headerActions }: RightPanelProps) {
             size="icon"
             variant="ghost"
             className="h-7 w-7 shrink-0"
-            title={rightPanelTab === "diff" ? "刷新 Git 变更" : "刷新 Runtime"}
+            title={
+              rightPanelTab === "diff"
+                ? "刷新 Git 变更"
+                : rightPanelTab === "preview"
+                  ? "刷新静态预览"
+                  : "刷新 Runtime"
+            }
             aria-label={
-              rightPanelTab === "diff" ? "刷新 Git 变更" : "刷新 Runtime"
+              rightPanelTab === "diff"
+                ? "刷新 Git 变更"
+                : rightPanelTab === "preview"
+                  ? "刷新静态预览"
+                  : "刷新 Runtime"
             }
             onClick={() =>
-              rightPanelTab === "diff" ? void loadGit() : void loadRuntimes()
+              rightPanelTab === "diff"
+                ? void loadGit()
+                : rightPanelTab === "preview"
+                  ? void refreshStaticPreview()
+                  : void loadRuntimes()
             }
           >
             <RefreshCw
-              className={cn("h-3.5 w-3.5", loading && "animate-spin")}
+              className={cn(
+                "h-3.5 w-3.5",
+                (loading || (rightPanelTab === "preview" && staticLoading)) &&
+                  "animate-spin",
+              )}
             />
           </Button>
         </div>
@@ -240,6 +269,10 @@ export function RightPanel({ headerActions }: RightPanelProps) {
                 点击上方变更文件查看结构化 Diff
               </div>
             )}
+          </TabsContent>
+
+          <TabsContent value="preview" className="space-y-3">
+            <StaticPreviewPanel />
           </TabsContent>
 
           <TabsContent value="runtime" className="space-y-3">

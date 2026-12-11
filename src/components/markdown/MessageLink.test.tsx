@@ -130,4 +130,47 @@ describe("clickable message links", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("操作不可用");
     expect(container.querySelector(".orbit-markdown")).toHaveTextContent(/^docs\/方案.md$/);
   });
+
+  it("publishes local html file links to LAN and copies the returned URL", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const publish = vi.spyOn(ipc, "staticSitePublishPath").mockResolvedValue({
+      slug: "demo-a1b2c3",
+      name: "demo-a1b2c3",
+      kind: "directory",
+      url: "http://192.168.1.25:18420/demo-a1b2c3/",
+      entryPath: "demo-a1b2c3/index.html",
+      fullPath: "/tmp/sites/demo-a1b2c3",
+      updatedAt: 1700000000000,
+      sizeBytes: 1024,
+    });
+    vi.spyOn(ipc, "staticServerStatus").mockResolvedValue({
+      enabled: true,
+      running: true,
+      bindLan: true,
+      bindAddress: "0.0.0.0:18420",
+      port: 18420,
+      advertisedHost: "192.168.1.25",
+      baseUrl: "http://192.168.1.25:18420",
+      lanAvailable: true,
+      candidates: [],
+      rootDir: "/tmp/sites",
+      autoInjectPrompt: true,
+      lastError: null,
+    });
+    vi.spyOn(ipc, "staticSiteList").mockResolvedValue([]);
+
+    render(<MarkdownMessage text="`reports/demo.html`" />);
+    fireEvent.contextMenu(screen.getByRole("link"), { clientX: 40, clientY: 40, button: 2 });
+    const menuItem = await screen.findByRole("menuitem", { name: "发布到局域网并复制网址" });
+    fireEvent.click(menuItem);
+
+    await waitFor(() => expect(publish).toHaveBeenCalledWith("reports/demo.html", "ws-1"));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("http://192.168.1.25:18420/demo-a1b2c3/"),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "已发布到局域网并复制网址：http://192.168.1.25:18420/demo-a1b2c3/",
+    );
+  });
 });

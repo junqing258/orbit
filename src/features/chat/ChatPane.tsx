@@ -1700,6 +1700,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                     messages={sessionMessages}
                     draftText={prompt}
                     usage={activeSessionTokenUsage}
+                    modelContextWindow={selectedModelMeta?.contextWindow}
                   />
 
                   {isBusy && (

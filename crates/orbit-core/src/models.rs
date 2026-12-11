@@ -145,6 +145,10 @@ pub struct ProviderModel {
     pub display_name: Option<String>,
     #[serde(default)]
     pub reasoning_levels: Vec<String>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub auto_compact_token_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,6 +248,44 @@ pub struct TaskFileChange {
     pub updated_at: i64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_static_server_port() -> u16 {
+    18420
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticServerSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub bind_lan: bool,
+    #[serde(default = "default_static_server_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub root_dir: Option<String>,
+    #[serde(default)]
+    pub host_override: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_inject_prompt: bool,
+}
+
+impl Default for StaticServerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind_lan: true,
+            port: default_static_server_port(),
+            root_dir: None,
+            host_override: None,
+            auto_inject_prompt: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -254,6 +296,8 @@ pub struct AppSettings {
     pub approval_policy: String,
     pub sandbox_mode: String,
     pub theme: String,
+    #[serde(default)]
+    pub static_server: StaticServerSettings,
 }
 
 impl Default for AppSettings {
@@ -266,6 +310,7 @@ impl Default for AppSettings {
             approval_policy: "on-request".to_string(),
             sandbox_mode: "workspace-write".to_string(),
             theme: "system".to_string(),
+            static_server: StaticServerSettings::default(),
         }
     }
 }

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -305,6 +304,8 @@ pub async fn provider_list_models(
                     id: def.to_string(),
                     display_name: None,
                     reasoning_levels: Vec::new(),
+                    context_window: None,
+                    auto_compact_token_limit: None,
                 },
             );
         }
@@ -316,6 +317,14 @@ pub async fn provider_list_models(
         if let Some(existing) = models.iter_mut().find(|m| m.id == rm.id) {
             if existing.display_name.is_none() && rm.display_name.is_some() {
                 existing.display_name = rm.display_name;
+            }
+            if existing.context_window.is_none() && rm.context_window.is_some() {
+                existing.context_window = rm.context_window;
+            }
+            if existing.auto_compact_token_limit.is_none()
+                && rm.auto_compact_token_limit.is_some()
+            {
+                existing.auto_compact_token_limit = rm.auto_compact_token_limit;
             }
         } else {
             models.push(rm);
@@ -413,12 +422,26 @@ pub async fn agent_send_turn(
     let provider_origin = provider.base_url.as_deref()
         .and_then(|url| tauri::Url::parse(url).ok())
         .map(|url| url.origin().ascii_serialization());
-    let (base_url, api_key, config_version, provider_default_model) = (
+    let (base_url, api_key, config_version, provider_default_model, provider_models) = (
         provider.base_url,
         provider.api_key,
         provider.config_version,
         provider.default_model,
+        provider.models,
     );
+
+    let static_ctx = state.static_server.agent_context().await;
+    let static_env = static_ctx
+        .as_ref()
+        .map(|ctx| ctx.env_overrides.clone())
+        .unwrap_or_default();
+    let static_instructions = static_ctx
+        .as_ref()
+        .map(|ctx| ctx.developer_instructions.clone());
+    let writable_roots = static_ctx
+        .as_ref()
+        .map(|ctx| vec![ctx.root_dir.clone()])
+        .unwrap_or_default();
 
     let pool_key = RuntimePoolKey {
         agent_type: AgentType::Codex,
@@ -440,7 +463,8 @@ pub async fn agent_send_turn(
                 executable_path,
                 base_url,
                 api_key,
-                env_overrides: HashMap::new(),
+                env_overrides: static_env,
+                models: provider_models,
             })
             .await
             .map_err(map_err)?;
@@ -498,7 +522,12 @@ pub async fn agent_send_turn(
         } else {
             match state
                 .codex_adapter
-                .resume_session(&runtime_id, &native_id)
+                .resume_session_with_options(
+                    &runtime_id,
+                    &native_id,
+                    static_instructions.clone(),
+                    writable_roots.clone(),
+                )
                 .await
             {
                 Ok(snapshot) => {
@@ -524,6 +553,8 @@ pub async fn agent_send_turn(
                                 model: chosen_model.clone(),
                                 approval_policy: chosen_approval_policy.clone(),
                                 sandbox_mode: Some(settings.sandbox_mode.clone()),
+                                developer_instructions: static_instructions.clone(),
+                                writable_roots: writable_roots.clone(),
                             },
                         )
                         .await
@@ -548,6 +579,8 @@ pub async fn agent_send_turn(
                     model: chosen_model.clone(),
                     approval_policy: chosen_approval_policy.clone(),
                     sandbox_mode: Some(settings.sandbox_mode.clone()),
+                    developer_instructions: static_instructions.clone(),
+                    writable_roots: writable_roots.clone(),
                 },
             )
             .await
@@ -630,6 +663,8 @@ pub async fn agent_send_turn(
                 model: chosen_model.clone(),
                 reasoning_effort: chosen_effort.clone(),
                 approval_policy: chosen_approval_policy.clone(),
+                sandbox_mode: Some(settings.sandbox_mode.clone()),
+                writable_roots: writable_roots.clone(),
                 attachments: input.attachments.clone(),
             },
         )
@@ -652,6 +687,8 @@ pub async fn agent_send_turn(
                         model: chosen_model.clone(),
                         approval_policy: chosen_approval_policy.clone(),
                         sandbox_mode: Some(settings.sandbox_mode.clone()),
+                        developer_instructions: static_instructions.clone(),
+                        writable_roots: writable_roots.clone(),
                     },
                 )
                 .await
@@ -678,6 +715,8 @@ pub async fn agent_send_turn(
                                 model: chosen_model,
                                 reasoning_effort: chosen_effort,
                                 approval_policy: chosen_approval_policy,
+                                sandbox_mode: Some(settings.sandbox_mode.clone()),
+                                writable_roots,
                                 attachments: input.attachments,
                             },
                         )
@@ -847,11 +886,20 @@ pub fn settings_get(state: State<'_, Arc<AppState>>) -> CmdResult<AppSettings> {
 }
 
 #[tauri::command]
-pub fn settings_update(
+pub async fn settings_update(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     settings: AppSettings,
 ) -> CmdResult<AppSettings> {
+    let previous = state.db.load_settings().map_err(map_err)?;
     state.db.save_settings(&settings).map_err(map_err)?;
+    if previous.static_server != settings.static_server {
+        let status = state
+            .static_server
+            .apply_config(crate::static_server::to_server_config(&settings.static_server))
+            .await;
+        let _ = app.emit("static_server:status_changed", &status);
+    }
     Ok(settings)
 }
 

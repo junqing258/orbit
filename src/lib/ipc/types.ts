@@ -74,6 +74,8 @@ export interface ProviderModel {
   id: string;
   displayName?: string | null;
   reasoningLevels?: string[];
+  contextWindow?: number | null;
+  autoCompactTokenLimit?: number | null;
 }
 
 export interface Provider {
@@ -222,6 +224,47 @@ export interface StructuredFileDiff {
   hunks: DiffHunk[];
 }
 
+export interface StaticServerSettings {
+  enabled: boolean;
+  bindLan: boolean;
+  port: number;
+  rootDir: string | null;
+  hostOverride: string | null;
+  autoInjectPrompt: boolean;
+}
+
+export interface LanCandidate {
+  ip: string;
+  interface: string;
+  isPreferred: boolean;
+}
+
+export interface StaticServerStatus {
+  enabled: boolean;
+  running: boolean;
+  bindLan: boolean;
+  bindAddress: string | null;
+  port: number | null;
+  advertisedHost: string;
+  baseUrl: string | null;
+  lanAvailable: boolean;
+  candidates: LanCandidate[];
+  rootDir: string;
+  autoInjectPrompt: boolean;
+  lastError: string | null;
+}
+
+export interface StaticSiteEntry {
+  slug: string;
+  name: string;
+  kind: "directory" | "file";
+  url: string;
+  entryPath: string;
+  fullPath: string;
+  updatedAt: number;
+  sizeBytes: number;
+}
+
 export interface AppSettings {
   codexPath: string | null;
   defaultProviderId: string | null;
@@ -230,6 +273,7 @@ export interface AppSettings {
   approvalPolicy: string;
   sandboxMode: string;
   theme: string;
+  staticServer?: StaticServerSettings;
 }
 
 export interface CodexBinaryInfo {

@@ -5,6 +5,7 @@ import { ChevronRight } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ipc, isTauriRuntime } from "@/lib/ipc/client";
 import type { MessageLinkTarget } from "@/lib/messageLinks";
+import { useStaticServerStore } from "@/stores/staticServerStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 const itemClass = `${menuItemClass} cursor-default text-ink`;
@@ -18,6 +19,7 @@ export function MessageLinkMenu({ target, children, onOpenChange, onFeedback }: 
 }) {
   if (target.kind === "anchor") return children;
   const file = target.kind === "file";
+  const htmlFile = file && /\.html?$/i.test(target.value);
   const desktop = isTauriRuntime();
   const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
   const fileAction = (action: Parameters<typeof ipc.fileAction>[2]) =>
@@ -41,6 +43,26 @@ export function MessageLinkMenu({ target, children, onOpenChange, onFeedback }: 
           {file ? (
             <>
               <ContextMenu.Item className={itemClass} disabled={!desktop} onSelect={() => run(() => ipc.fileOpen(target.value, useWorkspaceStore.getState().activeWorkspaceId))}>打开文件</ContextMenu.Item>
+              {htmlFile && (
+                <ContextMenu.Item
+                  className={itemClass}
+                  disabled={!desktop}
+                  onSelect={() =>
+                    run(async () => {
+                      const entry = await useStaticServerStore
+                        .getState()
+                        .publishPath(
+                          target.value,
+                          useWorkspaceStore.getState().activeWorkspaceId,
+                        );
+                      await navigator.clipboard.writeText(entry.url);
+                      return `已发布到局域网并复制网址：${entry.url}`;
+                    })
+                  }
+                >
+                  发布到局域网并复制网址
+                </ContextMenu.Item>
+              )}
               <ContextMenu.Item className={itemClass} disabled={!desktop} onSelect={() => run(() => fileAction("vscode"))}>在 VS Code 中打开</ContextMenu.Item>
               <ContextMenu.Sub>
                 <ContextMenu.SubTrigger className={itemClass} disabled={!desktop}>

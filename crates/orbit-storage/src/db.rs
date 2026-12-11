@@ -590,6 +590,8 @@ impl OrbitDb {
                         id,
                         display_name: None,
                         reasoning_levels: Vec::new(),
+                        context_window: None,
+                        auto_compact_token_limit: None,
                     })
                     .collect();
                 Ok(Provider {

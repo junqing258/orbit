@@ -2,13 +2,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use notify::RecommendedWatcher;
-use orbit_core::{Provider, RuntimePool};
+use orbit_core::{Provider, ProviderModel, RuntimePool};
 use orbit_provider_ccswitch::{
     load_ccswitch_codex_providers, CcSwitchProviderRecord, CcSwitchStatus,
 };
 use orbit_runtime_codex::CodexAppServerAdapter;
+use orbit_static_server::StaticServerManager;
 use orbit_storage::{CredentialStore, OrbitDb};
 use tokio::sync::RwLock;
+
+use crate::static_server::to_server_config;
 
 #[derive(Debug, Clone)]
 pub struct ActiveTaskRef {
@@ -22,6 +25,7 @@ pub struct RuntimeProviderConfig {
     pub api_key: Option<String>,
     pub config_version: String,
     pub default_model: Option<String>,
+    pub models: Vec<ProviderModel>,
 }
 
 pub struct AppState {
@@ -35,6 +39,7 @@ pub struct AppState {
     pub native_to_orbit_session: Arc<RwLock<HashMap<String, String>>>,
     pub active_tasks_by_session: Arc<RwLock<HashMap<String, ActiveTaskRef>>>,
     pub watcher_guard: Mutex<Option<RecommendedWatcher>>,
+    pub static_server: StaticServerManager,
 }
 
 impl AppState {
@@ -48,6 +53,7 @@ impl AppState {
                 api_key: None,
                 config_version: "default".into(),
                 default_model: None,
+                models: Vec::new(),
             });
         }
         let (provider, api_key) = self
@@ -81,6 +87,7 @@ impl AppState {
             api_key,
             config_version: provider.config_version,
             default_model: provider.default_model,
+            models: provider.models,
         })
     }
 
@@ -90,6 +97,9 @@ impl AppState {
         // A new app process owns no previous runtime or active task references.
         db.recover_inactive_sessions(None)?;
         let initial_cc = load_ccswitch_codex_providers();
+        let initial_settings = db.load_settings().unwrap_or_default();
+        let static_server =
+            StaticServerManager::new(to_server_config(&initial_settings.static_server));
 
         Ok(Self {
             db,
@@ -102,6 +112,7 @@ impl AppState {
             native_to_orbit_session: Arc::new(RwLock::new(HashMap::new())),
             active_tasks_by_session: Arc::new(RwLock::new(HashMap::new())),
             watcher_guard: Mutex::new(None),
+            static_server,
         })
     }
 
@@ -187,6 +198,10 @@ mod routing_tests {
             native_to_orbit_session: Arc::new(RwLock::new(HashMap::new())),
             active_tasks_by_session: Arc::new(RwLock::new(HashMap::new())),
             watcher_guard: Mutex::new(None),
+            static_server: StaticServerManager::new(orbit_static_server::StaticServerConfig {
+                enabled: false,
+                ..orbit_static_server::StaticServerConfig::default()
+            }),
         }
     }
 

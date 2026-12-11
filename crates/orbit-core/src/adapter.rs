@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::events::AgentEvent;
-use crate::models::{AgentType, MessageItem};
+use crate::models::{AgentType, MessageItem, ProviderModel};
 use tokio::sync::broadcast;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +29,7 @@ pub struct RuntimeSpawnSpec {
     pub base_url: Option<String>,
     pub api_key: Option<String>,
     pub env_overrides: HashMap<String, String>,
+    pub models: Vec<ProviderModel>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +46,10 @@ pub struct CreateSessionReq {
     pub model: Option<String>,
     pub approval_policy: Option<String>,
     pub sandbox_mode: Option<String>,
+    #[serde(default)]
+    pub developer_instructions: Option<String>,
+    #[serde(default)]
+    pub writable_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +89,10 @@ pub struct SendTurnReq {
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub approval_policy: Option<String>,
+    #[serde(default)]
+    pub sandbox_mode: Option<String>,
+    #[serde(default)]
+    pub writable_roots: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<TurnAttachment>,
 }
@@ -128,6 +137,16 @@ pub trait AgentAdapter: Send + Sync {
         runtime_id: &str,
         native_session_id: &str,
     ) -> Result<NativeSessionSnapshot>;
+
+    async fn resume_session_with_options(
+        &self,
+        runtime_id: &str,
+        native_session_id: &str,
+        _developer_instructions: Option<String>,
+        _writable_roots: Vec<String>,
+    ) -> Result<NativeSessionSnapshot> {
+        self.resume_session(runtime_id, native_session_id).await
+    }
 
     async fn send_turn(&self, runtime_id: &str, req: SendTurnReq) -> Result<TurnStarted>;
     async fn interrupt_turn(&self, runtime_id: &str, native_turn_id: &str) -> Result<()>;

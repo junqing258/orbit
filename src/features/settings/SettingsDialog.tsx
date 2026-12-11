@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   ExternalLink,
+  FolderOpen,
+  Globe,
   KeyRound,
   Layers,
   Monitor,
@@ -10,6 +12,7 @@ import {
   RefreshCw,
   Sun,
   Terminal,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -30,11 +33,14 @@ import type {
   AppSettings,
   CodexBinaryInfo,
   ProviderTestResult,
+  StaticServerSettings,
 } from "@/lib/ipc/types";
 import { useProviderStore } from "@/stores/providerStore";
+import { DEFAULT_STATIC_SERVER_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
+import { useStaticServerStore } from "@/stores/staticServerStore";
 import { type ThemeMode, useUiStore } from "@/stores/uiStore";
 
-type SettingsTabKey = "providers" | "engine" | "appearance";
+type SettingsTabKey = "providers" | "engine" | "preview" | "appearance";
 
 const THEME_OPTIONS: Array<{
   value: ThemeMode;
@@ -81,6 +87,20 @@ export function SettingsDialog() {
 
   const [openingCcSwitch, setOpeningCcSwitch] = useState(false);
   const [ccswitchError, setCcswitchError] = useState<string | null>(null);
+  const [savingPreview, setSavingPreview] = useState(false);
+  const [previewMessage, setPreviewMessage] = useState<string | null>(null);
+
+  const staticStatus = useStaticServerStore((s) => s.status);
+  const staticSites = useStaticServerStore((s) => s.sites);
+  const refreshStaticPreview = useStaticServerStore((s) => s.refreshAll);
+  const restartStaticServer = useStaticServerStore((s) => s.restartServer);
+  const clearStaticSites = useStaticServerStore((s) => s.clearSites);
+  const setStoreSettings = useSettingsStore((s) => s.setSettings);
+
+  const staticCfg: StaticServerSettings = {
+    ...DEFAULT_STATIC_SERVER_SETTINGS,
+    ...(settings?.staticServer ?? {}),
+  };
 
   useEffect(() => {
     if (!settingsOpen || !isTauriRuntime()) return;
@@ -89,16 +109,62 @@ export function SettingsDialog() {
       setSettings(s);
       const bin = await ipc.codexDetect(s.codexPath);
       setCodexInfo(bin);
-      await loadProviders();
+      await Promise.all([loadProviders(), refreshStaticPreview()]);
     })();
-  }, [settingsOpen, loadProviders]);
+  }, [settingsOpen, loadProviders, refreshStaticPreview]);
 
   const handleSaveSettings = async (next: AppSettings) => {
     setSettings(next);
+    setStoreSettings(next);
     if (!isTauriRuntime()) return;
-    await ipc.settingsUpdate(next);
-    const bin = await ipc.codexDetect(next.codexPath);
+    const saved = await ipc.settingsUpdate(next);
+    setSettings(saved);
+    setStoreSettings(saved);
+    const bin = await ipc.codexDetect(saved.codexPath);
     setCodexInfo(bin);
+  };
+
+  const updateStaticField = <K extends keyof StaticServerSettings>(
+    key: K,
+    value: StaticServerSettings[K],
+  ) => {
+    setSettings((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        staticServer: {
+          ...DEFAULT_STATIC_SERVER_SETTINGS,
+          ...(prev.staticServer ?? {}),
+          [key]: value,
+        },
+      };
+    });
+  };
+
+  const handleSavePreviewSettings = async () => {
+    if (!settings) return;
+    setSavingPreview(true);
+    setPreviewMessage(null);
+    try {
+      const next: AppSettings = {
+        ...settings,
+        staticServer: staticCfg,
+      };
+      await handleSaveSettings(next);
+      await refreshStaticPreview();
+      setPreviewMessage("静态预览服务配置已保存并生效");
+    } catch (err) {
+      setPreviewMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingPreview(false);
+    }
+  };
+
+  const handlePickStaticRoot = async () => {
+    const picked = await ipc.pickDirectory();
+    if (picked) {
+      updateStaticField("rootDir", picked);
+    }
   };
 
   const handleOpenCcSwitch = async () => {
@@ -141,6 +207,10 @@ export function SettingsDialog() {
             <TabsTrigger value="engine" className="flex-1 gap-1.5 py-2">
               <Terminal className="h-3.5 w-3.5" />
               引擎与路径
+            </TabsTrigger>
+            <TabsTrigger value="preview" className="flex-1 gap-1.5 py-2">
+              <Globe className="h-3.5 w-3.5" />
+              静态预览
             </TabsTrigger>
             <TabsTrigger value="appearance" className="flex-1 gap-1.5 py-2">
               <Palette className="h-3.5 w-3.5" />
@@ -330,6 +400,205 @@ export function SettingsDialog() {
                       {codexInfo.version ? ` (${codexInfo.version})` : ""}
                       {codexInfo.path ? ` · ${codexInfo.path}` : ""}
                     </span>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* Static Preview Server Tab */}
+          <TabsContent value="preview" className="space-y-4">
+            <Card>
+              <CardHeader className="pb-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-1.5 text-[13px]">
+                    <Globe className="h-4 w-4 text-ink" />
+                    内置轻量 HTTP 静态预览服务
+                  </CardTitle>
+                  <Badge variant={staticStatus?.running ? "default" : "outline"}>
+                    {staticStatus?.running
+                      ? staticStatus.lanAvailable
+                        ? `运行中 · ${staticStatus.advertisedHost}:${staticStatus.port}`
+                        : `仅本机 · 127.0.0.1:${staticStatus.port}`
+                      : "未运行"}
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3.5 text-xs">
+                <p className="leading-relaxed text-graphite">
+                  Agent 生成静态 HTML 页面时，直接写入受控静态目录并返回局域网 IP 网址，无需额外启动临时服务器，也不会污染当前项目 Git 仓库。
+                </p>
+
+                <div className="space-y-2 rounded-[6px] border border-hairline bg-soft-cloud/60 p-3">
+                  <label className="flex cursor-pointer items-center justify-between gap-3">
+                    <span>
+                      <span className="block font-medium text-ink">启用内置静态 HTTP 服务</span>
+                      <span className="text-[11px] text-steel">随 Orbit 启动，用于托管 Agent 生成的静态 HTML 页面</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={staticCfg.enabled}
+                      onChange={(e) => updateStaticField("enabled", e.target.checked)}
+                      className="h-4 w-4 accent-ink"
+                    />
+                  </label>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-hairline pt-2">
+                    <span>
+                      <span className="block font-medium text-ink">允许局域网设备访问 (0.0.0.0)</span>
+                      <span className="text-[11px] text-steel">关闭后仅本机 127.0.0.1 可访问；macOS 首次开启可能弹出防火墙放行提示</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={staticCfg.bindLan}
+                      onChange={(e) => updateStaticField("bindLan", e.target.checked)}
+                      className="h-4 w-4 accent-ink"
+                    />
+                  </label>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-hairline pt-2">
+                    <span>
+                      <span className="block font-medium text-ink">自动注入 Agent 上下文与写权限</span>
+                      <span className="text-[11px] text-steel">自动向 Codex 传递当前局域网地址及可写静态目录</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={staticCfg.autoInjectPrompt}
+                      onChange={(e) => updateStaticField("autoInjectPrompt", e.target.checked)}
+                      className="h-4 w-4 accent-ink"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <label className="text-[11.5px] font-medium text-ink">监听端口</label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={65535}
+                      value={staticCfg.port}
+                      onChange={(e) => {
+                        const parsed = Number.parseInt(e.target.value, 10);
+                        updateStaticField(
+                          "port",
+                          Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(65535, parsed)),
+                        );
+                      }}
+                      placeholder="18420（填 0 自动分配）"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11.5px] font-medium text-ink">
+                      局域网地址覆盖（可选）
+                    </label>
+                    <Input
+                      value={staticCfg.hostOverride ?? ""}
+                      onChange={(e) =>
+                        updateStaticField("hostOverride", e.target.value.trim() || null)
+                      }
+                      placeholder={
+                        staticStatus?.advertisedHost
+                          ? `自动探测：${staticStatus.advertisedHost}`
+                          : "留空自动探测本机局域网 IP"
+                      }
+                    />
+                  </div>
+                </div>
+
+                {staticStatus && staticStatus.candidates.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-steel">可用网卡 IP：</span>
+                    <button
+                      type="button"
+                      onClick={() => updateStaticField("hostOverride", null)}
+                      className={
+                        !staticCfg.hostOverride
+                          ? "cursor-pointer rounded-full border border-ink bg-soft-cloud px-2.5 py-0.5 text-[11px] font-medium text-ink"
+                          : "cursor-pointer rounded-full border border-hairline px-2.5 py-0.5 text-[11px] text-steel hover:border-ink/40 hover:text-ink"
+                      }
+                    >
+                      自动探测
+                    </button>
+                    {staticStatus.candidates.map((cand) => {
+                      const active = staticCfg.hostOverride === cand.ip;
+                      return (
+                        <button
+                          key={`${cand.interface}-${cand.ip}`}
+                          type="button"
+                          onClick={() => updateStaticField("hostOverride", cand.ip)}
+                          className={
+                            active
+                              ? "cursor-pointer rounded-full border border-ink bg-soft-cloud px-2.5 py-0.5 font-mono text-[11px] font-medium text-ink"
+                              : "cursor-pointer rounded-full border border-hairline px-2.5 py-0.5 font-mono text-[11px] text-steel hover:border-ink/40 hover:text-ink"
+                          }
+                        >
+                          {cand.ip} ({cand.interface})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label className="text-[11.5px] font-medium text-ink">静态站点根目录</label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={staticCfg.rootDir ?? ""}
+                      onChange={(e) =>
+                        updateStaticField("rootDir", e.target.value.trim() || null)
+                      }
+                      placeholder={staticStatus?.rootDir ?? "默认使用 Orbit 应用数据目录下的 sites/"}
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="shrink-0"
+                      onClick={() => void handlePickStaticRoot()}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      选择
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      disabled={savingPreview}
+                      onClick={() => void handleSavePreviewSettings()}
+                    >
+                      {savingPreview ? "正在应用…" : "保存并应用"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void restartStaticServer()}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      重启并刷新 IP
+                    </Button>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-steel hover:text-destructive"
+                    disabled={staticSites.length === 0}
+                    onClick={() => void clearStaticSites()}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    清空已生成站点 ({staticSites.length})
+                  </Button>
+                </div>
+
+                {(previewMessage || staticStatus?.lastError) && (
+                  <div
+                    role="status"
+                    className="rounded-[6px] bg-soft-cloud px-3 py-2 text-[11.5px] text-charcoal"
+                  >
+                    {staticStatus?.lastError ?? previewMessage}
                   </div>
                 )}
               </CardContent>

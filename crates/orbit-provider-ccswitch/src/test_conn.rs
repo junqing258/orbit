@@ -136,10 +136,23 @@ pub async fn fetch_provider_models(base_url: &str, api_key: Option<&str>) -> Vec
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != id)
             .map(ToString::to_string);
+        let context_window = item
+            .get("context_window")
+            .or_else(|| item.get("contextWindow"))
+            .or_else(|| item.get("max_model_len"))
+            .and_then(Value::as_u64)
+            .filter(|&w| w > 0);
+        let auto_compact_token_limit = item
+            .get("auto_compact_token_limit")
+            .or_else(|| item.get("autoCompactTokenLimit"))
+            .and_then(Value::as_u64)
+            .filter(|&l| l > 0);
         out.push(ProviderModel {
             id: id.to_string(),
             display_name,
             reasoning_levels: Vec::new(),
+            context_window,
+            auto_compact_token_limit,
         });
     }
     out
