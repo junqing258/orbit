@@ -99,7 +99,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             native_commands::file_open,
-            file_actions::file_action,
+            native_commands::file_action,
             commands::workspace_list,
             commands::workspace_add,
             commands::workspace_rename,
