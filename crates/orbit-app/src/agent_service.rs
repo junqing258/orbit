@@ -153,7 +153,7 @@ pub async fn send_turn(
     let chosen_provider_id = input
         .provider_id
         .or(session.provider_id.clone())
-        .or(settings.default_provider_id.clone())
+        .or(state.effective_default_provider_id().await)
         .unwrap_or_else(|| "default".to_string());
 
     let provider = state

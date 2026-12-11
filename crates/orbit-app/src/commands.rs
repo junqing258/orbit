@@ -127,7 +127,7 @@ pub struct SessionCreateArgs {
 pub async fn session_create(state: &AppState, args: SessionCreateArgs) -> CmdResult<Session> {
     let SessionCreateArgs { workspace_id, title, provider_id, model, reasoning_effort } = args;
     let settings = state.db.load_settings().map_err(map_err)?;
-    let chosen_provider = provider_id.or(settings.default_provider_id);
+    let chosen_provider = provider_id.or(state.effective_default_provider_id().await);
     let provider = match chosen_provider.as_deref() {
         Some(id) if id != "default" => Some(
             state.all_providers().await.map_err(map_err)?
@@ -335,11 +335,10 @@ pub struct ProviderListPayload {
 pub async fn provider_list(state: &AppState) -> CmdResult<ProviderListPayload> {
     let providers = state.all_providers().await.map_err(map_err)?;
     let ccswitch_status = state.ccswitch_status.read().await.clone();
-    let settings = state.db.load_settings().map_err(map_err)?;
     Ok(ProviderListPayload {
         providers,
         ccswitch_status,
-        default_provider_id: settings.default_provider_id,
+        default_provider_id: state.effective_default_provider_id().await,
     })
 }
 
@@ -349,19 +348,20 @@ pub async fn provider_refresh(state: &AppState) -> CmdResult<ProviderListPayload
     *state.ccswitch_records.write().await = loaded.records;
 
     let providers = state.all_providers().await.map_err(map_err)?;
-    let settings = state.db.load_settings().map_err(map_err)?;
+    let default_provider_id = state.effective_default_provider_id().await;
     state.emit(
         "provider:config_refreshed",
         json!({
             "providers": providers,
             "ccswitchDetected": loaded.status.installed,
+            "defaultProviderId": default_provider_id,
         }),
     );
 
     Ok(ProviderListPayload {
         providers,
         ccswitch_status: loaded.status,
-        default_provider_id: settings.default_provider_id,
+        default_provider_id,
     })
 }
 

@@ -161,9 +161,11 @@ export function App() {
         ipc.onTaskStatusChanged((event) => {
           void useMessageQueueStore.getState().handleTaskStatus(event);
         }),
-        ipc.onProviderRefreshed(({ providers, ccswitchDetected }) => {
-          applyRefreshed(providers, ccswitchDetected);
-        }),
+        ipc.onProviderRefreshed(
+          ({ providers, ccswitchDetected, defaultProviderId }) => {
+            applyRefreshed(providers, ccswitchDetected, defaultProviderId);
+          },
+        ),
         ipc.onStaticServerStatusChanged((status) => {
           setStaticServerStatus(status);
         }),

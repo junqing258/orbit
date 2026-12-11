@@ -128,11 +128,13 @@ pub async fn start_background_services(state: Arc<AppState>) {
             *state_inner.ccswitch_status.write().await = loaded.status.clone();
             *state_inner.ccswitch_records.write().await = loaded.records;
             if let Ok(providers) = state_inner.all_providers().await {
+                let default_provider_id = state_inner.effective_default_provider_id().await;
                 state_inner.emit(
                     "provider:config_refreshed",
                     json!({
                         "providers": providers,
                         "ccswitchDetected": loaded.status.installed,
+                        "defaultProviderId": default_provider_id,
                     }),
                 );
             }

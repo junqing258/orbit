@@ -217,6 +217,24 @@ impl AppState {
         }
     }
 
+    /// 当前生效的默认供应商：优先跟随 CC Switch 中选中的 provider，
+    /// 仅在 CC Switch 不可用或没有选中项时回退到 Orbit 自己保存的设置。
+    pub async fn effective_default_provider_id(&self) -> Option<String> {
+        let ccswitch_current = self
+            .ccswitch_records
+            .read()
+            .await
+            .iter()
+            .find(|r| r.is_current && r.provider.enabled)
+            .map(|r| r.provider.id.clone());
+        ccswitch_current.or_else(|| {
+            self.db
+                .load_settings()
+                .ok()
+                .and_then(|settings| settings.default_provider_id)
+        })
+    }
+
     pub async fn all_providers(&self) -> orbit_core::Result<Vec<Provider>> {
         let mut list: Vec<Provider> = self
             .ccswitch_records
@@ -335,6 +353,28 @@ mod routing_tests {
                 "url={url}, enabled={enabled}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn default_provider_follows_ccswitch_selection() {
+        let state = state_with_provider("https://selected.example/v1", true);
+        let mut settings = state.db.load_settings().unwrap();
+        settings.default_provider_id = Some("orbit-saved".into());
+        state.db.save_settings(&settings).unwrap();
+
+        assert_eq!(
+            state.effective_default_provider_id().await.as_deref(),
+            Some("orbit-saved")
+        );
+
+        {
+            let mut records = state.ccswitch_records.write().await;
+            records[0].is_current = true;
+        }
+        assert_eq!(
+            state.effective_default_provider_id().await.as_deref(),
+            Some("selected")
+        );
     }
 
     #[tokio::test]

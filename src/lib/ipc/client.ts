@@ -454,7 +454,11 @@ export const ipc = {
     }) => void,
   ) => onEvent("task:status_changed", cb),
   onProviderRefreshed: (
-    cb: (payload: { providers: Provider[]; ccswitchDetected: boolean }) => void,
+    cb: (payload: {
+      providers: Provider[];
+      ccswitchDetected: boolean;
+      defaultProviderId?: string | null;
+    }) => void,
   ) => onEvent("provider:config_refreshed", cb),
   onStaticServerStatusChanged: (cb: (status: StaticServerStatus) => void) =>
     onEvent<StaticServerStatus>("static_server:status_changed", cb),

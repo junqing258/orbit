@@ -796,7 +796,7 @@ export const Sidebar = memo(function Sidebar() {
       <div className="mt-auto space-y-2.5 px-3 pt-2 pb-3">
         <div className="rounded-2xl border border-hairline bg-canvas px-3.5 py-2.5 text-[11px] shadow-lift">
           <div className="flex items-center justify-between gap-2 py-0.5 text-steel">
-            <span>当前供应商</span>
+            <span>默认供应商</span>
             <button
               type="button"
               onClick={() => void refreshProviders()}
