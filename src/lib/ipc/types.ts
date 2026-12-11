@@ -282,3 +282,108 @@ export interface CodexBinaryInfo {
   version: string | null;
   message: string;
 }
+
+export type BotChannelKind = "wechat_ilink" | "wecom_ws" | "feishu_ws" | "telegram";
+
+export type BotConnectionStatus =
+  | "unbound"
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "auth_expired"
+  | "error";
+
+export type QrLoginPhase =
+  | "wait"
+  | "scanned"
+  | "confirmed"
+  | "expired"
+  | "cancelled"
+  | "error";
+
+export interface WeChatChannelSettings {
+  baseUrl: string;
+  getUpdatesBuf: string;
+  providerId?: string | null;
+  model?: string | null;
+  sendAck: boolean;
+  forwardApprovals: boolean;
+  includePreviewLinks: boolean;
+  syncDesktopTurns?: boolean;
+  autoConnect: boolean;
+}
+
+export interface BotChannelView {
+  id: string;
+  channelType: BotChannelKind;
+  name: string;
+  enabled: boolean;
+  hasCredential: boolean;
+  accountId: string | null;
+  ownerPeerId: string | null;
+  defaultWorkspaceId: string | null;
+  allowedPeers: string[];
+  settings: WeChatChannelSettings;
+  status: BotConnectionStatus;
+  lastError: string | null;
+  lastActiveAt: number | null;
+  updatedAt: number;
+}
+
+export interface BotChannelUpdateInput {
+  channelId: string;
+  name?: string;
+  enabled?: boolean;
+  defaultWorkspaceId?: string | null;
+  allowedPeers?: string[];
+  settings?: WeChatChannelSettings;
+}
+
+export interface QrCodeStartPayload {
+  loginSessionId: string;
+  channelId: string;
+  qrcode: string;
+  qrcodeUrl: string;
+  qrSvg: string;
+}
+
+export interface QrStatusEvent {
+  loginSessionId: string;
+  channelId?: string;
+  phase: QrLoginPhase;
+  message: string | null;
+}
+
+export interface BotChannelRuntimeState {
+  channelId: string;
+  status: BotConnectionStatus;
+  lastError: string | null;
+  lastActiveAt: number | null;
+}
+
+export interface BotSessionBinding {
+  id: string;
+  channelId: string;
+  peerId: string;
+  workspaceId: string;
+  sessionId: string;
+  contextToken: string | null;
+  contextUpdatedAt: number | null;
+  lastReplyCache: string | null;
+  updatedAt: number;
+}
+
+export interface BotMessageLogRecord {
+  id: string;
+  channelId: string;
+  externalMsgId: string | null;
+  direction: "inbound" | "outbound" | string;
+  peerId: string;
+  sessionId: string | null;
+  taskId: string | null;
+  summary: string;
+  status: string;
+  errorMessage: string | null;
+  createdAt: number;
+}

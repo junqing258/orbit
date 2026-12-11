@@ -2,15 +2,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use notify::RecommendedWatcher;
-use orbit_core::{Provider, ProviderModel, RuntimePool};
+use orbit_core::{ApprovalRequestPayload, MessageItem, Provider, ProviderModel, RuntimePool, TaskStatus};
 use orbit_provider_ccswitch::{
     load_ccswitch_codex_providers, CcSwitchProviderRecord, CcSwitchStatus,
 };
 use orbit_runtime_codex::CodexAppServerAdapter;
 use orbit_static_server::StaticServerManager;
 use orbit_storage::{CredentialStore, OrbitDb};
-use tokio::sync::RwLock;
+use tokio::sync::{broadcast, RwLock};
 
+use crate::bot::BotGateway;
 use crate::static_server::to_server_config;
 
 #[derive(Debug, Clone)]
@@ -28,6 +29,29 @@ pub struct RuntimeProviderConfig {
     pub models: Vec<ProviderModel>,
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub enum OrbitBridgeEvent {
+    UserTurnStarted {
+        session_id: String,
+        task_id: String,
+        prompt: String,
+        from_bot: bool,
+    },
+    ItemUpsert(MessageItem),
+    ApprovalRequested(ApprovalRequestPayload),
+    ApprovalResolved {
+        session_id: String,
+        approval_id: String,
+    },
+    TaskStatusChanged {
+        session_id: String,
+        task_id: String,
+        status: TaskStatus,
+        error_message: Option<String>,
+    },
+}
+
 pub struct AppState {
     pub db: OrbitDb,
     pub credentials: CredentialStore,
@@ -38,8 +62,11 @@ pub struct AppState {
     pub session_runtime_map: Arc<RwLock<HashMap<String, String>>>,
     pub native_to_orbit_session: Arc<RwLock<HashMap<String, String>>>,
     pub active_tasks_by_session: Arc<RwLock<HashMap<String, ActiveTaskRef>>>,
+    pub pending_approvals_by_session: Arc<RwLock<HashMap<String, Vec<ApprovalRequestPayload>>>>,
+    pub orbit_events_tx: broadcast::Sender<OrbitBridgeEvent>,
     pub watcher_guard: Mutex<Option<RecommendedWatcher>>,
     pub static_server: StaticServerManager,
+    pub bot_gateway: BotGateway,
 }
 
 impl AppState {
@@ -101,6 +128,8 @@ impl AppState {
         let static_server =
             StaticServerManager::new(to_server_config(&initial_settings.static_server));
 
+        let (orbit_events_tx, _) = broadcast::channel(512);
+
         Ok(Self {
             db,
             credentials: CredentialStore::new(),
@@ -111,8 +140,11 @@ impl AppState {
             session_runtime_map: Arc::new(RwLock::new(HashMap::new())),
             native_to_orbit_session: Arc::new(RwLock::new(HashMap::new())),
             active_tasks_by_session: Arc::new(RwLock::new(HashMap::new())),
+            pending_approvals_by_session: Arc::new(RwLock::new(HashMap::new())),
+            orbit_events_tx,
             watcher_guard: Mutex::new(None),
             static_server,
+            bot_gateway: BotGateway::new(),
         })
     }
 
@@ -197,11 +229,14 @@ mod routing_tests {
             session_runtime_map: Arc::new(RwLock::new(HashMap::new())),
             native_to_orbit_session: Arc::new(RwLock::new(HashMap::new())),
             active_tasks_by_session: Arc::new(RwLock::new(HashMap::new())),
+            pending_approvals_by_session: Arc::new(RwLock::new(HashMap::new())),
+            orbit_events_tx: broadcast::channel(64).0,
             watcher_guard: Mutex::new(None),
             static_server: StaticServerManager::new(orbit_static_server::StaticServerConfig {
                 enabled: false,
                 ..orbit_static_server::StaticServerConfig::default()
             }),
+            bot_gateway: BotGateway::new(),
         }
     }
 

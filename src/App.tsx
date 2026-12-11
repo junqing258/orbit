@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Moon, PanelRight, Settings, Sun } from "lucide-react";
+import { Bot, Moon, PanelRight, Settings, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { ChatPane } from "@/features/chat/ChatPane";
 import { RightPanel } from "@/features/diff/RightPanel";
@@ -7,6 +7,7 @@ import { SettingsDialog } from "@/features/settings/SettingsDialog";
 import { Sidebar } from "@/features/workspace/Sidebar";
 import { ipc } from "@/lib/ipc/client";
 import { cn } from "@/lib/utils";
+import { useBotStore } from "@/stores/botStore";
 import { useChatStore } from "@/stores/chatStore";
 import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import { useProviderStore } from "@/stores/providerStore";
@@ -36,6 +37,7 @@ export function App() {
   const applyStreamBatch = useChatStore((s) => s.applyStreamBatch);
   const upsertItem = useChatStore((s) => s.upsertItem);
   const addApproval = useChatStore((s) => s.addApproval);
+  const removeApproval = useChatStore((s) => s.removeApproval);
   const updateTokenUsage = useChatStore((s) => s.updateTokenUsage);
   const setError = useChatStore((s) => s.setError);
   const loadProviders = useProviderStore((s) => s.loadProviders);
@@ -43,11 +45,20 @@ export function App() {
   const loadSettings = useSettingsStore((s) => s.loadSettings);
   const refreshStaticPreview = useStaticServerStore((s) => s.refreshAll);
   const setStaticServerStatus = useStaticServerStore((s) => s.setStatus);
+  const botConnected = useBotStore((s) =>
+    s.channels.some((c) => c.status === "connected"),
+  );
+  const loadBotChannels = useBotStore((s) => s.loadChannels);
+  const loadBotBindings = useBotStore((s) => s.loadBindings);
+  const loadBotLogs = useBotStore((s) => s.loadLogs);
+  const applyBotRuntimeState = useBotStore((s) => s.applyRuntimeState);
+  const applyBotQrStatus = useBotStore((s) => s.applyQrStatus);
   const theme = useUiStore((s) => s.theme);
   const setTheme = useUiStore((s) => s.setTheme);
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
+  const openSettingsTab = useUiStore((s) => s.openSettingsTab);
 
   const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(theme));
 
@@ -73,6 +84,8 @@ export function App() {
     void loadProviders();
     void loadSettings();
     void refreshStaticPreview();
+    void loadBotChannels();
+    void loadBotBindings();
 
     const unlisteners: Array<() => void> = [];
     let disposed = false;
@@ -80,11 +93,20 @@ export function App() {
     void (async () => {
       const fns = await Promise.all([
         ipc.onSessionTitleUpdated(updateSessionTitle),
+        ipc.onSessionCreated((session) => {
+          void loadSessions(session.workspaceId, { preserveActive: true });
+        }),
         ipc.onStreamBatch((batch) => applyStreamBatch(batch)),
         ipc.onItemUpsert((item) => upsertItem(item)),
         ipc.onApprovalRequested((req) => {
           addApproval(req);
           updateSessionStatus(req.sessionId, "waiting_approval");
+        }),
+        ipc.onApprovalResolved(({ sessionId, approvalId }) => {
+          removeApproval(approvalId);
+          if (sessionId) {
+            updateSessionStatus(sessionId, "running");
+          }
         }),
         ipc.onTokenUsageUpdated((usage) => updateTokenUsage(usage)),
         ipc.onTaskStatusChanged((event) => {
@@ -95,6 +117,18 @@ export function App() {
         }),
         ipc.onStaticServerStatusChanged((status) => {
           setStaticServerStatus(status);
+        }),
+        ipc.onBotStatusChanged((state) => {
+          applyBotRuntimeState(state);
+        }),
+        ipc.onBotQrStatusChanged((event) => {
+          applyBotQrStatus(event);
+        }),
+        ipc.onBotActivity(({ channelId }) => {
+          void loadBotLogs(channelId);
+        }),
+        ipc.onBotBindingsChanged(() => {
+          void loadBotBindings();
         }),
       ]);
       if (disposed) {
@@ -115,10 +149,17 @@ export function App() {
     applyStreamBatch,
     upsertItem,
     addApproval,
+    removeApproval,
     updateTokenUsage,
     updateSessionStatus,
     updateSessionTitle,
+    loadSessions,
     applyRefreshed,
+    loadBotChannels,
+    loadBotBindings,
+    loadBotLogs,
+    applyBotRuntimeState,
+    applyBotQrStatus,
     setError,
   ]);
 
@@ -168,6 +209,19 @@ export function App() {
           <Sun className="h-3.5 w-3.5" />
         ) : (
           <Moon className="h-3.5 w-3.5" />
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => openSettingsTab("bot")}
+        title={botConnected ? "微信 Bot 已连接（点击管理）" : "微信 Bot 设置"}
+        aria-label={botConnected ? "微信 Bot 已连接（点击管理）" : "微信 Bot 设置"}
+        className="relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-graphite transition-colors hover:bg-soft-cloud hover:text-ink"
+      >
+        <Bot className="h-3.5 w-3.5" />
+        {botConnected && (
+          <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
         )}
       </button>
 

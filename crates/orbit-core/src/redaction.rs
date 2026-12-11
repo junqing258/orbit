@@ -23,7 +23,19 @@ struct SecretSpan {
 }
 
 fn find_next_secret(s: &str) -> Option<SecretSpan> {
-    let patterns = ["sk-", "Bearer ", "api_key=", "OPENAI_API_KEY="];
+    let patterns = [
+        "sk-",
+        "Bearer ",
+        "api_key=",
+        "OPENAI_API_KEY=",
+        "bot_token=",
+        "context_token=",
+        "ilink_bot_token=",
+        "\"bot_token\":\"",
+        "\"context_token\":\"",
+        "\"bot_token\": \"",
+        "\"context_token\": \"",
+    ];
     let mut best: Option<(usize, &str)> = None;
 
     for pat in patterns {
@@ -65,5 +77,17 @@ mod tests {
         assert!(!masked.contains("proj-abcdef999"));
         assert!(masked.contains("Bearer ***"));
         assert!(masked.contains("sk-***"));
+    }
+
+    #[test]
+    fn masks_bot_and_context_tokens() {
+        let raw = r#"{"bot_token":"wx_bot_secret_999","context_token":"ctx_abc_123"} bot_token=raw_tok"#;
+        let masked = redact_secrets(raw);
+        assert!(!masked.contains("wx_bot_secret_999"));
+        assert!(!masked.contains("ctx_abc_123"));
+        assert!(!masked.contains("raw_tok"));
+        assert!(masked.contains("\"bot_token\":\"***\""));
+        assert!(masked.contains("\"context_token\":\"***\""));
+        assert!(masked.contains("bot_token=***"));
     }
 }

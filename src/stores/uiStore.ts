@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 export type RightPanelTab = "diff" | "runtime" | "preview";
+export type SettingsTabKey = "providers" | "engine" | "preview" | "bot" | "appearance";
 export type ThemeMode = "light" | "dark" | "system";
 
 const THEME_STORAGE_KEY = "orbit-theme";
@@ -25,11 +26,14 @@ interface UiState {
   rightPanelOpen: boolean;
   rightPanelTab: RightPanelTab;
   settingsOpen: boolean;
+  settingsTab: SettingsTabKey;
   setTheme: (theme: ThemeMode) => void;
   toggleRightPanel: () => void;
   setRightPanelOpen: (open: boolean) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
   setSettingsOpen: (open: boolean) => void;
+  setSettingsTab: (tab: SettingsTabKey) => void;
+  openSettingsTab: (tab: SettingsTabKey) => void;
 }
 
 export const useUiStore = create<UiState>((set) => ({
@@ -37,6 +41,7 @@ export const useUiStore = create<UiState>((set) => ({
   rightPanelOpen: false,
   rightPanelTab: "diff",
   settingsOpen: false,
+  settingsTab: "providers",
   setTheme: (theme) => {
     if (typeof window !== "undefined") {
       try {
@@ -57,4 +62,6 @@ export const useUiStore = create<UiState>((set) => ({
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
   setRightPanelTab: (rightPanelTab) => set({ rightPanelTab }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
+  openSettingsTab: (settingsTab) => set({ settingsOpen: true, settingsTab }),
 }));

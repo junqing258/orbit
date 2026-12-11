@@ -582,6 +582,73 @@ export async function installOrbitTauriE2E(
             version: "codex-cli 0.175.0",
             message: "已检测到可用 Codex CLI",
           };
+        case "bot_channel_list":
+          return [
+            {
+              id: "wechat-default",
+              channelType: "wechat_ilink",
+              name: "微信 Bot（iLink）",
+              enabled: false,
+              hasCredential: false,
+              accountId: null,
+              ownerPeerId: null,
+              defaultWorkspaceId: workspaces[0]?.id ?? null,
+              allowedPeers: [],
+              settings: {
+                baseUrl: "https://ilinkai.weixin.qq.com",
+                getUpdatesBuf: "",
+                sendAck: true,
+                forwardApprovals: true,
+                includePreviewLinks: true,
+                autoConnect: true,
+              },
+              status: "unbound",
+              lastError: null,
+              lastActiveAt: null,
+              updatedAt: Date.now(),
+            },
+          ];
+        case "bot_bindings_list":
+          return [];
+        case "bot_message_logs":
+          return [];
+        case "bot_wechat_qr_start":
+          return {
+            loginSessionId: "qr-mock-1",
+            channelId: "wechat-default",
+            qrcode: "mock-qr",
+            qrcodeUrl: "https://weixin.qq.com/x/mock",
+            qrSvg: "<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'></svg>",
+          };
+        case "bot_wechat_qr_cancel":
+          return null;
+        case "bot_channel_update":
+        case "bot_channel_connect":
+        case "bot_channel_disconnect":
+        case "bot_channel_unbind":
+          return {
+            id: "wechat-default",
+            channelType: "wechat_ilink",
+            name: "微信 Bot（iLink）",
+            enabled: cmd === "bot_channel_connect",
+            hasCredential: cmd !== "bot_channel_unbind",
+            accountId: null,
+            ownerPeerId: null,
+            defaultWorkspaceId: workspaces[0]?.id ?? null,
+            allowedPeers: [],
+            settings: {
+              baseUrl: "https://ilinkai.weixin.qq.com",
+              getUpdatesBuf: "",
+              sendAck: true,
+              forwardApprovals: true,
+              includePreviewLinks: true,
+              autoConnect: true,
+            },
+            status: cmd === "bot_channel_connect" ? "connected" : "unbound",
+            lastError: null,
+            lastActiveAt: null,
+            updatedAt: Date.now(),
+          };
         default:
           throw new Error(`Unhandled E2E mock command: ${cmd}`);
       }

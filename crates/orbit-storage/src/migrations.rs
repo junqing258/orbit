@@ -106,3 +106,54 @@ CREATE TABLE IF NOT EXISTS session_title_sources (
 INSERT OR IGNORE INTO session_title_sources(session_id, source)
     SELECT id, CASE WHEN title = '新会话' THEN 'pending' ELSE 'manual' END FROM sessions;
 "#;
+
+pub const MIGRATION_003_BOT_CHANNELS: &str = r#"
+CREATE TABLE IF NOT EXISTS bot_channels (
+    id                    TEXT PRIMARY KEY,
+    channel_type          TEXT NOT NULL,
+    name                  TEXT NOT NULL,
+    enabled               INTEGER NOT NULL DEFAULT 0,
+    credential_ref        TEXT,
+    account_id            TEXT,
+    owner_peer_id         TEXT,
+    default_workspace_id  TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+    allowed_peers_json    TEXT NOT NULL DEFAULT '[]',
+    config_json           TEXT NOT NULL DEFAULT '{}',
+    created_at            INTEGER NOT NULL,
+    updated_at            INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bot_session_bindings (
+    id                 TEXT PRIMARY KEY,
+    channel_id         TEXT NOT NULL REFERENCES bot_channels(id) ON DELETE CASCADE,
+    peer_id            TEXT NOT NULL,
+    workspace_id       TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    session_id         TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    context_token      TEXT,
+    context_updated_at INTEGER,
+    last_reply_cache   TEXT,
+    updated_at         INTEGER NOT NULL,
+    UNIQUE(channel_id, peer_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_bindings_session
+    ON bot_session_bindings(session_id);
+
+CREATE TABLE IF NOT EXISTS bot_message_logs (
+    id               TEXT PRIMARY KEY,
+    channel_id       TEXT NOT NULL REFERENCES bot_channels(id) ON DELETE CASCADE,
+    external_msg_id  TEXT,
+    direction        TEXT NOT NULL,
+    peer_id          TEXT NOT NULL,
+    session_id       TEXT,
+    task_id          TEXT,
+    summary          TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    error_message    TEXT,
+    created_at       INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_msg_dedup
+    ON bot_message_logs(channel_id, external_msg_id)
+    WHERE external_msg_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_bot_logs_channel_created
+    ON bot_message_logs(channel_id, created_at DESC);
+"#;

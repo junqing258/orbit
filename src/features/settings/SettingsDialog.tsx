@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  Bot,
   CheckCircle2,
   ExternalLink,
   FolderOpen,
@@ -38,9 +39,8 @@ import type {
 import { useProviderStore } from "@/stores/providerStore";
 import { DEFAULT_STATIC_SERVER_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
 import { useStaticServerStore } from "@/stores/staticServerStore";
-import { type ThemeMode, useUiStore } from "@/stores/uiStore";
-
-type SettingsTabKey = "providers" | "engine" | "preview" | "appearance";
+import { type SettingsTabKey, type ThemeMode, useUiStore } from "@/stores/uiStore";
+import { BotSettingsTab } from "./BotSettingsTab";
 
 const THEME_OPTIONS: Array<{
   value: ThemeMode;
@@ -69,7 +69,14 @@ const THEME_OPTIONS: Array<{
 ];
 
 export function SettingsDialog() {
-  const { settingsOpen, setSettingsOpen, theme, setTheme } = useUiStore();
+  const {
+    settingsOpen,
+    setSettingsOpen,
+    settingsTab: activeTab,
+    setSettingsTab: setActiveTab,
+    theme,
+    setTheme,
+  } = useUiStore();
   const {
     providers,
     ccswitchStatus,
@@ -78,7 +85,6 @@ export function SettingsDialog() {
     refreshing,
   } = useProviderStore();
 
-  const [activeTab, setActiveTab] = useState<SettingsTabKey>("providers");
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [codexInfo, setCodexInfo] = useState<CodexBinaryInfo | null>(null);
   const [testResults, setTestResults] = useState<
@@ -211,6 +217,10 @@ export function SettingsDialog() {
             <TabsTrigger value="preview" className="flex-1 gap-1.5 py-2">
               <Globe className="h-3.5 w-3.5" />
               静态预览
+            </TabsTrigger>
+            <TabsTrigger value="bot" className="flex-1 gap-1.5 py-2">
+              <Bot className="h-3.5 w-3.5" />
+              微信 Bot
             </TabsTrigger>
             <TabsTrigger value="appearance" className="flex-1 gap-1.5 py-2">
               <Palette className="h-3.5 w-3.5" />
@@ -651,6 +661,9 @@ export function SettingsDialog() {
                 </div>
               </CardContent>
             </Card>
+          </TabsContent>
+          <TabsContent value="bot" className="space-y-4">
+            <BotSettingsTab />
           </TabsContent>
         </Tabs>
       </DialogContent>

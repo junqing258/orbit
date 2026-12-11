@@ -5,6 +5,11 @@ import type {
   AppSettings,
   ApprovalDecisionKind,
   ApprovalRequestPayload,
+  BotChannelRuntimeState,
+  BotChannelUpdateInput,
+  BotChannelView,
+  BotMessageLogRecord,
+  BotSessionBinding,
   CodexBinaryInfo,
   CustomSlashCommand,
   MessageItem,
@@ -13,6 +18,8 @@ import type {
   ProviderListPayload,
   ProviderModel,
   ProviderTestResult,
+  QrCodeStartPayload,
+  QrStatusEvent,
   RuntimeInfo,
   RequestRouteDiagnostic,
   Session,
@@ -159,6 +166,26 @@ export const ipc = {
     call<void>("static_site_delete", { slug }),
   staticSiteClear: () => call<number>("static_site_clear"),
 
+  // External IM Bot Gateway (WeChat iLink & extensible channels)
+  botChannelList: () => call<BotChannelView[]>("bot_channel_list"),
+  botWechatQrStart: (channelId?: string, baseUrl?: string) =>
+    call<QrCodeStartPayload>("bot_wechat_qr_start", {
+      channelId: channelId ?? null,
+      baseUrl: baseUrl ?? null,
+    }),
+  botWechatQrCancel: () => call<void>("bot_wechat_qr_cancel"),
+  botChannelUpdate: (input: BotChannelUpdateInput) =>
+    call<BotChannelView>("bot_channel_update", { input }),
+  botChannelConnect: (channelId: string) =>
+    call<BotChannelView>("bot_channel_connect", { channelId }),
+  botChannelDisconnect: (channelId: string) =>
+    call<BotChannelView>("bot_channel_disconnect", { channelId }),
+  botChannelUnbind: (channelId: string) =>
+    call<BotChannelView>("bot_channel_unbind", { channelId }),
+  botMessageLogs: (channelId: string, limit = 50) =>
+    call<BotMessageLogRecord[]>("bot_message_logs", { channelId, limit }),
+  botBindingsList: () => call<BotSessionBinding[]>("bot_bindings_list"),
+
   // Event subscriptions
   onSessionTitleUpdated: (cb: (payload: SessionTitleUpdate) => void): Promise<UnlistenFn> =>
     isTauriRuntime()
@@ -223,5 +250,44 @@ export const ipc = {
       ? listen<StaticServerStatus>("static_server:status_changed", (e) =>
           cb(e.payload),
         )
+      : Promise.resolve(() => {}),
+  onApprovalResolved: (
+    cb: (payload: { sessionId?: string; approvalId: string }) => void,
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<{ sessionId?: string; approvalId: string }>(
+          "agent:approval_resolved",
+          (e) => cb(e.payload),
+        )
+      : Promise.resolve(() => {}),
+  onSessionCreated: (cb: (session: Session) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<Session>("session:created", (e) => cb(e.payload))
+      : Promise.resolve(() => {}),
+  onBotStatusChanged: (
+    cb: (state: BotChannelRuntimeState) => void,
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<BotChannelRuntimeState>("bot:status_changed", (e) =>
+          cb(e.payload),
+        )
+      : Promise.resolve(() => {}),
+  onBotQrStatusChanged: (
+    cb: (event: QrStatusEvent) => void,
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<QrStatusEvent>("bot:qr_status_changed", (e) => cb(e.payload))
+      : Promise.resolve(() => {}),
+  onBotActivity: (
+    cb: (event: { channelId: string; direction: string }) => void,
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<{ channelId: string; direction: string }>("bot:activity", (e) =>
+          cb(e.payload),
+        )
+      : Promise.resolve(() => {}),
+  onBotBindingsChanged: (cb: () => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen("bot:bindings_changed", () => cb())
       : Promise.resolve(() => {}),
 };

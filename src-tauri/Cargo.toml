@@ -19,6 +19,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 chrono.workspace = true
 notify.workspace = true
+orbit-bot.workspace = true
 orbit-core.workspace = true
 orbit-git.workspace = true
 orbit-provider-ccswitch.workspace = true

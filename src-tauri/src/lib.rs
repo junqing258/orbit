@@ -1,3 +1,5 @@
+mod agent_service;
+mod bot;
 mod ccswitch;
 mod commands;
 mod composer_catalog;
@@ -34,6 +36,8 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             spawn_event_bridge(handle.clone(), setup_state.clone());
+            bot::spawn_bot_event_listener(handle.clone(), setup_state.clone());
+            bot::spawn_auto_connect_bots(handle.clone(), setup_state.clone());
 
             let state_for_watch = setup_state.clone();
             let handle_for_watch = handle.clone();
@@ -113,6 +117,15 @@ pub fn run() {
             static_server::static_site_publish_path,
             static_server::static_site_delete,
             static_server::static_site_clear,
+            bot::bot_channel_list,
+            bot::bot_wechat_qr_start,
+            bot::bot_wechat_qr_cancel,
+            bot::bot_channel_update,
+            bot::bot_channel_connect,
+            bot::bot_channel_disconnect,
+            bot::bot_channel_unbind,
+            bot::bot_message_logs,
+            bot::bot_bindings_list,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Orbit desktop application")
@@ -120,6 +133,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 let state = app_handle.state::<Arc<AppState>>().inner().clone();
                 tauri::async_runtime::block_on(async move {
+                    state.bot_gateway.shutdown().await;
                     state.static_server.shutdown().await;
                 });
             }

@@ -10,7 +10,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::migrations::{MIGRATION_001_INIT, MIGRATION_002_SESSION_TITLES};
+use crate::migrations::{
+    MIGRATION_001_INIT, MIGRATION_002_SESSION_TITLES, MIGRATION_003_BOT_CHANNELS,
+};
 
 #[derive(Clone)]
 pub struct OrbitDb {
@@ -66,6 +68,8 @@ impl OrbitDb {
         .map_err(|e| OrbitError::Storage(format!("migration record failed: {e}")))?;
         conn.execute_batch(MIGRATION_002_SESSION_TITLES).map_err(map_sql_err)?;
         conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?1)", params![now]).map_err(map_sql_err)?;
+        conn.execute_batch(MIGRATION_003_BOT_CHANNELS).map_err(map_sql_err)?;
+        conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, ?1)", params![now]).map_err(map_sql_err)?;
         Ok(())
     }
 
@@ -775,7 +779,7 @@ impl OrbitDb {
         Ok(())
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|e| OrbitError::Storage(format!("db lock poisoned: {e}")))
@@ -799,7 +803,7 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 
-fn map_sql_err(e: rusqlite::Error) -> OrbitError {
+pub(crate) fn map_sql_err(e: rusqlite::Error) -> OrbitError {
     OrbitError::Storage(e.to_string())
 }
 

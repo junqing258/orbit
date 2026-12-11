@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  Bot,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -21,6 +22,7 @@ import { OrbitLogo } from "@/components/OrbitLogo";
 import { Badge } from "@/components/ui/badge";
 import type { Session, Workspace } from "@/lib/ipc/types";
 import { cn } from "@/lib/utils";
+import { useBotStore } from "@/stores/botStore";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useUiStore } from "@/stores/uiStore";
@@ -184,11 +186,13 @@ const WorkspaceRow = memo(function WorkspaceRow({
 const SessionRow = memo(function SessionRow({
   session,
   active,
+  botBound,
   onSelect,
   onAction,
 }: {
   session: Session;
   active: boolean;
+  botBound: boolean;
   onSelect: (session: Session) => void;
   onAction: (target: SessionActionTarget) => void;
 }) {
@@ -225,6 +229,12 @@ const SessionRow = memo(function SessionRow({
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-full py-1.5 pl-8 pr-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
         <span className="min-w-0 flex-1 truncate">{session.title}</span>
+        {botBound && (
+          <Bot
+            aria-label="微信 Bot 绑定会话"
+            className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400"
+          />
+        )}
         {showStatusDot && (
           <span
             className={cn(
@@ -285,6 +295,23 @@ export const Sidebar = memo(function Sidebar() {
   const refreshProviders = useProviderStore((s) => s.refreshProviders);
   const refreshing = useProviderStore((s) => s.refreshing);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
+  const openSettingsTab = useUiStore((s) => s.openSettingsTab);
+  const botChannels = useBotStore((s) => s.channels);
+  const botBindings = useBotStore((s) => s.bindings);
+  const botBoundSessionIds = useMemo(
+    () => new Set(botBindings.map((b) => b.sessionId)),
+    [botBindings],
+  );
+  const primaryBotStatus = useMemo(() => {
+    if (botChannels.some((c) => c.status === "connected")) return "connected" as const;
+    if (botChannels.some((c) => c.status === "connecting" || c.status === "reconnecting")) {
+      return "connecting" as const;
+    }
+    if (botChannels.some((c) => c.status === "auth_expired" || c.status === "error")) {
+      return "error" as const;
+    }
+    return "idle" as const;
+  }, [botChannels]);
 
   const orderedWorkspaces = useMemo(() => {
     if (pinnedWorkspaceIds.length === 0) return workspaces;
@@ -526,6 +553,7 @@ export const Sidebar = memo(function Sidebar() {
           <SessionRow
             session={row.session}
             active={row.session.id === activeSessionId}
+            botBound={botBoundSessionIds.has(row.session.id)}
             onSelect={handleSelectSession}
             onAction={setSessionActionTarget}
           />
@@ -590,8 +618,8 @@ export const Sidebar = memo(function Sidebar() {
         </button>
       </div>
 
-      {/* Primary Action Shortcut */}
-      <div className="px-3 pb-2">
+      {/* Primary Action Shortcuts */}
+      <div className="space-y-0.5 px-3 pb-2">
         <button
           type="button"
           disabled={!activeWorkspaceId}
@@ -604,6 +632,35 @@ export const Sidebar = memo(function Sidebar() {
         >
           <SquarePen className="h-4 w-4 text-graphite" />
           <span>新建会话</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openSettingsTab("bot")}
+          className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-full px-3 py-2 text-[13px] font-medium text-charcoal transition-colors hover:bg-canvas/75 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          <span className="flex min-w-0 items-center gap-2.5">
+            <Bot className="h-4 w-4 shrink-0 text-graphite" />
+            <span className="truncate">Bot</span>
+          </span>
+          {primaryBotStatus === "connected" && (
+            <span className="flex shrink-0 items-center gap-1 text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              已连接
+            </span>
+          )}
+          {primaryBotStatus === "connecting" && (
+            <span className="flex shrink-0 items-center gap-1 text-[11px] font-normal text-steel">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-graphite" />
+              连接中
+            </span>
+          )}
+          {primaryBotStatus === "error" && (
+            <span className="flex shrink-0 items-center gap-1 text-[11px] font-normal text-destructive">
+              <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
+              需重连
+            </span>
+          )}
         </button>
       </div>
 

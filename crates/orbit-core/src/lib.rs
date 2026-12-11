@@ -11,7 +11,9 @@ pub use adapter::{
     TurnAttachment, TurnStarted,
 };
 pub use error::{OrbitError, Result};
-pub use events::{AgentEvent, StreamDelta, StreamDeltaKind, TokenUsagePayload};
+pub use events::{
+    AgentEvent, ApprovalRequestPayload, StreamDelta, StreamDeltaKind, TokenUsagePayload,
+};
 pub use models::*;
 pub use redaction::redact_secrets;
 pub use runtime_pool::{RuntimePool, RuntimePoolKey};

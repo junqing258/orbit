@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 use tracing::debug;
 
-use crate::state::{ActiveTaskRef, AppState};
+use crate::state::{ActiveTaskRef, AppState, OrbitBridgeEvent};
 
 fn take_terminal_task(
     tasks: &mut HashMap<String, ActiveTaskRef>,
@@ -139,8 +139,14 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                         item.content.clone(),
                     ) {
                         let _ = app.emit("agent:item_upsert", &saved);
+                        let _ = state
+                            .orbit_events_tx
+                            .send(OrbitBridgeEvent::ItemUpsert(saved));
                     } else {
                         let _ = app.emit("agent:item_upsert", &item);
+                        let _ = state
+                            .orbit_events_tx
+                            .send(OrbitBridgeEvent::ItemUpsert(item));
                     }
                 }
                 AgentEvent::ApprovalRequested(mut req) => {
@@ -153,10 +159,20 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     {
                         req.session_id = orbit_sid;
                     }
+                    state
+                        .pending_approvals_by_session
+                        .write()
+                        .await
+                        .entry(req.session_id.clone())
+                        .or_default()
+                        .push(req.clone());
                     let _ = state
                         .db
                         .update_session_status(&req.session_id, SessionStatus::WaitingApproval);
                     let _ = app.emit("agent:approval_requested", &req);
+                    let _ = state
+                        .orbit_events_tx
+                        .send(OrbitBridgeEvent::ApprovalRequested(req));
                 }
                 AgentEvent::TokenUsageUpdated(mut usage) => {
                     if let Some(orbit_sid) = state
@@ -210,6 +226,11 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                         TaskStatus::Completed | TaskStatus::Interrupted => SessionStatus::Idle,
                     };
                     let _ = state.db.update_session_status(&session_id, sess_status);
+                    state
+                        .pending_approvals_by_session
+                        .write()
+                        .await
+                        .remove(&session_id);
                     let _ = app.emit(
                         "task:status_changed",
                         json!({
@@ -219,6 +240,14 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                             "errorMessage": error_message,
                         }),
                     );
+                    let _ = state
+                        .orbit_events_tx
+                        .send(OrbitBridgeEvent::TaskStatusChanged {
+                            session_id,
+                            task_id,
+                            status,
+                            error_message,
+                        });
                 }
                 AgentEvent::RuntimeStatusChanged {
                     runtime_id,
@@ -239,11 +268,18 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                             .map(|(sid, task)| (sid.clone(), task.task_id.clone())).collect();
                         for (sid, task_id) in affected {
                             state.active_tasks_by_session.write().await.remove(&sid);
+                            state.pending_approvals_by_session.write().await.remove(&sid);
                             state.runtime_pool.decrement_active_tasks(&runtime_id).await;
                             let error = message.as_deref().unwrap_or("运行时已停止");
                             let _ = state.db.update_task_status(&task_id, TaskStatus::Failed, Some(error));
                             let _ = state.db.update_session_status(&sid, SessionStatus::Error);
                             let _ = app.emit("task:status_changed", json!({ "sessionId": sid, "taskId": task_id, "status": TaskStatus::Failed, "errorMessage": error }));
+                            let _ = state.orbit_events_tx.send(OrbitBridgeEvent::TaskStatusChanged {
+                                session_id: sid,
+                                task_id,
+                                status: TaskStatus::Failed,
+                                error_message: Some(error.to_string()),
+                            });
                         }
                     }
                     let _ = app.emit(
