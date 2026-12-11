@@ -16,8 +16,7 @@ use orbit_provider_ccswitch::{
 use orbit_runtime_codex::{detect_codex_binary, CodexBinaryInfo};
 use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_opener::OpenerExt;
+use tauri::State;
 
 use crate::agent_service::{self, InterruptTurnOutput, SendTurnInput, SendTurnOutput};
 use crate::state::AppState;
@@ -40,20 +39,6 @@ pub(crate) fn resolve_message_file(path: &str, root: Option<&Path>, home: &Path)
         root.ok_or("请先选择文件所属项目")?.join(path)
     };
     resolved.canonicalize().map_err(|err| format!("无法访问文件「{}」：{err}", resolved.display()))
-}
-
-#[tauri::command]
-pub fn file_open(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    path: String,
-    workspace_id: Option<String>,
-) -> CmdResult<()> {
-    let workspace = workspace_id.as_deref()
-        .map(|id| state.db.get_workspace(id)).transpose().map_err(map_err)?.flatten();
-    let home = app.path().home_dir().map_err(map_err)?;
-    let resolved = resolve_message_file(&path, workspace.as_ref().map(|ws| Path::new(&ws.root_path)), &home)?;
-    app.opener().open_path(resolved.to_string_lossy().into_owned(), None::<&str>).map_err(map_err)
 }
 
 // ---- 项目 ----
@@ -323,7 +308,6 @@ pub async fn provider_list(state: State<'_, Arc<AppState>>) -> CmdResult<Provide
 
 #[tauri::command]
 pub async fn provider_refresh(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> CmdResult<ProviderListPayload> {
     let loaded = load_ccswitch_codex_providers();
@@ -332,7 +316,7 @@ pub async fn provider_refresh(
 
     let providers = state.all_providers().await.map_err(map_err)?;
     let settings = state.db.load_settings().map_err(map_err)?;
-    let _ = app.emit(
+    state.emit(
         "provider:config_refreshed",
         json!({
             "providers": providers,
@@ -448,11 +432,10 @@ pub async fn provider_list_models(
 
 #[tauri::command]
 pub async fn agent_send_turn(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     input: SendTurnInput,
 ) -> CmdResult<SendTurnOutput> {
-    agent_service::send_turn(&app, state.inner(), input, false).await
+    agent_service::send_turn(state.inner(), input, false).await
 }
 
 #[tauri::command]
@@ -465,13 +448,12 @@ pub async fn agent_interrupt_turn(
 
 #[tauri::command]
 pub async fn agent_respond_approval(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     runtime_id: String,
     approval_id: String,
     decision: ApprovalDecisionKind,
 ) -> CmdResult<()> {
-    agent_service::respond_approval(&app, state.inner(), &runtime_id, &approval_id, decision).await
+    agent_service::respond_approval(state.inner(), &runtime_id, &approval_id, decision).await
 }
 
 #[tauri::command]
@@ -566,7 +548,6 @@ pub fn settings_get(state: State<'_, Arc<AppState>>) -> CmdResult<AppSettings> {
 
 #[tauri::command]
 pub async fn settings_update(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     settings: AppSettings,
 ) -> CmdResult<AppSettings> {
@@ -577,7 +558,7 @@ pub async fn settings_update(
             .static_server
             .apply_config(crate::static_server::to_server_config(&settings.static_server))
             .await;
-        let _ = app.emit("static_server:status_changed", &status);
+        state.emit("static_server:status_changed", &status);
     }
     Ok(settings)
 }

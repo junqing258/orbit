@@ -24,8 +24,8 @@ use orbit_provider_ccswitch::{fetch_provider_models, load_default_env_codex_mode
 use orbit_storage::{BotChannelRecord, BotMessageLogRecord, BotSessionBinding, CredentialStore, OrbitDb};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tauri::async_runtime::JoinHandle;
-use tauri::{AppHandle, Emitter, State};
+use tokio::task::JoinHandle;
+use tauri::State;
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info, warn};
 
@@ -126,7 +126,7 @@ impl BotGateway {
 
     async fn set_runtime_state(
         &self,
-        app: &AppHandle,
+        state: &AppState,
         channel_id: &str,
         status: BotConnectionStatus,
         last_error: Option<String>,
@@ -146,7 +146,7 @@ impl BotGateway {
         };
         states.insert(channel_id.to_string(), next.clone());
         drop(states);
-        let _ = app.emit("bot:status_changed", &next);
+        state.emit("bot:status_changed", &next);
     }
 
     async fn get_runtime_state(
@@ -265,9 +265,9 @@ async fn build_channel_view(state: &AppState, channel: BotChannelRecord) -> BotC
 
 /// 启动后台监听器，响应归一化后的 Orbit 事件
 /// （审批、任务完成、任务失败），并把更新转发回微信。
-pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
+pub fn spawn_bot_event_listener(state: Arc<AppState>) {
     let mut rx = state.orbit_events_tx.subscribe();
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         loop {
             match rx.recv().await {
                 Ok(OrbitBridgeEvent::UserTurnStarted {
@@ -333,7 +333,6 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                         if !trimmed_prompt.is_empty() {
                             let synced = format!("💻 [桌面端]\n{trimmed_prompt}");
                             let _ = send_text_to_peer(
-                                &app,
                                 &state,
                                 &binding.channel_id,
                                 &binding.peer_id,
@@ -383,7 +382,6 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                         if should_forward {
                             let msg = format_approval_prompt(&req, &ws_name);
                             let _ = send_text_to_peer(
-                                &app,
                                 &state,
                                 &channel_id,
                                 &peer_id,
@@ -395,7 +393,6 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                         }
                     } else {
                         notify_other_session_event(
-                            &app,
                             &state,
                             &req.session_id,
                             Some(&req.task_id),
@@ -425,13 +422,13 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
 
                     if reports::should_return_to_parent(&state.db, &session_id) {
                         state.bot_gateway.report_wakeup.notify_one();
-                        tools::drain_messages(&app, &state, &session_id, status).await;
+                        tools::drain_messages(&state, &session_id, status).await;
                         // Keep explicitly queued Bot follow-ups in the worker.
                         if status == TaskStatus::Completed {
                             let next = state.bot_gateway.queued_prompts.write().await.get_mut(&session_id).and_then(|queue| if queue.is_empty() { None } else { Some(queue.remove(0)) });
                             if let Some(next) = next {
-                                let app = app.clone(); let state = state.clone(); let session_id = session_id.clone();
-                                tauri::async_runtime::spawn(async move { let _ = dispatch_prompt_to_session(&app, &state, &next.channel_id, &next.peer_id, &session_id, &next.prompt).await; });
+                                let state = state.clone(); let session_id = session_id.clone();
+                                tokio::spawn(async move { let _ = dispatch_prompt_to_session(&state, &next.channel_id, &next.peer_id, &session_id, &next.prompt).await; });
                             }
                         } else { state.bot_gateway.queued_prompts.write().await.remove(&session_id); }
                         continue;
@@ -495,7 +492,6 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                             };
                             if !notice.is_empty() {
                                 notify_other_session_event(
-                                    &app,
                                     &state,
                                     &session_id,
                                     Some(&task_id),
@@ -504,7 +500,7 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                                 .await;
                             }
                         }
-                        tools::drain_messages(&app, &state, &session_id, status).await;
+                        tools::drain_messages(&state, &session_id, status).await;
                         continue;
                     };
 
@@ -571,7 +567,6 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                         &reply_text,
                     );
                     let _ = send_text_to_peer(
-                        &app,
                         &state,
                         &active.channel_id,
                         &active.peer_id,
@@ -581,7 +576,7 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                     )
                     .await;
 
-                    tools::drain_messages(&app, &state, &session_id, status).await;
+                    tools::drain_messages(&state, &session_id, status).await;
                     // 任务正常完成后，取出队列中的下一条微信提示词继续发送。
                     if matches!(status, TaskStatus::Completed) {
                         let next_item = {
@@ -599,11 +594,9 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                             popped
                         };
                         if let Some(queued) = next_item {
-                            let app_c = app.clone();
                             let state_c = state.clone();
-                            tauri::async_runtime::spawn(async move {
+                            tokio::spawn(async move {
                                 let _ = dispatch_prompt_to_session(
-                                    &app_c,
                                     &state_c,
                                     &queued.channel_id,
                                     &queued.peer_id,
@@ -628,8 +621,8 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
 }
 
 /// 桌面端启动时自动连接已启用的 Bot 渠道。
-pub fn spawn_auto_connect_bots(app: AppHandle, state: Arc<AppState>) {
-    tauri::async_runtime::spawn(async move {
+pub fn spawn_auto_connect_bots(state: Arc<AppState>) {
+    tokio::spawn(async move {
         let _ = ensure_default_wechat_channel(&state.db);
         let Ok(channels) = state.db.list_bot_channels() else {
             return;
@@ -637,7 +630,7 @@ pub fn spawn_auto_connect_bots(app: AppHandle, state: Arc<AppState>) {
         for channel in channels {
             let settings = parse_wechat_settings(&channel);
             if channel.enabled && settings.auto_connect && resolve_channel_token(&state, &channel).is_some() {
-                if let Err(err) = start_channel_loop(app.clone(), state.clone(), &channel.id).await {
+                if let Err(err) = start_channel_loop(state.clone(), &channel.id).await {
                     warn!(channel_id = %channel.id, "auto-connect bot channel failed: {err}");
                 }
             }
@@ -645,7 +638,7 @@ pub fn spawn_auto_connect_bots(app: AppHandle, state: Arc<AppState>) {
     });
 }
 
-async fn stop_channel_loop(app: &AppHandle, state: &Arc<AppState>, channel_id: &str) {
+async fn stop_channel_loop(state: &Arc<AppState>, channel_id: &str) {
     if let Some(handle) = state.bot_gateway.poll_tasks.lock().await.remove(channel_id) {
         handle.abort();
     }
@@ -659,7 +652,7 @@ async fn stop_channel_loop(app: &AppHandle, state: &Arc<AppState>, channel_id: &
     state
         .bot_gateway
         .set_runtime_state(
-            app,
+            state,
             channel_id,
             if has_cred {
                 BotConnectionStatus::Disconnected
@@ -673,7 +666,6 @@ async fn stop_channel_loop(app: &AppHandle, state: &Arc<AppState>, channel_id: &
 }
 
 async fn start_channel_loop(
-    app: AppHandle,
     state: Arc<AppState>,
     channel_id: &str,
 ) -> CmdResult<()> {
@@ -691,15 +683,14 @@ async fn start_channel_loop(
     }
 
     let channel_id_owned = channel.id.clone();
-    let app_loop = app.clone();
     let state_loop = state.clone();
 
     state
         .bot_gateway
-        .set_runtime_state(&app, channel_id, BotConnectionStatus::Connecting, None, false)
+        .set_runtime_state(&state, channel_id, BotConnectionStatus::Connecting, None, false)
         .await;
 
-    let handle = tauri::async_runtime::spawn(async move {
+    let handle = tokio::spawn(async move {
         let mut backoff_secs: u64 = 1;
         let mut cursor = state_loop
             .db
@@ -733,7 +724,7 @@ async fn start_channel_loop(
                     state_loop
                         .bot_gateway
                         .set_runtime_state(
-                            &app_loop,
+                            &state_loop,
                             &channel_id_owned,
                             BotConnectionStatus::Connected,
                             None,
@@ -753,10 +744,9 @@ async fn start_channel_loop(
                     }
 
                     for msg in batch.messages {
-                        let app_m = app_loop.clone();
                         let state_m = state_loop.clone();
-                        tauri::async_runtime::spawn(async move {
-                            handle_inbound_message(&app_m, &state_m, msg).await;
+                        tokio::spawn(async move {
+                            handle_inbound_message(&state_m, msg).await;
                         });
                     }
                 }
@@ -765,7 +755,7 @@ async fn start_channel_loop(
                     state_loop
                         .bot_gateway
                         .set_runtime_state(
-                            &app_loop,
+                            &state_loop,
                             &channel_id_owned,
                             BotConnectionStatus::AuthExpired,
                             Some("微信登录凭证已过期，请重新扫码绑定".into()),
@@ -780,7 +770,7 @@ async fn start_channel_loop(
                     state_loop
                         .bot_gateway
                         .set_runtime_state(
-                            &app_loop,
+                            &state_loop,
                             &channel_id_owned,
                             BotConnectionStatus::Reconnecting,
                             Some(err_msg),
@@ -815,7 +805,6 @@ fn is_peer_allowed(channel: &BotChannelRecord, peer_id: &str) -> bool {
 }
 
 async fn handle_inbound_message(
-    app: &AppHandle,
     state: &Arc<AppState>,
     msg: InboundBotMessage,
 ) {
@@ -843,7 +832,7 @@ async fn handle_inbound_message(
         return;
     }
 
-    let _ = app.emit(
+    state.emit(
         "bot:activity",
         json!({ "channelId": msg.channel_id, "direction": "inbound" }),
     );
@@ -892,7 +881,6 @@ async fn handle_inbound_message(
     match cmd {
         BotCommand::Help => {
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -907,7 +895,6 @@ async fn handle_inbound_message(
             let status_msg =
                 build_status_message(state, &channel, existing_binding.as_ref(), all).await;
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -939,7 +926,6 @@ async fn handle_inbound_message(
                 lines.join("\n")
             };
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -955,7 +941,6 @@ async fn handle_inbound_message(
             let matched = resolve_workspace_target(&workspaces, &target);
             let reply = match matched {
                 Some(ws) => match bind_peer_to_workspace(
-                    app,
                     state,
                     &channel,
                     &msg.peer_id,
@@ -975,7 +960,6 @@ async fn handle_inbound_message(
                 None => format!("未找到匹配「{target}」的项目，请发送 /ws 查看项目编号。"),
             };
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -990,7 +974,6 @@ async fn handle_inbound_message(
             let ws = resolve_peer_workspace(state, &channel, existing_binding.as_ref());
             let reply = match ws {
                 Some(ws) => match bind_peer_to_workspace(
-                    app,
                     state,
                     &channel,
                     &msg.peer_id,
@@ -1010,7 +993,6 @@ async fn handle_inbound_message(
                 None => "当前尚未添加项目，请先在 Orbit 桌面端添加本地项目。".to_string(),
             };
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -1084,7 +1066,6 @@ async fn handle_inbound_message(
                 }
             };
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -1109,7 +1090,7 @@ async fn handle_inbound_message(
                         &snap.session.id,
                         msg.context_token.as_deref(),
                     );
-                    let _ = app.emit("bot:bindings_changed", json!({}));
+                    state.emit("bot:bindings_changed", json!({}));
                     format!(
                         "✅ 已切换到会话「{}」（项目：{} · {}）",
                         snap.session.title,
@@ -1122,7 +1103,6 @@ async fn handle_inbound_message(
                 ),
             };
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -1144,7 +1124,6 @@ async fn handle_inbound_message(
                 ),
             };
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -1171,7 +1150,7 @@ async fn handle_inbound_message(
                         _ => {
                             if state.active_tasks_by_session.read().await.contains_key(&session.id)
                                 || state.pending_approvals_by_session.read().await.contains_key(&session.id) {
-                                let _ = send_text_with_ctx(app, state, &msg.channel_id, &msg.peer_id, msg.context_token.as_deref(), None, None, "请先 /use 切换到该会话并 /stop 停止执行，再删除会话。").await;
+                                let _ = send_text_with_ctx(state, &msg.channel_id, &msg.peer_id, msg.context_token.as_deref(), None, None, "请先 /use 切换到该会话并 /stop 停止执行，再删除会话。").await;
                                 return;
                             }
                             state.db.delete_session(&session.id)
@@ -1181,9 +1160,9 @@ async fn handle_inbound_message(
                         Ok(()) => {
                             if matches!(&cmd, BotCommand::DeleteSession(_)) {
                                 state.bot_gateway.queued_prompts.write().await.remove(&session.id);
-                                let _ = app.emit("bot:bindings_changed", json!({}));
+                                state.emit("bot:bindings_changed", json!({}));
                             }
-                            let _ = app.emit("session:changed", json!({"workspaceId": session.workspace_id}));
+                            state.emit("session:changed", json!({"workspaceId": session.workspace_id}));
                             match &cmd {
                                 BotCommand::RenameSession(title) => format!("✅ 已重命名为：{}", title.trim()),
                                 _ => format!("✅ 已删除会话：{}", session.title),
@@ -1193,7 +1172,7 @@ async fn handle_inbound_message(
                     }
                 }
             };
-            let _ = send_text_with_ctx(app, state, &msg.channel_id, &msg.peer_id, msg.context_token.as_deref(), None, None, &reply).await;
+            let _ = send_text_with_ctx(state, &msg.channel_id, &msg.peer_id, msg.context_token.as_deref(), None, None, &reply).await;
         }
         BotCommand::ListModels => {
             let mut route = resolve_bot_route(state, &channel, true).await;
@@ -1219,7 +1198,6 @@ async fn handle_inbound_message(
                 }
             }
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -1248,7 +1226,7 @@ async fn handle_inbound_message(
                     } else {
                         match state.db.set_session_model(&session.id, chosen.as_deref()) {
                             Ok(()) => {
-                                let _ = app.emit("session:changed", json!({"workspaceId": session.workspace_id}));
+                                state.emit("session:changed", json!({"workspaceId": session.workspace_id}));
                                 format!("✅ 会话「{}」模型已设为：{}（下一轮生效）", session.title, chosen.as_deref().unwrap_or("供应商默认"))
                             }
                             Err(e) => format!("❌ 切换模型失败：{e}"),
@@ -1257,7 +1235,6 @@ async fn handle_inbound_message(
                 }
             };
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -1281,7 +1258,6 @@ async fn handle_inbound_message(
                 None => "当前没有绑定任何运行中的会话。".to_string(),
             };
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -1298,9 +1274,8 @@ async fn handle_inbound_message(
             } else {
                 ApprovalDecisionKind::Accept
             };
-            let reply = handle_remote_approval(app, state, existing_binding.as_ref(), decision).await;
+            let reply = handle_remote_approval(state, existing_binding.as_ref(), decision).await;
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -1313,14 +1288,12 @@ async fn handle_inbound_message(
         }
         BotCommand::Deny => {
             let reply = handle_remote_approval(
-                app,
                 state,
                 existing_binding.as_ref(),
                 ApprovalDecisionKind::Decline,
             )
             .await;
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -1337,7 +1310,6 @@ async fn handle_inbound_message(
                 .and_then(|b| b.last_reply_cache.clone())
                 .unwrap_or_else(|| "暂无可重发的最近任务结果。".to_string());
             let _ = send_text_with_ctx(
-                app,
                 state,
                 &msg.channel_id,
                 &msg.peer_id,
@@ -1350,26 +1322,25 @@ async fn handle_inbound_message(
         }
         BotCommand::Prompt(prompt) => {
             let result = async {
-                let binding = ensure_peer_session_binding(app, state, &channel, &msg.peer_id, msg.context_token.as_deref()).await?;
+                let binding = ensure_peer_session_binding(state, &channel, &msg.peer_id, msg.context_token.as_deref()).await?;
                 if state.active_tasks_by_session.read().await.contains_key(&binding.session_id) {
                     state.bot_gateway.queued_prompts.write().await.entry(binding.session_id.clone()).or_default().push(QueuedBotPrompt {
                         channel_id: msg.channel_id.clone(), peer_id: msg.peer_id.clone(), prompt,
                     });
                     return Ok("⏳ 消息已加入当前会话队列。可发送 /stop 中断任务。".to_string());
                 }
-                dispatch_prompt_to_session(app, state, &msg.channel_id, &msg.peer_id, &binding.session_id, &prompt).await?;
+                dispatch_prompt_to_session(state, &msg.channel_id, &msg.peer_id, &binding.session_id, &prompt).await?;
                 Ok(String::new())
             }.await;
             let reply = result.unwrap_or_else(|error: String| format!("❌ {error}"));
             if !reply.is_empty() {
-                let _ = send_text_with_ctx(app, state, &msg.channel_id, &msg.peer_id, msg.context_token.as_deref(), None, None, &reply).await;
+                let _ = send_text_with_ctx(state, &msg.channel_id, &msg.peer_id, msg.context_token.as_deref(), None, None, &reply).await;
             }
         }
     }
 }
 
 async fn dispatch_prompt_to_session(
-    app: &AppHandle,
     state: &Arc<AppState>,
     channel_id: &str,
     peer_id: &str,
@@ -1404,7 +1375,6 @@ async fn dispatch_prompt_to_session(
         && session.provider_id.as_deref().unwrap_or("default") != route.provider_id.as_str();
     if session_provider_mismatch {
         if let Ok(fresh) = create_bot_session_with_route(
-            app,
             state,
             &workspace.id,
             None,
@@ -1423,7 +1393,7 @@ async fn dispatch_prompt_to_session(
                 &fresh.id,
                 ctx.as_deref(),
             );
-            let _ = app.emit("bot:bindings_changed", json!({}));
+            state.emit("bot:bindings_changed", json!({}));
             session = fresh;
         }
     }
@@ -1431,7 +1401,6 @@ async fn dispatch_prompt_to_session(
 
     if settings.send_ack {
         let _ = send_text_to_peer(
-            app,
             state,
             channel_id,
             peer_id,
@@ -1470,7 +1439,6 @@ async fn dispatch_prompt_to_session(
     );
 
     let send_result = agent_service::send_turn(
-        app,
         state,
         SendTurnInput {
             session_id: active_session_id.clone(),
@@ -1513,7 +1481,6 @@ async fn dispatch_prompt_to_session(
                 .await
                 .remove(&active_session_id);
             let _ = send_text_to_peer(
-                app,
                 state,
                 channel_id,
                 peer_id,
@@ -1528,7 +1495,6 @@ async fn dispatch_prompt_to_session(
 }
 
 async fn handle_remote_approval(
-    app: &AppHandle,
     state: &Arc<AppState>,
     binding: Option<&BotSessionBinding>,
     decision: ApprovalDecisionKind,
@@ -1547,7 +1513,7 @@ async fn handle_remote_approval(
         return "当前会话没有待审批请求。".to_string();
     };
 
-    match agent_service::respond_approval(app, state, &req.runtime_id, &req.approval_id, decision)
+    match agent_service::respond_approval(state, &req.runtime_id, &req.approval_id, decision)
         .await
     {
         Ok(()) => match decision {
@@ -1715,7 +1681,6 @@ async fn resolve_bot_route(
 
 #[allow(clippy::too_many_arguments)]
 async fn bind_peer_to_workspace(
-    app: &AppHandle,
     state: &AppState,
     channel: &BotChannelRecord,
     peer_id: &str,
@@ -1735,22 +1700,21 @@ async fn bind_peer_to_workspace(
         {
             existing
         } else {
-            create_bot_session_with_route(app, state, &workspace.id, custom_title, &route)?
+            create_bot_session_with_route(state, &workspace.id, custom_title, &route)?
         }
     } else {
-        create_bot_session_with_route(app, state, &workspace.id, custom_title, &route)?
+        create_bot_session_with_route(state, &workspace.id, custom_title, &route)?
     };
 
     state
         .db
         .upsert_bot_binding(&channel.id, peer_id, &workspace.id, &session.id, context_token)
         .map_err(map_err)?;
-    let _ = app.emit("bot:bindings_changed", json!({}));
+    state.emit("bot:bindings_changed", json!({}));
     Ok(session)
 }
 
 fn create_bot_session_with_route(
-    app: &AppHandle,
     state: &AppState,
     workspace_id: &str,
     custom_title: Option<&str>,
@@ -1777,12 +1741,11 @@ fn create_bot_session_with_route(
             Some(settings.default_reasoning_effort),
         )
         .map_err(map_err)?;
-    let _ = app.emit("session:created", &sess);
+    state.emit("session:created", &sess);
     Ok(sess)
 }
 
 async fn ensure_peer_session_binding(
-    app: &AppHandle,
     state: &AppState,
     channel: &BotChannelRecord,
     peer_id: &str,
@@ -1803,7 +1766,6 @@ async fn ensure_peer_session_binding(
         "尚未配置可用项目工作区，请先在 Orbit 桌面端添加至少一个本地项目目录。".to_string()
     })?;
     let sess = bind_peer_to_workspace(
-        app,
         state,
         channel,
         peer_id,
@@ -1997,7 +1959,6 @@ fn build_peek_message(state: &AppState, snap: &SessionLiveSnapshot) -> String {
 }
 
 async fn notify_other_session_event(
-    app: &AppHandle,
     state: &Arc<AppState>,
     session_id: &str,
     task_id: Option<&str>,
@@ -2036,7 +1997,6 @@ async fn notify_other_session_event(
             continue;
         };
         let _ = send_text_to_peer(
-            app,
             state,
             &ch.id,
             owner_peer,
@@ -2157,7 +2117,6 @@ async fn build_status_message(
 }
 
 async fn send_text_to_peer(
-    app: &AppHandle,
     state: &Arc<AppState>,
     channel_id: &str,
     peer_id: &str,
@@ -2172,7 +2131,6 @@ async fn send_text_to_peer(
         .flatten()
         .and_then(|b| b.context_token);
     send_text_with_ctx(
-        app,
         state,
         channel_id,
         peer_id,
@@ -2186,7 +2144,6 @@ async fn send_text_to_peer(
 
 #[allow(clippy::too_many_arguments)]
 async fn send_text_with_ctx(
-    app: &AppHandle,
     state: &Arc<AppState>,
     channel_id: &str,
     peer_id: &str,
@@ -2225,7 +2182,7 @@ async fn send_text_with_ctx(
             );
             state
                 .bot_gateway
-                .set_runtime_state(app, channel_id, BotConnectionStatus::Connected, None, true)
+                .set_runtime_state(state, channel_id, BotConnectionStatus::Connected, None, true)
                 .await;
         }
         Err(err) => {
@@ -2245,7 +2202,7 @@ async fn send_text_with_ctx(
                 state
                     .bot_gateway
                     .set_runtime_state(
-                        app,
+                        state,
                         channel_id,
                         BotConnectionStatus::AuthExpired,
                         Some(err_str),
@@ -2256,7 +2213,7 @@ async fn send_text_with_ctx(
         }
     }
 
-    let _ = app.emit(
+    state.emit(
         "bot:activity",
         json!({ "channelId": channel_id, "direction": "outbound" }),
     );
@@ -2278,7 +2235,6 @@ pub async fn bot_channel_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<
 
 #[tauri::command]
 pub async fn bot_wechat_qr_start(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     channel_id: Option<String>,
     base_url: Option<String>,
@@ -2309,12 +2265,11 @@ pub async fn bot_wechat_qr_start(
 
     let login_session_id = payload.login_session_id.clone();
     let qrcode = payload.qrcode.clone();
-    let app_poll = app.clone();
     let state_poll = state.inner().clone();
     let cid_poll = cid.clone();
     let base_poll = effective_base.clone();
 
-    let handle = tauri::async_runtime::spawn(async move {
+    let handle = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(2));
         for _ in 0..120 {
             ticker.tick().await;
@@ -2330,7 +2285,7 @@ pub async fn bot_wechat_qr_start(
                         if let Some(creds) = poll.credentials {
                             let cred_ref = CredentialStore::make_bot_ref(&cid_poll);
                             if let Err(err) = state_poll.credentials.set_secret(&cred_ref, &creds.bot_token) {
-                                let _ = app_poll.emit(
+                                state_poll.emit(
                                     "bot:qr_status_changed",
                                     json!({
                                         "loginSessionId": login_session_id,
@@ -2377,7 +2332,7 @@ pub async fn bot_wechat_qr_start(
                                 let _ = state_poll.db.upsert_bot_channel(&rec);
                             }
 
-                            let _ = app_poll.emit(
+                            state_poll.emit(
                                 "bot:qr_status_changed",
                                 json!({
                                     "loginSessionId": login_session_id,
@@ -2387,14 +2342,14 @@ pub async fn bot_wechat_qr_start(
                                 }),
                             );
                             if let Err(err) =
-                                start_channel_loop(app_poll.clone(), state_poll.clone(), &cid_poll)
+                                start_channel_loop(state_poll.clone(), &cid_poll)
                                     .await
                             {
                                 warn!(channel_id = %cid_poll, "failed to start WeChat poll loop after QR confirm: {err}");
                                 state_poll
                                     .bot_gateway
                                     .set_runtime_state(
-                                        &app_poll,
+                                        &state_poll,
                                         &cid_poll,
                                         BotConnectionStatus::Error,
                                         Some(err),
@@ -2406,7 +2361,7 @@ pub async fn bot_wechat_qr_start(
                         }
                     }
 
-                    let _ = app_poll.emit(
+                    state_poll.emit(
                         "bot:qr_status_changed",
                         json!({
                             "loginSessionId": login_session_id,
@@ -2421,7 +2376,7 @@ pub async fn bot_wechat_qr_start(
                     }
                 }
                 Err(err) => {
-                    let _ = app_poll.emit(
+                    state_poll.emit(
                         "bot:qr_status_changed",
                         json!({
                             "loginSessionId": login_session_id,
@@ -2442,12 +2397,11 @@ pub async fn bot_wechat_qr_start(
 
 #[tauri::command]
 pub async fn bot_wechat_qr_cancel(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> CmdResult<()> {
     if let Some((login_session_id, handle)) = state.bot_gateway.qr_login_task.lock().await.take() {
         handle.abort();
-        let _ = app.emit(
+        state.emit(
             "bot:qr_status_changed",
             json!({
                 "loginSessionId": login_session_id,
@@ -2461,7 +2415,6 @@ pub async fn bot_wechat_qr_cancel(
 
 #[tauri::command]
 pub async fn bot_channel_update(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     input: BotChannelUpdateInput,
 ) -> CmdResult<BotChannelView> {
@@ -2499,9 +2452,9 @@ pub async fn bot_channel_update(
 
     let has_token = resolve_channel_token(&state, &rec).is_some();
     if rec.enabled && has_token {
-        let _ = start_channel_loop(app.clone(), state.inner().clone(), &rec.id).await;
+        let _ = start_channel_loop(state.inner().clone(), &rec.id).await;
     } else if !rec.enabled {
-        stop_channel_loop(&app, state.inner(), &rec.id).await;
+        stop_channel_loop(state.inner(), &rec.id).await;
     }
 
     Ok(build_channel_view(&state, rec).await)
@@ -2509,7 +2462,6 @@ pub async fn bot_channel_update(
 
 #[tauri::command]
 pub async fn bot_channel_connect(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     channel_id: String,
 ) -> CmdResult<BotChannelView> {
@@ -2522,13 +2474,12 @@ pub async fn bot_channel_connect(
     rec.updated_at = Utc::now().timestamp_millis();
     state.db.upsert_bot_channel(&rec).map_err(map_err)?;
 
-    start_channel_loop(app, state.inner().clone(), &channel_id).await?;
+    start_channel_loop(state.inner().clone(), &channel_id).await?;
     Ok(build_channel_view(&state, rec).await)
 }
 
 #[tauri::command]
 pub async fn bot_channel_disconnect(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     channel_id: String,
 ) -> CmdResult<BotChannelView> {
@@ -2541,17 +2492,16 @@ pub async fn bot_channel_disconnect(
     rec.updated_at = Utc::now().timestamp_millis();
     state.db.upsert_bot_channel(&rec).map_err(map_err)?;
 
-    stop_channel_loop(&app, state.inner(), &channel_id).await;
+    stop_channel_loop(state.inner(), &channel_id).await;
     Ok(build_channel_view(&state, rec).await)
 }
 
 #[tauri::command]
 pub async fn bot_channel_unbind(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     channel_id: String,
 ) -> CmdResult<BotChannelView> {
-    stop_channel_loop(&app, state.inner(), &channel_id).await;
+    stop_channel_loop(state.inner(), &channel_id).await;
 
     let mut rec = state
         .db
@@ -2577,9 +2527,9 @@ pub async fn bot_channel_unbind(
         .map_err(map_err)?;
     state
         .bot_gateway
-        .set_runtime_state(&app, &channel_id, BotConnectionStatus::Unbound, None, false)
+        .set_runtime_state(state.inner(), &channel_id, BotConnectionStatus::Unbound, None, false)
         .await;
-    let _ = app.emit("bot:bindings_changed", json!({}));
+    state.emit("bot:bindings_changed", json!({}));
 
     Ok(build_channel_view(&state, rec).await)
 }
@@ -2676,6 +2626,8 @@ mod tests {
 
         let state = AppState {
             db,
+            events: Arc::new(crate::state::NoopEventSink),
+            home_dir: std::env::temp_dir(),
             credentials: CredentialStore::new(),
             runtime_pool: orbit_core::RuntimePool::new(),
             codex_adapter: Arc::new(CodexAppServerAdapter::new()),
@@ -2764,6 +2716,8 @@ mod tests {
 
         let state = AppState {
             db,
+            events: Arc::new(crate::state::NoopEventSink),
+            home_dir: std::env::temp_dir(),
             credentials: CredentialStore::new(),
             runtime_pool: orbit_core::RuntimePool::new(),
             codex_adapter: Arc::new(CodexAppServerAdapter::new()),

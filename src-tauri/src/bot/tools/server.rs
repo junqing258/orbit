@@ -188,7 +188,6 @@ fn mcp_tools(scope: &Scope) -> Value {
 // Boxing this boundary also breaks the async type cycle between tool dispatch,
 // send_turn and lazy service creation. No extra model or inference occurs here.
 pub(crate) fn configure(
-    app: &AppHandle,
     state: &Arc<AppState>,
     session_id: &str,
     from_bot: bool,
@@ -197,7 +196,6 @@ pub(crate) fn configure(
     attachments: &[orbit_core::TurnAttachment],
     report_only: bool,
 ) -> BoxFuture<CmdResult<Value>> {
-    let app = app.clone();
     let state = state.clone();
     let session_id = session_id.to_string();
     let provider_id = provider_id.to_string();
@@ -210,13 +208,11 @@ pub(crate) fn configure(
             .get_or_try_init(|| async {
                 let scopes = Arc::new(RwLock::new(HashMap::new()));
                 let weak: Weak<AppState> = Arc::downgrade(&state);
-                let app = app.clone();
                 let execute: Executor = Arc::new(move |scope, name, arguments| {
                     let weak = weak.clone();
-                    let app = app.clone();
                     Box::pin(async move {
                         let state = weak.upgrade().ok_or("Orbit 已关闭")?;
-                        execute_tool(&app, &state, &scope, &name, arguments).await
+                        execute_tool(&state, &scope, &name, arguments).await
                     })
                 });
                 start_transport(scopes, execute).await
@@ -277,7 +273,6 @@ pub(crate) fn configure(
 }
 
 async fn execute_tool(
-    app: &AppHandle,
     state: &Arc<AppState>,
     scope: &Scope,
     name: &str,
@@ -344,7 +339,7 @@ async fn execute_tool(
                 &scope.provider_id,
                 scope.model.as_deref(),
             )?;
-            let _ = app.emit("session:created", &session);
+            state.emit("session:created", &session);
             let prompt = format!("这是主会话派发的任务，请在本会话直接完成，不要再次派发。\n来源主会话 ID：{}\n项目 ID：{}\n\n{}", origin.id, workspace_id, required(&args.prompt, "prompt")?);
             let input = SendTurnInput {
                 session_id: session.id.clone(),
@@ -359,7 +354,6 @@ async fn execute_tool(
             // Deliberately do not select_session: the main conversation keeps
             // its Bot binding while the independent task runs in the child.
             let dispatch = send_or_queue(
-                app,
                 state,
                 QueuedMessage {
                     source: scope.clone(),
@@ -390,8 +384,8 @@ async fn execute_tool(
                     None,
                 )
                 .map_err(map_err)?;
-            let _ = app.emit("session:created", &session);
-            select_session(app, state, scope, &session)?;
+            state.emit("session:created", &session);
+            select_session(state, scope, &session)?;
             return Ok(json!({"selected": session}));
         }
         _ => {}
@@ -413,7 +407,7 @@ async fn execute_tool(
             Ok(json!({"session": session, "details": build_peek_message(state, snap)}))
         }
         "orbit_select_session" => {
-            select_session(app, state, scope, &session)?;
+            select_session(state, scope, &session)?;
             Ok(json!({"selected": session}))
         }
         "orbit_delete_session" if session.id == origin.id => {
@@ -456,9 +450,9 @@ async fn execute_tool(
             }
             let result = apply_session_change(&state.db, &session, name, &args)?;
             if name == "orbit_delete_session" {
-                clear_deleted_session(app, state, &session).await;
+                clear_deleted_session(state, &session).await;
             } else {
-                let _ = app.emit(
+                state.emit(
                     "session:changed",
                     json!({"workspaceId": session.workspace_id}),
                 );
@@ -484,7 +478,6 @@ async fn execute_tool(
                 task_report_id: None,
             };
             send_or_queue(
-                app,
                 state,
                 QueuedMessage {
                     source: scope.clone(),
@@ -522,7 +515,6 @@ async fn execute_tool(
                 ApprovalDecisionKind::Decline
             };
             agent_service::respond_approval(
-                app,
                 state,
                 &request.runtime_id,
                 &request.approval_id,
@@ -561,7 +553,6 @@ fn create_task_session(
 }
 
 fn select_session(
-    app: &AppHandle,
     state: &AppState,
     scope: &Scope,
     session: &Session,
@@ -582,15 +573,14 @@ fn select_session(
                 context.as_deref(),
             )
             .map_err(map_err)?;
-        let _ = app.emit("bot:bindings_changed", json!({}));
+        state.emit("bot:bindings_changed", json!({}));
     } else {
-        let _ = app.emit("session:selected", session);
+        state.emit("session:selected", session);
     }
     Ok(())
 }
 
 pub(crate) async fn submit_task_report(
-    app: &AppHandle,
     state: &Arc<AppState>,
     input: SendTurnInput,
 ) -> CmdResult<Value> {
@@ -649,11 +639,10 @@ pub(crate) async fn submit_task_report(
         report_only: true,
         attachments: vec![],
     };
-    send_or_queue(app, state, QueuedMessage { source, input }).await
+    send_or_queue(state, QueuedMessage { source, input }).await
 }
 
 async fn send_or_queue(
-    app: &AppHandle,
     state: &Arc<AppState>,
     message: QueuedMessage,
 ) -> CmdResult<Value> {
@@ -699,7 +688,6 @@ async fn send_or_queue(
             });
     }
     match agent_service::send_turn(
-        app,
         state,
         message.input.clone(),
         message.source.bot.is_some(),
@@ -708,7 +696,7 @@ async fn send_or_queue(
     {
         Ok(result) => {
             if message.source.bot.is_none() {
-                let _ = app.emit("agent:item_upsert", &result.user_message);
+                state.emit("agent:item_upsert", &result.user_message);
             }
             if let Some(task) = state
                 .bot_gateway
@@ -722,7 +710,7 @@ async fn send_or_queue(
                 }
             }
             if let Ok(Some(session)) = state.db.get_session(&id) {
-                let _ = app.emit(
+                state.emit(
                     "session:changed",
                     json!({"workspaceId": session.workspace_id}),
                 );
@@ -752,7 +740,6 @@ async fn send_or_queue(
 }
 
 pub(crate) async fn drain_messages(
-    app: &AppHandle,
     state: &Arc<AppState>,
     session_id: &str,
     status: TaskStatus,
@@ -787,12 +774,11 @@ pub(crate) async fn drain_messages(
         .get_mut(session_id)
         .and_then(VecDeque::pop_front);
     if let Some(message) = next {
-        let app = app.clone();
         let state = state.clone();
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             let origin = message.source.session_id.clone();
             let report_id = message.input.task_report_id.clone();
-            if let Err(error) = send_or_queue(&app, &state, message).await {
+            if let Err(error) = send_or_queue(&state, message).await {
                 if let Some(report_id) = report_id {
                     crate::bot::reports::retry_later(&state, &report_id).await;
                 }
@@ -804,14 +790,14 @@ pub(crate) async fn drain_messages(
                     "text",
                     json!({"text": format!("排队消息启动失败：{}", map_err(error))}),
                 ) {
-                    let _ = app.emit("agent:item_upsert", saved);
+                    state.emit("agent:item_upsert", saved);
                 }
             }
         });
     }
 }
 
-async fn clear_deleted_session(app: &AppHandle, state: &Arc<AppState>, session: &Session) {
+async fn clear_deleted_session(state: &Arc<AppState>, session: &Session) {
     state
         .bot_gateway
         .queued_prompts
@@ -832,15 +818,14 @@ async fn clear_deleted_session(app: &AppHandle, state: &Arc<AppState>, session: 
         .write()
         .await
         .retain(|_, id| id != &session.id);
-    let _ = app.emit(
+    state.emit(
         "session:changed",
         json!({"workspaceId": session.workspace_id, "deletedSessionId": session.id}),
     );
-    let _ = app.emit("bot:bindings_changed", json!({}));
+    state.emit("bot:bindings_changed", json!({}));
 }
 
 pub(crate) async fn finish_deletion(
-    app: &AppHandle,
     state: &Arc<AppState>,
     session_id: &str,
     task_id: &str,
@@ -898,16 +883,14 @@ pub(crate) async fn finish_deletion(
         .write()
         .await
         .remove(session_id);
-    clear_deleted_session(app, state, &session).await;
+    clear_deleted_session(state, &session).await;
     drop(send_guard);
     if let Some(active) = active {
-        let app = app.clone();
         let state = state.clone();
         let reply = format!("✅ 已删除会话：{}", session.title);
         // Network delivery must not stall the shared native event bridge.
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             let _ = send_text_with_ctx(
-                &app,
                 &state,
                 &active.channel_id,
                 &active.peer_id,

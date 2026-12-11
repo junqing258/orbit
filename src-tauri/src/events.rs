@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use orbit_core::{AgentAdapter, AgentEvent, RuntimeStatus, SessionStatus, StreamDelta, TaskStatus};
 use serde_json::json;
-use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 use tracing::debug;
 
@@ -44,14 +43,14 @@ mod tests {
 }
 
 /// 订阅 `CodexAppServerAdapter` 的事件，把原生 ID 转换为 Orbit 会话 ID，
-/// 将流式文本增量合并为 24ms 一批，并发送轻量的 Tauri 事件。
-pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
+/// 将流式文本增量合并为 24ms 一批，并通过事件出口发送轻量事件。
+pub fn spawn_event_bridge(state: Arc<AppState>) {
     let mut rx = state.codex_adapter.subscribe_events();
     let (delta_tx, mut delta_rx) = mpsc::channel::<StreamDelta>(2048);
 
-    // 以 24ms 为窗口合并流式增量，尽量降低 WebView IPC 开销。
-    let app_for_batch = app.clone();
-    tauri::async_runtime::spawn(async move {
+    // 以 24ms 为窗口合并流式增量，尽量降低界面通信开销。
+    let state_batch = state.clone();
+    tokio::spawn(async move {
         let mut buffer: Vec<StreamDelta> = Vec::with_capacity(64);
         let mut ticker = tokio::time::interval(Duration::from_millis(24));
         loop {
@@ -76,14 +75,14 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                 _ = ticker.tick() => {
                     if !buffer.is_empty() {
                         let batch = std::mem::take(&mut buffer);
-                        let _ = app_for_batch.emit("agent:stream_batch", &batch);
+                        state_batch.emit("agent:stream_batch", &batch);
                     }
                 }
             }
         }
     });
 
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         let mut completed_turns = HashSet::new();
         while let Ok(event) = rx.recv().await {
             match event {
@@ -92,7 +91,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     if let Some(sid) = orbit_sid {
                         if state.db.update_auto_session_title(&sid, &title).unwrap_or(false) {
                             if let Ok(Some(session)) = state.db.get_session(&sid) {
-                                let _ = app.emit("session:title_updated", json!({ "sessionId": sid, "title": session.title, "updatedAt": session.updated_at }));
+                                state.emit("session:title_updated", json!({ "sessionId": sid, "title": session.title, "updatedAt": session.updated_at }));
                             }
                         }
                     }
@@ -138,12 +137,12 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                         &item.msg_type,
                         item.content.clone(),
                     ) {
-                        let _ = app.emit("agent:item_upsert", &saved);
+                        state.emit("agent:item_upsert", &saved);
                         let _ = state
                             .orbit_events_tx
                             .send(OrbitBridgeEvent::ItemUpsert(saved));
                     } else {
-                        let _ = app.emit("agent:item_upsert", &item);
+                        state.emit("agent:item_upsert", &item);
                         let _ = state
                             .orbit_events_tx
                             .send(OrbitBridgeEvent::ItemUpsert(item));
@@ -169,7 +168,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     let _ = state
                         .db
                         .update_session_status(&req.session_id, SessionStatus::WaitingApproval);
-                    let _ = app.emit("agent:approval_requested", &req);
+                    state.emit("agent:approval_requested", &req);
                     let _ = state
                         .orbit_events_tx
                         .send(OrbitBridgeEvent::ApprovalRequested(req));
@@ -187,7 +186,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     if let Some(active) = state.active_tasks_by_session.read().await.get(&usage.session_id) {
                         usage.task_id = active.task_id.clone();
                     }
-                    let _ = app.emit("agent:token_usage_updated", &usage);
+                    state.emit("agent:token_usage_updated", &usage);
                 }
                 AgentEvent::TaskStatusChanged {
                     mut session_id,
@@ -231,8 +230,8 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                         .write()
                         .await
                         .remove(&session_id);
-                    crate::bot::finish_tool_deletion(&app, &state, &session_id, &task_id, status).await;
-                    let _ = app.emit(
+                    crate::bot::finish_tool_deletion(&state, &session_id, &task_id, status).await;
+                    state.emit(
                         "task:status_changed",
                         json!({
                             "sessionId": session_id,
@@ -274,8 +273,8 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                             let error = message.as_deref().unwrap_or("运行时已停止");
                             let _ = state.db.update_task_status(&task_id, TaskStatus::Failed, Some(error));
                             let _ = state.db.update_session_status(&sid, SessionStatus::Error);
-                            crate::bot::finish_tool_deletion(&app, &state, &sid, &task_id, TaskStatus::Failed).await;
-                            let _ = app.emit("task:status_changed", json!({ "sessionId": sid, "taskId": task_id, "status": TaskStatus::Failed, "errorMessage": error }));
+                            crate::bot::finish_tool_deletion(&state, &sid, &task_id, TaskStatus::Failed).await;
+                            state.emit("task:status_changed", json!({ "sessionId": sid, "taskId": task_id, "status": TaskStatus::Failed, "errorMessage": error }));
                             let _ = state.orbit_events_tx.send(OrbitBridgeEvent::TaskStatusChanged {
                                 session_id: sid,
                                 task_id,
@@ -284,7 +283,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                             });
                         }
                     }
-                    let _ = app.emit(
+                    state.emit(
                         "runtime:status_changed",
                         json!({
                             "runtimeId": runtime_id,
@@ -299,7 +298,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     providers,
                     ccswitch_detected,
                 } => {
-                    let _ = app.emit(
+                    state.emit(
                         "provider:config_refreshed",
                         json!({
                             "providers": providers,
@@ -312,7 +311,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     task_id,
                     files,
                 } => {
-                    let _ = app.emit(
+                    state.emit(
                         "diff:task_files_updated",
                         json!({
                             "sessionId": session_id,

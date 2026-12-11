@@ -9,7 +9,6 @@ use orbit_core::{
 use orbit_runtime_codex::detect_codex_binary;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tauri::{AppHandle, Emitter};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -120,7 +119,6 @@ pub async fn fork_session(
 
 /// 轮次编排的核心逻辑，由桌面端的 Tauri 命令和外部 IM Bot 网关共用。
 pub async fn send_turn(
-    app: &AppHandle,
     state: &Arc<AppState>,
     input: SendTurnInput,
     from_bot: bool,
@@ -165,7 +163,7 @@ pub async fn send_turn(
     let provider_origin = provider
         .base_url
         .as_deref()
-        .and_then(|url| tauri::Url::parse(url).ok())
+        .and_then(|url| url::Url::parse(url).ok())
         .map(|url| url.origin().ascii_serialization());
     let (base_url, api_key, config_version, provider_default_model, provider_models) = (
         provider.base_url,
@@ -254,7 +252,7 @@ pub async fn send_turn(
         "resolved turn route",
     );
 
-    let tool_config = crate::bot::configure_session_tools(app, state, &session.id, from_bot, &chosen_provider_id, chosen_model.as_deref(), &input.attachments, input.task_report_id.is_some()).await?;
+    let tool_config = crate::bot::configure_session_tools(state, &session.id, from_bot, &chosen_provider_id, chosen_model.as_deref(), &input.attachments, input.task_report_id.is_some()).await?;
     state.codex_adapter.configure_session_tools(&runtime_id, &session.id, tool_config.clone()).await.map_err(map_err)?;
     if let Some(native_id) = session.native_session_id.as_deref() {
         state.codex_adapter.configure_session_tools(&runtime_id, native_id, tool_config).await.map_err(map_err)?;
@@ -400,8 +398,8 @@ pub async fn send_turn(
 
     let prompt_snapshot = input.prompt.clone();
     if from_bot {
-        let _ = app.emit("agent:item_upsert", &user_message);
-        let _ = app.emit(
+        state.emit("agent:item_upsert", &user_message);
+        state.emit(
             "task:status_changed",
             json!({
                 "sessionId": session.id,
@@ -426,7 +424,7 @@ pub async fn send_turn(
         .generate_session_title(&session.id)
         .map_err(map_err)?
     {
-        let _ = app.emit(
+        state.emit(
             "session:title_updated",
             json!({ "sessionId": session.id, "title": title, "updatedAt": Utc::now().timestamp_millis() }),
         );
@@ -536,7 +534,7 @@ pub async fn send_turn(
                 .db
                 .update_session_status(&session.id, SessionStatus::Error);
             if from_bot {
-                let _ = app.emit(
+                state.emit(
                     "task:status_changed",
                     json!({
                         "sessionId": session.id,
@@ -605,7 +603,6 @@ pub async fn interrupt_turn(
 }
 
 pub async fn respond_approval(
-    app: &AppHandle,
     state: &Arc<AppState>,
     runtime_id: &str,
     approval_id: &str,
@@ -638,7 +635,7 @@ pub async fn respond_approval(
 
     if let Some(sid) = resolved_session_id {
         let _ = state.db.update_session_status(&sid, SessionStatus::Running);
-        let _ = app.emit(
+        state.emit(
             "agent:approval_resolved",
             json!({ "sessionId": sid, "approvalId": approval_id }),
         );
@@ -647,7 +644,7 @@ pub async fn respond_approval(
             approval_id: approval_id.to_string(),
         });
     } else {
-        let _ = app.emit(
+        state.emit(
             "agent:approval_resolved",
             json!({ "approvalId": approval_id }),
         );

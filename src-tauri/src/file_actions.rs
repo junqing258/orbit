@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Deserialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -63,6 +63,41 @@ fn copy_file_to(source: &Path, destination: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 解析消息里的文件路径：`~/` 相对主目录，绝对路径原样使用，其余相对项目根目录。
+pub(crate) fn resolve_input(
+    state: &AppState,
+    path: &str,
+    workspace_id: Option<&str>,
+) -> Result<PathBuf, String> {
+    let workspace = workspace_id
+        .map(|id| state.db.get_workspace(id))
+        .transpose()
+        .map_err(|err| err.to_string())?
+        .flatten();
+    resolve_message_file(
+        path,
+        workspace.as_ref().map(|ws| Path::new(&ws.root_path)),
+        &state.home_dir,
+    )
+}
+
+/// VS Code 的应用路径：macOS 上查找标准安装位置，其他平台交给系统 PATH 上的 `code`。
+pub(crate) fn vscode_application_path(home: &Path) -> Result<String, String> {
+    if cfg!(target_os = "macos") {
+        let global = PathBuf::from("/Applications/Visual Studio Code.app");
+        let personal = home.join("Applications/Visual Studio Code.app");
+        if global.exists() {
+            return Ok(global.to_string_lossy().into_owned());
+        }
+        if personal.exists() {
+            return Ok(personal.to_string_lossy().into_owned());
+        }
+        return Err("未找到 VS Code，请先安装，或通过「打开方式」选择应用".into());
+    }
+    Ok("code".to_string())
+}
+
+// TEMP-NATIVE: 以下命令需要桌面壳的弹窗和“打开方式”插件，第 4 步改由前端调用插件后删除。
 #[tauri::command]
 pub async fn file_action(
     app: AppHandle,
@@ -71,19 +106,9 @@ pub async fn file_action(
     workspace_id: Option<String>,
     action: FileAction,
 ) -> Result<Option<String>, String> {
-    let workspace = workspace_id
-        .as_deref()
-        .map(|id| state.db.get_workspace(id))
-        .transpose()
-        .map_err(|err| err.to_string())?
-        .flatten();
-    let home = app.path().home_dir().map_err(|err| err.to_string())?;
-    let path = resolve_message_file(
-        &path,
-        workspace.as_ref().map(|ws| Path::new(&ws.root_path)),
-        &home,
-    )?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let home = state.home_dir.clone();
+    let path = resolve_input(&state, &path, workspace_id.as_deref())?;
+    tokio::task::spawn_blocking(move || {
         match action {
             FileAction::ResolvePath => return Ok(Some(path.to_string_lossy().into_owned())),
             FileAction::ReadText => return read_file_text(&path).map(Some),
@@ -92,19 +117,7 @@ pub async fn file_action(
                 .reveal_item_in_dir(&path)
                 .map_err(|err| err.to_string())?,
             FileAction::Vscode => {
-                let application = if cfg!(target_os = "macos") {
-                    let global = PathBuf::from("/Applications/Visual Studio Code.app");
-                    let personal = home.join("Applications/Visual Studio Code.app");
-                    if global.exists() {
-                        global.to_string_lossy().into_owned()
-                    } else if personal.exists() {
-                        personal.to_string_lossy().into_owned()
-                    } else {
-                        return Err("未找到 VS Code，请先安装，或通过「打开方式」选择应用".into());
-                    }
-                } else {
-                    "code".to_string()
-                };
+                let application = vscode_application_path(&home)?;
                 app.opener()
                     .open_path(path.to_string_lossy(), Some(application))
                     .map_err(|err| format!("无法打开 VS Code，请确认已安装：{err}"))?;

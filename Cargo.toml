@@ -37,7 +37,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 which = "7"
+url = "2"
 
+orbit-app = { path = "crates/orbit-app" }
 orbit-core = { path = "crates/orbit-core" }
 orbit-runtime-codex = { path = "crates/orbit-runtime-codex" }
 orbit-provider-ccswitch = { path = "crates/orbit-provider-ccswitch" }

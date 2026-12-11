@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use orbit_core::StaticServerSettings;
 use orbit_static_server::{StaticServerConfig, StaticServerStatus, StaticSiteEntry};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::State;
 
 use crate::commands::resolve_message_file;
 use crate::state::AppState;
@@ -34,7 +34,6 @@ pub async fn static_server_status(
 
 #[tauri::command]
 pub async fn static_server_restart(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> CmdResult<StaticServerStatus> {
     let settings = state.db.load_settings().map_err(map_err)?;
@@ -42,7 +41,7 @@ pub async fn static_server_restart(
         .static_server
         .apply_config(to_server_config(&settings.static_server))
         .await;
-    let _ = app.emit("static_server:status_changed", &status);
+    state.emit("static_server:status_changed", &status);
     Ok(status)
 }
 
@@ -55,7 +54,6 @@ pub async fn static_site_list(
 
 #[tauri::command]
 pub async fn static_site_publish_path(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     path: String,
     workspace_id: Option<String>,
@@ -66,7 +64,7 @@ pub async fn static_site_publish_path(
         .transpose()
         .map_err(map_err)?
         .flatten();
-    let home = app.path().home_dir().map_err(map_err)?;
+    let home = state.home_dir.clone();
     let resolved = resolve_message_file(
         &path,
         workspace.as_ref().map(|ws| Path::new(&ws.root_path)),
@@ -82,7 +80,7 @@ pub async fn static_site_publish_path(
 
     if !was_running {
         let status = state.static_server.status().await;
-        let _ = app.emit("static_server:status_changed", &status);
+        state.emit("static_server:status_changed", &status);
     }
     Ok(entry)
 }

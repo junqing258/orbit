@@ -73,7 +73,7 @@ fn report_input(db: &OrbitDb, result: &BotTaskResult) -> CmdResult<SendTurnInput
         task_report_id: Some(result.task_id.clone()) })
 }
 
-pub(crate) fn spawn_task_report_dispatcher(app: AppHandle, state: Arc<AppState>) {
+pub(crate) fn spawn_task_report_dispatcher(state: Arc<AppState>) {
     let Ok(mut slot) = state.bot_gateway.report_dispatcher.lock() else {
         return;
     };
@@ -81,7 +81,7 @@ pub(crate) fn spawn_task_report_dispatcher(app: AppHandle, state: Arc<AppState>)
         return;
     }
     let weak = Arc::downgrade(&state);
-    *slot = Some(tauri::async_runtime::spawn(async move {
+    *slot = Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -121,11 +121,11 @@ pub(crate) fn spawn_task_report_dispatcher(app: AppHandle, state: Arc<AppState>)
                 if !claimed {
                     // A previously queued report may have outlived an interrupted
                     // parent turn. Drain it once the parent becomes available.
-                    tools::drain_messages(&app, &state, parent_id, TaskStatus::Completed).await;
+                    tools::drain_messages(&state, parent_id, TaskStatus::Completed).await;
                     continue;
                 }
                 let submission = match report_input(&state.db, &result) {
-                    Ok(input) => tools::submit_task_report(&app, &state, input).await,
+                    Ok(input) => tools::submit_task_report(&state, input).await,
                     Err(error) => Err(error),
                 };
                 if let Err(error) = submission {

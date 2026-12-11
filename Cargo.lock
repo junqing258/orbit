@@ -2818,6 +2818,7 @@ version = "0.0.1"
 dependencies = [
  "axum",
  "chrono",
+ "dirs 5.0.1",
  "notify",
  "orbit-bot",
  "orbit-core",
@@ -2836,6 +2837,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use notify::RecommendedWatcher;
@@ -10,6 +11,7 @@ use orbit_runtime_codex::CodexAppServerAdapter;
 use orbit_static_server::StaticServerManager;
 use orbit_storage::{CredentialStore, OrbitDb};
 use tokio::sync::{broadcast, RwLock};
+use url::Url;
 
 use crate::bot::BotGateway;
 use crate::static_server::to_server_config;
@@ -53,8 +55,25 @@ pub enum OrbitBridgeEvent {
     },
 }
 
+/// 事件出口：后端只通过它向当前界面推送事件，不关心界面由桌面壳、浏览器还是测试提供。
+pub trait EventSink: Send + Sync + 'static {
+    fn emit(&self, event: &str, payload: serde_json::Value);
+}
+
+/// 丢弃全部事件的出口，供不关心界面的调用方和测试使用。
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct NoopEventSink;
+
+impl EventSink for NoopEventSink {
+    fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+}
+
 pub struct AppState {
     pub db: OrbitDb,
+    /// 事件出口，`emit` 的唯一实现见 [`AppState::emit`]。
+    pub events: Arc<dyn EventSink>,
+    /// 当前用户的主目录，启动时解析一次；后端不再通过桌面壳查询。
+    pub home_dir: PathBuf,
     pub credentials: CredentialStore,
     pub runtime_pool: RuntimePool,
     pub codex_adapter: Arc<CodexAppServerAdapter>,
@@ -71,6 +90,14 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// 向界面推送一个事件。事件名和内容与原来通过桌面壳发出的一致。
+    pub fn emit(&self, event: &str, payload: impl serde::Serialize) {
+        match serde_json::to_value(&payload) {
+            Ok(payload) => self.events.emit(event, payload),
+            Err(error) => tracing::warn!(event, %error, "could not serialize event payload"),
+        }
+    }
+
     pub async fn resolve_runtime_provider(
         &self,
         provider_id: &str,
@@ -97,7 +124,7 @@ impl AppState {
                 "所选供应商不可用于 Codex".into(),
             ));
         }
-        let url = tauri::Url::parse(provider.base_url.trim()).map_err(|_| {
+        let url = Url::parse(provider.base_url.trim()).map_err(|_| {
             orbit_core::OrbitError::Provider("所选供应商的 Base URL 无效，请检查供应商设置".into())
         })?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
@@ -119,7 +146,7 @@ impl AppState {
         })
     }
 
-    pub fn initialize() -> orbit_core::Result<Self> {
+    pub fn initialize(events: Arc<dyn EventSink>) -> orbit_core::Result<Self> {
         let db_path = OrbitDb::default_db_path()?;
         let db = OrbitDb::open(db_path)?;
         // 新启动的应用进程不持有任何先前的运行时或活跃任务引用。
@@ -133,6 +160,8 @@ impl AppState {
 
         Ok(Self {
             db,
+            events,
+            home_dir: dirs::home_dir().unwrap_or_else(std::env::temp_dir),
             credentials: CredentialStore::new(),
             runtime_pool: RuntimePool::new(),
             codex_adapter: Arc::new(CodexAppServerAdapter::new()),
@@ -197,6 +226,8 @@ mod routing_tests {
     fn state_with_provider(base_url: &str, enabled: bool) -> AppState {
         AppState {
             db: OrbitDb::open_in_memory().unwrap(),
+            events: Arc::new(NoopEventSink),
+            home_dir: std::env::temp_dir(),
             credentials: CredentialStore::new(),
             runtime_pool: RuntimePool::new(),
             codex_adapter: Arc::new(CodexAppServerAdapter::new()),

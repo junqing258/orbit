@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::State;
 use tokio::process::Command;
 
 use crate::state::AppState;
@@ -502,7 +502,6 @@ pub async fn workspace_search_files(
 
 #[tauri::command]
 pub async fn slash_commands_list(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     workspace_id: Option<String>,
 ) -> CmdResult<Vec<CustomSlashCommand>> {
@@ -514,9 +513,9 @@ pub async fn slash_commands_list(
             .map(|ws| PathBuf::from(ws.root_path)),
         None => None,
     };
-    let home_dir = app.path().home_dir().ok();
+    let home_dir = state.home_dir.clone();
     tokio::task::spawn_blocking(move || {
-        discover_custom_slash_commands(workspace_root.as_deref(), home_dir.as_deref())
+        discover_custom_slash_commands(workspace_root.as_deref(), Some(&home_dir))
     })
     .await
     .map_err(|e| e.to_string())
