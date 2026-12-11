@@ -12,13 +12,12 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
   Folder,
-  GitBranch,
   Image as ImageIcon,
-  Layers,
   Paperclip,
   Sparkles,
-  Terminal,
 } from "lucide-react";
+import { OrbitLogo } from "@/components/OrbitLogo";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { MarkdownMessage } from "@/components/markdown/MarkdownMessage";
 import { MessageLink } from "@/components/markdown/MessageLink";
 import type { MessageItem, TurnAttachment } from "@/lib/ipc/types";
@@ -32,30 +31,6 @@ import {
   type PendingDispatchMessage,
   type TimelineRow,
 } from "./messagePresentation";
-
-const CAPABILITY_CARDS = [
-  {
-    eyebrow: "Codex Runtime",
-    title: "本地 App Server",
-    desc: "直连本地 Codex 引擎，多会话并行与实时流式输出",
-    meshClass: "oai-mesh-sunrise",
-    icon: Terminal,
-  },
-  {
-    eyebrow: "CC Switch",
-    title: "零重启热切换",
-    desc: "只读同步供应商快照，按会话即时切换模型与线路",
-    meshClass: "oai-mesh-dusk",
-    icon: Layers,
-  },
-  {
-    eyebrow: "Git Inspector",
-    title: "结构化 Diff",
-    desc: "右侧抽屉实时浏览工作区文件变更与逐行 Hunk",
-    meshClass: "oai-mesh-amber",
-    icon: GitBranch,
-  },
-] as const;
 
 const SCROLL_SAVE_DEBOUNCE_MS = 150;
 const BOTTOM_PIN_THRESHOLD_PX = 48;
@@ -122,55 +97,20 @@ export function estimateTimelineRowHeight(row: TimelineRow | undefined): number 
 }
 
 const ChatEmptyState = memo(function ChatEmptyState() {
-  return (
-    <div className="mx-auto max-w-[704px] space-y-8 py-6">
-      <div className="mx-auto max-w-xl space-y-3 text-center">
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-canvas px-3 py-1 text-[11px] font-medium text-steel">
-          <span className="h-1.5 w-1.5 rounded-full bg-ink" />
-          Coding Agent Desktop Workbench
-        </div>
-        <h2 className="text-[28px] font-semibold leading-[1.21] tracking-[-0.02em] text-ink">
-          轻量级 Coding Agent 桌面工作台
-        </h2>
-        <p className="text-[14px] leading-[1.65] text-graphite">
-          直接复用本地 Codex App Server，支持 CC Switch 供应商热刷新与零重启切换、多会话并行及代码 Diff 查看。
-        </p>
-      </div>
+  const workspaceName = useWorkspaceStore((state) =>
+    state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId)?.name,
+  );
 
-      {/* Editorial Story Cards — matching Nexo 6px cards + gradient mesh artwork */}
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-        {CAPABILITY_CARDS.map((card) => {
-          const IconComp = card.icon;
-          return (
-            <div
-              key={card.title}
-              className="flex flex-col overflow-hidden rounded-[6px] border border-hairline bg-canvas text-left"
-            >
-              <div
-                className={cn(
-                  "relative flex h-[68px] w-full items-start justify-between p-3",
-                  card.meshClass,
-                )}
-              >
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/20 backdrop-blur-[2px]">
-                  <IconComp className="h-4 w-4 text-white" />
-                </span>
-              </div>
-              <div className="flex flex-1 flex-col space-y-1.5 p-3.5">
-                <div className="text-[11px] font-medium leading-none text-steel">
-                  {card.eyebrow}
-                </div>
-                <div className="text-[14px] font-medium leading-snug tracking-[-0.01em] text-ink">
-                  {card.title}
-                </div>
-                <div className="text-[11.5px] leading-snug text-graphite">
-                  {card.desc}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+  return (
+    <div className="mx-auto flex min-h-full max-w-[900px] flex-col items-center justify-center gap-9 px-4 py-12 text-center">
+      <OrbitLogo variant="mono" className="h-16 w-16 text-steel/60" />
+      <h2 className="text-[18px] font-normal leading-[1.5] tracking-[-0.015em] text-ink">
+        {workspaceName ? (
+          <>你想让我们在 {workspaceName} 中构建什么？</>
+        ) : (
+          "你想让我们构建什么？"
+        )}
+      </h2>
     </div>
   );
 });
@@ -425,7 +365,7 @@ export const ChatTimeline = memo(
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="chat-gutter flex-1 overflow-y-auto pt-8 [overflow-anchor:none] [scrollbar-gutter:stable_both-edges]"
+          className="chat-gutter min-h-0 flex-1 overflow-y-auto pt-8 [overflow-anchor:none] [scrollbar-gutter:stable_both-edges]"
           style={{ paddingBottom: composerHeight + 28 }}
         >
           {timeline.length === 0 ? (

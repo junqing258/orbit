@@ -100,4 +100,53 @@ test.describe("Composer Slash Command & @ Mention E2E", () => {
       },
     ]);
   });
+
+  test("会话中切换模型时展示性能下降提醒，支持恢复原模型或一键新建会话", async ({
+    page,
+  }) => {
+    await installOrbitTauriE2E(page);
+    await page.goto("/");
+
+    const input = page.getByPlaceholder("和 Codex 一起工作");
+    await expect(input).toBeVisible();
+
+    // Send a first turn so the session has active conversation history
+    await input.fill("先检查当前代码结构");
+    await input.press("Enter");
+    await expect(page.getByText("先检查当前代码结构")).toBeVisible();
+
+    // Opening model picker during an ongoing session shows preventive reminder
+    const picker = page.getByTitle(/切换供应商、模型与推理强度/);
+    await picker.click();
+    await expect(page.getByRole("note")).toContainText(
+      "会话中切换模型可能导致提示词缓存失效与性能下降",
+    );
+
+    // Switching to another model shows the alert banner above the composer
+    await page.getByRole("button", { name: "gpt-5.4" }).click();
+    await page.keyboard.press("Escape");
+
+    const warning = page.getByRole("alert", {
+      name: "会话中切换模型性能提醒",
+    });
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText("gpt-5.3-codex → gpt-5.4");
+    await expect(warning).toContainText("性能下降");
+
+    // Restoring previous model clears the warning
+    await warning.getByRole("button", { name: "恢复原模型" }).click();
+    await expect(warning).toBeHidden();
+    await expect(picker).toContainText("gpt-5.3-codex");
+
+    // Switching again via `/model` triggers the warning and allows creating a new session
+    await input.fill("/model gpt-5.4");
+    await input.press("Enter");
+    await expect(warning).toBeVisible();
+
+    await warning.getByRole("button", { name: "新建会话" }).click();
+    await expect(warning).toBeHidden();
+    await expect(page.getByRole("status")).toContainText(
+      "已使用 gpt-5.4 创建新会话",
+    );
+  });
 });

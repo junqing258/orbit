@@ -186,6 +186,12 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     null,
   );
   const [commandNotice, setCommandNotice] = useState<string | null>(null);
+  const [modelSwitchWarning, setModelSwitchWarning] = useState<{
+    sessionId: string;
+    fromModel: string;
+    fromProviderId: string | null;
+    toModel: string;
+  } | null>(null);
 
   const timelineRef = useRef<ChatTimelineHandle | null>(null);
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -193,6 +199,15 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastProviderSignatureRef = useRef<string | null>(null);
+  const pendingModelOverrideRef = useRef<string | null>(null);
+  const userProviderSwitchBaselineRef = useRef<{
+    sessionId: string;
+    model: string;
+    providerId: string | null;
+  } | null>(null);
+  const sessionBaselineByIdRef = useRef<
+    Record<string, { model: string; providerId: string | null }>
+  >({});
   const mentionSearchSeqRef = useRef(0);
   const noticeTimerRef = useRef<number | null>(null);
 
@@ -269,22 +284,45 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   // Fetch models and sync active model whenever the selected provider changes or updates
   useEffect(() => {
     const signature = `${providerKey}:${activeProvider?.configVersion ?? "none"}`;
-    const providerChanged = lastProviderSignatureRef.current !== signature;
+    const prevSignature = lastProviderSignatureRef.current;
+    const providerChanged = prevSignature !== signature;
     lastProviderSignatureRef.current = signature;
 
     let initialPreferred: string | null = null;
+    let usedManualOverride = false;
     if (providerChanged) {
+      const override = pendingModelOverrideRef.current;
+      pendingModelOverrideRef.current = null;
+      usedManualOverride = Boolean(override);
       initialPreferred =
+        override ??
         activeProvider?.defaultModel ??
         availableModels[0]?.id ??
         DEFAULT_MODEL_PRESETS[0].id;
       setModel(initialPreferred);
+
+      const switchBaseline = userProviderSwitchBaselineRef.current;
+      userProviderSwitchBaselineRef.current = null;
+      if (switchBaseline && initialPreferred) {
+        if (initialPreferred !== switchBaseline.model) {
+          setModelSwitchWarning({
+            sessionId: switchBaseline.sessionId,
+            fromModel: switchBaseline.model,
+            fromProviderId: switchBaseline.providerId,
+            toModel: initialPreferred,
+          });
+        } else {
+          setModelSwitchWarning((curr) =>
+            curr?.sessionId === switchBaseline.sessionId ? null : curr,
+          );
+        }
+      }
     }
 
     let cancelled = false;
     void fetchModelsForProvider(defaultProviderId).then((fetched) => {
       if (cancelled || !fetched.length || !providerChanged) return;
-      if (!activeProvider?.defaultModel) {
+      if (!usedManualOverride && !activeProvider?.defaultModel) {
         const nextDefault = fetched[0].id;
         setModel((curr) => (curr === initialPreferred ? nextDefault : curr));
       }
@@ -353,6 +391,123 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         ),
     [ids, entities, activeSessionId],
   );
+  const hasConversation =
+    Boolean(activeSessionId) && (sessionMessages.length > 0 || isBusy);
+
+  useEffect(() => {
+    setModelSwitchWarning((curr) =>
+      curr && curr.sessionId !== activeSessionId ? null : curr,
+    );
+  }, [activeSessionId]);
+
+  const getActiveSessionBaseline = useCallback(() => {
+    if (!activeSessionId) return null;
+    const recorded = sessionBaselineByIdRef.current[activeSessionId];
+    if (recorded) return recorded;
+    const baseline = {
+      model: activeSession?.model?.trim() || model,
+      providerId: activeSession?.providerId ?? defaultProviderId,
+    };
+    sessionBaselineByIdRef.current[activeSessionId] = baseline;
+    return baseline;
+  }, [
+    activeSessionId,
+    activeSession?.model,
+    activeSession?.providerId,
+    model,
+    defaultProviderId,
+  ]);
+
+  const handleSelectModel = useCallback(
+    (nextModel: string): boolean => {
+      const normalized = nextModel.trim();
+      if (!normalized) return false;
+      setModel(normalized);
+
+      if (!hasConversation || !activeSessionId) {
+        setModelSwitchWarning(null);
+        return false;
+      }
+
+      const baseline = getActiveSessionBaseline();
+      if (baseline && normalized !== baseline.model) {
+        setModelSwitchWarning({
+          sessionId: activeSessionId,
+          fromModel: baseline.model,
+          fromProviderId: baseline.providerId,
+          toModel: normalized,
+        });
+        return true;
+      }
+
+      setModelSwitchWarning(null);
+      return false;
+    },
+    [hasConversation, activeSessionId, getActiveSessionBaseline],
+  );
+
+  const handleSelectProvider = useCallback(
+    (nextProviderId: string | null, preferredModelId?: string) => {
+      if (preferredModelId) {
+        pendingModelOverrideRef.current = preferredModelId;
+      }
+
+      if (hasConversation && activeSessionId) {
+        const baseline = getActiveSessionBaseline();
+        if (baseline) {
+          userProviderSwitchBaselineRef.current = {
+            sessionId: activeSessionId,
+            model: baseline.model,
+            providerId: baseline.providerId,
+          };
+        }
+      } else {
+        userProviderSwitchBaselineRef.current = null;
+      }
+
+      void setDefaultProvider(nextProviderId);
+    },
+    [hasConversation, activeSessionId, getActiveSessionBaseline, setDefaultProvider],
+  );
+
+  const handleRestorePreviousModel = useCallback(() => {
+    if (!modelSwitchWarning) return;
+    const { fromModel, fromProviderId } = modelSwitchWarning;
+    setModelSwitchWarning(null);
+    if (fromProviderId !== defaultProviderId) {
+      pendingModelOverrideRef.current = fromModel;
+      userProviderSwitchBaselineRef.current = null;
+      void setDefaultProvider(fromProviderId);
+    } else {
+      setModel(fromModel);
+    }
+  }, [modelSwitchWarning, defaultProviderId, setDefaultProvider]);
+
+  const handleCreateSessionWithCurrentModel = useCallback(async () => {
+    if (!activeWorkspaceId) {
+      setError("请先在左侧添加项目目录后再新建会话");
+      return;
+    }
+    setModelSwitchWarning(null);
+    setError(null);
+    try {
+      const created = await createSession(activeWorkspaceId, {
+        providerId: defaultProviderId,
+        model,
+      });
+      void useChatStore.getState().loadSessionMessages(created.id);
+      showNotice(`已使用 ${model} 创建新会话`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [
+    activeWorkspaceId,
+    createSession,
+    defaultProviderId,
+    model,
+    setError,
+    showNotice,
+  ]);
   const timeline = useMemo(
     () =>
       buildSessionTimeline({
@@ -563,7 +718,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [pendingApprovals.length, commandNotice]);
+  }, [pendingApprovals.length, commandNotice, modelSwitchWarning]);
 
   const focusTextareaAt = (pos: number) => {
     setCaretPos(pos);
@@ -647,6 +802,11 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         approvalPolicy,
         ...(turnAttachments.length > 0 ? { attachments: turnAttachments } : {}),
       });
+      sessionBaselineByIdRef.current[sid] = {
+        model,
+        providerId: defaultProviderId,
+      };
+      setModelSwitchWarning((curr) => (curr?.sessionId === sid ? null : curr));
       setPrompt("");
       setCaretPos(0);
       setAttachments([]);
@@ -811,10 +971,12 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           (m) => m.id.toLowerCase() === args.toLowerCase(),
         );
         const chosen = matched?.id ?? args;
-        setModel(chosen);
+        const warned = handleSelectModel(chosen);
         clearDraft();
         setError(null);
-        showNotice(`已切换模型为：${chosen}`);
+        if (!warned) {
+          showNotice(`已切换模型为：${chosen}`);
+        }
         return true;
       }
 
@@ -1117,7 +1279,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         ? "待审批"
         : activeSession?.status === "error"
           ? "异常"
-          : "就绪";
+          : null;
 
   return (
     <main className="relative flex h-full min-w-0 flex-1 flex-col bg-surface-chat">
@@ -1141,7 +1303,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
               <h1 className="truncate text-[14px] font-semibold leading-tight tracking-[-0.015em] text-ink">
                 {activeSession?.title ?? "Orbit 工作台"}
               </h1>
-              {activeSession && (
+              {activeSession && sessionStatusLabel && (
                 <Badge
                   variant={
                     activeSession.status === "error"
@@ -1236,6 +1398,55 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
             className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-surface-chat from-55% to-transparent"
           />
           <div className="chat-content relative">
+            {modelSwitchWarning &&
+              modelSwitchWarning.sessionId === activeSessionId && (
+                <div
+                  role="alert"
+                  aria-label="会话中切换模型性能提醒"
+                  className="pointer-events-auto mb-2 flex items-center justify-between gap-2.5 rounded-[12px] border border-amber-500/30 bg-amber-50/95 px-3 py-2 text-[12px] text-amber-950 shadow-lift backdrop-blur-xs dark:border-amber-400/25 dark:bg-amber-950/55 dark:text-amber-100"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span className="min-w-0 leading-snug">
+                      会话中切换模型（
+                      <span className="font-mono font-medium">
+                        {modelSwitchWarning.fromModel}
+                      </span>
+                      {" → "}
+                      <span className="font-mono font-medium">
+                        {modelSwitchWarning.toModel}
+                      </span>
+                      ）可能导致提示词缓存失效与性能下降，建议新建会话
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleRestorePreviousModel}
+                      className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-400/15"
+                    >
+                      恢复原模型
+                    </button>
+                    {activeWorkspaceId && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCreateSessionWithCurrentModel()}
+                        className="cursor-pointer rounded-full border border-amber-500/35 bg-white/80 px-2.5 py-0.5 text-[11px] font-medium text-amber-950 transition-colors hover:bg-white dark:border-amber-400/30 dark:bg-amber-900/50 dark:text-amber-100 dark:hover:bg-amber-900/80"
+                      >
+                        新建会话
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="关闭切换模型提醒"
+                      onClick={() => setModelSwitchWarning(null)}
+                      className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-amber-700 transition-colors hover:bg-amber-500/15 hover:text-amber-950 dark:text-amber-300 dark:hover:bg-amber-400/15 dark:hover:text-amber-100"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
             {commandNotice && (
               <div
                 role="status"
@@ -1473,8 +1684,11 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                     effort={effort}
                     effortOptions={effortOptions}
                     effortShort={effortShort}
-                    onSelectProvider={(id) => void setDefaultProvider(id)}
-                    onSelectModel={setModel}
+                    hasConversation={hasConversation}
+                    onSelectProvider={handleSelectProvider}
+                    onSelectModel={(nextModel) => {
+                      handleSelectModel(nextModel);
+                    }}
                     onSelectEffort={setEffort}
                     onRefreshModels={(id) =>
                       void fetchModelsForProvider(id, true)

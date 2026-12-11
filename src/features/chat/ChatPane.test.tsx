@@ -262,7 +262,7 @@ describe("ChatPane integration", () => {
     fireEvent.click(screen.getByRole("button", { name: "停止" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "停止" })).not.toBeInTheDocument());
     expect(screen.getByRole("button", { name: "发送" })).toBeInTheDocument();
-    expect(screen.getByText("就绪")).toBeVisible();
+    expect(screen.queryByText("执行中")).not.toBeInTheDocument();
     expect(screen.queryByText("当前会话没有正在运行的任务")).not.toBeInTheDocument();
   });
 
@@ -751,5 +751,106 @@ describe("ChatPane integration", () => {
       screen.queryByRole("listbox", { name: "Slash 命令菜单" }),
     ).not.toBeInTheDocument();
     expect(textarea).toHaveValue("/diff");
+  });
+
+  it("warns about performance degradation when switching models mid-session and supports restoring or starting a new session", async () => {
+    vi.spyOn(ipc, "providerSetDefault").mockResolvedValue({
+      codexPath: null,
+      defaultProviderId: "ccswitch:p1",
+      defaultModel: "gpt-5.3-codex",
+      defaultReasoningEffort: "medium",
+      approvalPolicy: "on-request",
+      sandboxMode: "workspace-write",
+      theme: "system",
+    });
+    const createSessionSpy = vi
+      .spyOn(ipc, "sessionCreate")
+      .mockResolvedValue({
+        id: "sess-fresh",
+        workspaceId: "ws-1",
+        nativeSessionId: null,
+        agentType: "codex",
+        providerId: "ccswitch:p1",
+        model: "gpt-5.4",
+        reasoningEffort: "medium",
+        title: "新会话",
+        status: "idle",
+        isArchived: false,
+        createdAt: 2,
+        updatedAt: 2,
+      });
+
+    // Seed an ongoing conversation message in sess-1
+    useChatStore.setState({
+      activeSessionId: "sess-1",
+      ids: ["m-existing-1"],
+      entities: {
+        "m-existing-1": {
+          id: "m-existing-1",
+          sessionId: "sess-1",
+          taskId: "t-0",
+          nativeItemId: null,
+          seq: 1,
+          role: "user",
+          msgType: "text",
+          content: { text: "先分析当前架构" },
+          createdAt: Date.now(),
+        },
+      },
+    });
+
+    render(<ChatPane />);
+
+    // Initially no warning before switching model
+    expect(
+      screen.queryByRole("alert", { name: "会话中切换模型性能提醒" }),
+    ).not.toBeInTheDocument();
+
+    // Opening model picker in an ongoing session shows preventive reminder note
+    const pickerTrigger = screen.getByTitle(/切换供应商、模型与推理强度/);
+    fireEvent.click(pickerTrigger);
+    expect(screen.getByRole("note")).toHaveTextContent(
+      /会话中切换模型可能导致提示词缓存失效与性能下降/,
+    );
+
+    // Selecting a different model triggers the performance degradation alert banner
+    fireEvent.click(screen.getByText("gpt-5.4"));
+    const warningBanner = screen.getByRole("alert", {
+      name: "会话中切换模型性能提醒",
+    });
+    expect(warningBanner).toHaveTextContent("gpt-5.3-codex → gpt-5.4");
+    expect(warningBanner).toHaveTextContent(/性能下降/);
+
+    // Clicking "恢复原模型" restores gpt-5.3-codex and dismisses the warning
+    fireEvent.click(screen.getByRole("button", { name: "恢复原模型" }));
+    expect(pickerTrigger).toHaveTextContent("gpt-5.3-codex");
+    expect(
+      screen.queryByRole("alert", { name: "会话中切换模型性能提醒" }),
+    ).not.toBeInTheDocument();
+
+    // Switching model via `/model gpt-5.4` also shows the warning
+    const textarea = screen.getByPlaceholderText("和 Codex 一起工作");
+    fireEvent.change(textarea, {
+      target: { value: "/model gpt-5.4", selectionStart: 14 },
+    });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    expect(
+      screen.getByRole("alert", { name: "会话中切换模型性能提醒" }),
+    ).toHaveTextContent("gpt-5.3-codex → gpt-5.4");
+
+    // Clicking "新建会话" creates a fresh session with the newly chosen model and clears the alert
+    fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await waitFor(() => {
+      expect(createSessionSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: "ws-1",
+          model: "gpt-5.4",
+        }),
+      );
+    });
+    expect(
+      screen.queryByRole("alert", { name: "会话中切换模型性能提醒" }),
+    ).not.toBeInTheDocument();
   });
 });
