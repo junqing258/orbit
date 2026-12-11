@@ -2,6 +2,12 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ipc } from "@/lib/ipc/client";
+import {
+  installDaemonRuntime,
+  installTauriRuntimeFlag,
+  uninstallDaemonRuntime,
+  uninstallTauriRuntimeFlag,
+} from "@/test/mockTauri";
 import { useStaticServerStore } from "@/stores/staticServerStore";
 import { StaticPreviewPanel } from "./StaticPreviewPanel";
 
@@ -9,10 +15,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
 describe("StaticPreviewPanel", () => {
   beforeEach(() => {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      configurable: true,
-      value: {},
-    });
+    installTauriRuntimeFlag();
+    installDaemonRuntime();
     vi.mocked(openUrl).mockResolvedValue();
     useStaticServerStore.setState({
       status: {
@@ -47,7 +51,8 @@ describe("StaticPreviewPanel", () => {
   });
 
   afterEach(() => {
-    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    uninstallTauriRuntimeFlag();
+    uninstallDaemonRuntime();
     Reflect.deleteProperty(navigator, "clipboard");
     vi.restoreAllMocks();
     vi.clearAllMocks();

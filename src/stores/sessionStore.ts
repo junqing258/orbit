@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type { Session, SessionStatus, SessionTitleUpdate } from "@/lib/ipc/types";
 
 interface SessionState {
@@ -43,7 +43,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   }),
 
   loadSessions: async (workspaceId, opts) => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     const preserveActive = opts?.preserveActive ?? false;
     const sessions = await ipc.sessionList(workspaceId, true);
     set((state) => {
@@ -73,7 +73,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       providerId: opts?.providerId,
       model: opts?.model,
     });
-    if (isTauriRuntime()) {
+    if (hasDaemonRuntime()) {
       await get().loadSessions(workspaceId);
     } else {
       set((state) => {

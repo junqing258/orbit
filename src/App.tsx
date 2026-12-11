@@ -34,6 +34,8 @@ export function App() {
   const updateSessionTitle = useSessionStore((s) => s.updateSessionTitle);
   const pendingApprovalCount = useChatStore((s) => s.pendingApprovals.length);
   const loadSessionMessages = useChatStore((s) => s.loadSessionMessages);
+  const recoverSessionMessages = useChatStore((s) => s.recoverSessionMessages);
+  const replaceApprovals = useChatStore((s) => s.replaceApprovals);
   const applyStreamBatch = useChatStore((s) => s.applyStreamBatch);
   const upsertItem = useChatStore((s) => s.upsertItem);
   const addApproval = useChatStore((s) => s.addApproval);
@@ -89,9 +91,35 @@ export function App() {
 
     const unlisteners: Array<() => void> = [];
     let disposed = false;
+    let recovering = false;
+
+    const recoverBackend = async () => {
+      if (recovering) return;
+      recovering = true;
+      try {
+        const workspaceId = useWorkspaceStore.getState().activeWorkspaceId;
+        const sessionId = useSessionStore.getState().activeSessionId;
+        const tasks: Promise<unknown>[] = [
+          ipc.approvalListPending().then(replaceApprovals),
+        ];
+        if (workspaceId) {
+          tasks.push(loadSessions(workspaceId, { preserveActive: true }));
+        }
+        if (sessionId) tasks.push(recoverSessionMessages(sessionId));
+        await Promise.all(tasks);
+      } catch (error) {
+        console.error("Orbit 后端重连后的状态恢复失败", error);
+        setError("后端已重连，但状态恢复失败，请刷新页面后重试");
+      } finally {
+        recovering = false;
+      }
+    };
 
     void (async () => {
       const fns = await Promise.all([
+        ipc.onBackendRecovered(() => {
+          void recoverBackend();
+        }),
         ipc.onSessionTitleUpdated(updateSessionTitle),
         ipc.onSessionChanged(({ workspaceId, deletedSessionId }) => {
           if (deletedSessionId) {
@@ -181,6 +209,8 @@ export function App() {
     loadBotLogs,
     applyBotRuntimeState,
     applyBotQrStatus,
+    replaceApprovals,
+    recoverSessionMessages,
     setError,
   ]);
 

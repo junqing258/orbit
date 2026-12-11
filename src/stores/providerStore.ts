@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type { CcSwitchStatus, Provider, ProviderModel } from "@/lib/ipc/types";
 
 const DEFAULT_PROVIDER_KEY = "__default__";
@@ -57,7 +57,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   loadingModelsKey: null,
 
   loadProviders: async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     const res = await ipc.providerList();
     set((state) => {
       const nextModels = { ...state.modelsByProvider };
@@ -82,7 +82,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   },
 
   refreshProviders: async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     set({ refreshing: true });
     try {
       const res = await ipc.providerRefresh();
@@ -135,7 +135,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
       }));
     }
 
-    if (!isTauriRuntime()) {
+    if (!hasDaemonRuntime()) {
       return localModels;
     }
 

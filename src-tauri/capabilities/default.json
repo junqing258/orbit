@@ -7,7 +7,17 @@
     "core:default",
     "core:window:allow-start-dragging",
     "dialog:allow-open",
-    "opener:allow-open-path",
+    "dialog:allow-save",
+    {
+      "identifier": "opener:allow-open-path",
+      "allow": [
+        { "path": "**", "app": true },
+        { "path": "/**", "app": true },
+        { "path": "/**/.*", "app": true },
+        { "path": "/**/.*/**", "app": true }
+      ]
+    },
+    "opener:allow-reveal-item-in-dir",
     "opener:allow-open-url",
     "opener:allow-default-urls"
   ]

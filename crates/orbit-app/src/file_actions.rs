@@ -94,6 +94,31 @@ pub fn vscode_application_path(home: &Path) -> Result<String, String> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FileActionArgs {
+    path: String,
+    workspace_id: Option<String>,
+    action: FileAction,
+}
+
+/// 不依赖桌面插件的文件动作；原生打开和对话框由前端处理。
+pub async fn file_action(state: &AppState, args: FileActionArgs) -> Result<Option<String>, String> {
+    let FileActionArgs { path, workspace_id, action } = args;
+    let path = resolve_input(state, &path, workspace_id.as_deref())?;
+    match action {
+        FileAction::ResolvePath => Ok(Some(path.to_string_lossy().into_owned())),
+        FileAction::ReadText => tokio::task::spawn_blocking(move || read_file_text(&path))
+            .await
+            .map_err(|error| error.to_string())?
+            .map(Some),
+        FileAction::Vscode => vscode_application_path(&state.home_dir).map(Some),
+        FileAction::SaveAs | FileAction::Reveal | FileAction::ChooseApp => {
+            Err("此动作需要桌面原生能力，请由桌面壳处理".into())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileCopyArgs {
     path: String,
     workspace_id: Option<String>,

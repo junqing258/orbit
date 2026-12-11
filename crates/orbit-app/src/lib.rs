@@ -75,6 +75,7 @@ rpc_commands! {
         "agent_send_turn" => commands::agent_send_turn, commands::AgentSendTurnArgs;
         "agent_interrupt_turn" => commands::agent_interrupt_turn, commands::AgentInterruptTurnArgs;
         "agent_respond_approval" => commands::agent_respond_approval, commands::AgentRespondApprovalArgs;
+        "file_action" => file_actions::file_action, file_actions::FileActionArgs;
         "file_copy" => file_actions::file_copy, file_actions::FileCopyArgs;
         "request_route_list" => commands::request_route_list, commands::RequestRouteListArgs;
         "runtime_stop" => commands::runtime_stop, commands::RuntimeStopArgs;

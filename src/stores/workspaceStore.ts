@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type { Workspace } from "@/lib/ipc/types";
 import { useSessionStore } from "@/stores/sessionStore";
 
@@ -62,7 +62,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   loading: false,
 
   loadWorkspaces: async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     set({ loading: true });
     try {
       const workspaces = await ipc.workspaceList();

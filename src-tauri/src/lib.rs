@@ -1,66 +1,37 @@
-mod native_commands;
+use std::sync::Mutex;
 
-use std::sync::Arc;
-
-use orbit_app::state::AppState;
-use orbit_app::EventSink;
-use tauri::{AppHandle, Emitter, Manager};
+use orbit_daemon::{DaemonConfig, DaemonHandle};
+use serde_json::json;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tracing_subscriber::EnvFilter;
 
-/// 把后端事件转成 Tauri 事件，供桌面壳的页面接收。
-struct TauriEventSink(AppHandle);
+/// 内嵌后端句柄。开发模式连接外部 orbit-daemon 时为空。
+type SharedDaemon = Mutex<Option<DaemonHandle>>;
 
-impl EventSink for TauriEventSink {
-    fn emit(&self, event: &str, payload: serde_json::Value) {
-        let _ = self.0.emit(event, payload);
+/// 开发模式下的外部服务地址；未设置时回退为内嵌服务。
+fn daemon_from_env() -> Option<(String, String)> {
+    let url = std::env::var("ORBIT_DAEMON_URL").ok()?;
+    let token = std::env::var("ORBIT_DAEMON_TOKEN").ok()?;
+    let url = url.trim().trim_end_matches('/');
+    if url.is_empty() || token.trim().is_empty() {
+        return None;
     }
+    Some((url.to_string(), token))
 }
 
-// TEMP-STEP2: 过渡期的 Tauri 命令。前端把参数放在 `args` 里传入，
-// 这里统一转给 orbit_app::dispatch。第 4 步前端改用 HTTP 后删除。
-macro_rules! orbit_commands {
-    ($($name:ident),* $(,)?) => {
-        $(
-            #[tauri::command]
-            async fn $name(
-                state: tauri::State<'_, Arc<AppState>>,
-                args: serde_json::Value,
-            ) -> Result<serde_json::Value, String> {
-                orbit_app::dispatch(&state, stringify!($name), args)
-                    .await
-                    .unwrap_or_else(|| Err(format!("未知命令: {}", stringify!($name))))
-            }
-        )*
-
-        /// 把全部命令（含两个原生命令）注册到桌面壳。
-        fn register_commands<R: tauri::Runtime>(
-            builder: tauri::Builder<R>,
-        ) -> tauri::Builder<R> {
-            builder.invoke_handler(tauri::generate_handler![
-                native_commands::file_open,
-                native_commands::file_action,
-                $($name),*
-            ])
-        }
-    };
-}
-
-orbit_commands! {
-    workspace_list, workspace_add, workspace_rename, workspace_remove,
-    workspace_search_files, slash_commands_list,
-    session_list, session_create, session_fork, session_rename, session_archive,
-    session_delete, session_get_messages, session_suggest_next_step,
-    provider_list, provider_refresh, provider_set_default, ccswitch_open,
-    provider_test, provider_list_models,
-    agent_send_turn, agent_interrupt_turn, agent_respond_approval,
-    runtime_list, request_route_list, runtime_stop,
-    diff_workspace_status, workspace_git_branch, diff_get_file_hunks,
-    settings_get, settings_update, codex_detect,
-    static_server_status, static_server_restart, static_site_list,
-    static_site_publish_path, static_site_delete, static_site_clear,
-    bot_channel_list, bot_wechat_qr_start, bot_wechat_qr_cancel,
-    bot_channel_update, bot_channel_connect, bot_channel_disconnect,
-    bot_channel_unbind, bot_message_logs, bot_bindings_list,
+fn start_embedded_daemon() -> Result<DaemonHandle, String> {
+    let mut allowed_origins = Vec::new();
+    if cfg!(debug_assertions) {
+        // `pnpm dev` / Playwright 在浏览器里直连后端时使用这两个来源。
+        allowed_origins.push("http://localhost:1420".to_string());
+        allowed_origins.push("http://127.0.0.1:1420".to_string());
+    }
+    tauri::async_runtime::block_on(DaemonHandle::start(DaemonConfig {
+        port: 0,
+        token: String::new(),
+        allowed_origins,
+        data_dir: None,
+    }))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -71,31 +42,59 @@ pub fn run() {
         )
         .try_init();
 
-    register_commands(tauri::Builder::default())
+    tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(move |app| {
-            let state = Arc::new(
-                AppState::initialize(Arc::new(TauriEventSink(app.handle().clone())))
-                    .expect("failed to initialize Orbit state"),
-            );
-            tauri::async_runtime::block_on(orbit_app::start_background_services(state.clone()));
-            app.manage(state);
+        .setup(|app| {
+            app.manage(SharedDaemon::default());
 
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.set_title("Orbit — Coding Agent Workbench");
+            let (url, token) = match daemon_from_env() {
+                Some(connection) => connection,
+                None => {
+                    let daemon = start_embedded_daemon()
+                        .map_err(std::io::Error::other)?;
+                    let connection = (
+                        daemon.url().to_string(),
+                        daemon.token().to_string(),
+                    );
+                    *app.state::<SharedDaemon>()
+                        .lock()
+                        .expect("daemon state poisoned") = Some(daemon);
+                    connection
+                }
+            };
+
+            let connection = serde_json::to_string(&json!({ "url": url, "token": token }))
+                .expect("serialize daemon connection");
+            let script = format!("window.__ORBIT_DAEMON__ = {connection};");
+
+            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+                .title("Orbit — Coding Agent Workbench")
+                .inner_size(1360.0, 860.0)
+                .min_inner_size(960.0, 640.0)
+                .resizable(true)
+                .decorations(true)
+                .initialization_script(script);
+            #[cfg(target_os = "macos")]
+            {
+                window = window
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true)
+                    .traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
             }
+            window.build()?;
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building Orbit desktop application")
         .run(move |app_handle, event| {
             if let tauri::RunEvent::Exit = event {
-                let state = app_handle.state::<Arc<AppState>>().inner().clone();
-                tauri::async_runtime::block_on(async move {
-                    state.bot_gateway.shutdown().await;
-                    state.static_server.shutdown().await;
-                });
+                let daemon = app_handle
+                    .try_state::<SharedDaemon>()
+                    .and_then(|state| state.lock().expect("daemon state poisoned").take());
+                if let Some(daemon) = daemon {
+                    let _ = tauri::async_runtime::block_on(daemon.shutdown());
+                }
             }
         });
 }

@@ -26,7 +26,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { hasDaemonRuntime, ipc, isTauriRuntime } from "@/lib/ipc/client";
 import type {
   ApprovalDecisionKind,
   ApprovalPolicy,
@@ -249,7 +249,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const [workspaceBranch, setWorkspaceBranch] = useState<{ workspaceId: string; name: string } | null>(null);
 
   useEffect(() => {
-    if (!activeWorkspaceId || !isTauriRuntime()) return;
+    if (!activeWorkspaceId || !hasDaemonRuntime()) return;
     let cancelled = false;
     const refresh = async () => {
       try {

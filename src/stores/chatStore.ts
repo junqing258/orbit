@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import { reasoningText } from "@/lib/messageContent";
 import type {
   ApprovalRequestPayload,
@@ -17,10 +17,12 @@ interface ChatState {
   errorBanner: string | null;
 
   loadSessionMessages: (sessionId: string) => Promise<void>;
+  recoverSessionMessages: (sessionId: string) => Promise<void>;
   appendMessage: (item: MessageItem) => void;
   applyStreamBatch: (batch: StreamDelta[]) => void;
   upsertItem: (item: MessageItem) => void;
   addApproval: (req: ApprovalRequestPayload) => void;
+  replaceApprovals: (requests: ApprovalRequestPayload[]) => void;
   removeApproval: (approvalId: string) => void;
   updateTokenUsage: (usage: SessionTokenUsage) => void;
   setError: (msg: string | null) => void;
@@ -44,7 +46,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   loadSessionMessages: async (sessionId) => {
     const version = ++loadVersion;
     set({ activeSessionId: sessionId, errorBanner: null, ...(get().activeSessionId !== sessionId ? { ids: [], entities: {} } : {}) });
-    if (!isTauriRuntime()) {
+    if (!hasDaemonRuntime()) {
       return;
     }
     const items = await ipc.sessionGetMessages(sessionId, undefined, 500);
@@ -64,6 +66,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
     }
     set({ ids, entities });
+  },
+
+  recoverSessionMessages: async (sessionId) => {
+    if (!hasDaemonRuntime()) return;
+    const afterSeq = Object.values(get().entities).reduce(
+      (latest, item) =>
+        item.sessionId === sessionId ? Math.max(latest, item.seq ?? 0) : latest,
+      0,
+    );
+    const items = await ipc.sessionGetMessages(
+      sessionId,
+      afterSeq > 0 ? afterSeq : undefined,
+      500,
+    );
+    for (const item of items) get().upsertItem(item);
   },
 
   appendMessage: (item) =>
@@ -145,6 +162,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((state) => ({
       pendingApprovals: [...state.pendingApprovals, req],
     })),
+
+  replaceApprovals: (requests) => set({ pendingApprovals: requests }),
 
   removeApproval: (approvalId) =>
     set((state) => ({

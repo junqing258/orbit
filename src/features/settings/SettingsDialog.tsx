@@ -29,7 +29,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type {
   AppSettings,
   CodexBinaryInfo,
@@ -109,7 +109,7 @@ export function SettingsDialog() {
   };
 
   useEffect(() => {
-    if (!settingsOpen || !isTauriRuntime()) return;
+    if (!settingsOpen || !hasDaemonRuntime()) return;
     void (async () => {
       const s = await ipc.settingsGet();
       setSettings(s);
@@ -122,7 +122,7 @@ export function SettingsDialog() {
   const handleSaveSettings = async (next: AppSettings) => {
     setSettings(next);
     setStoreSettings(next);
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     const saved = await ipc.settingsUpdate(next);
     setSettings(saved);
     setStoreSettings(saved);

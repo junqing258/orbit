@@ -1,6 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type {
   AppSettings,
   ApprovalDecisionKind,
@@ -36,20 +35,270 @@ import type {
   WorkspaceFileEntry,
 } from "./types";
 
+type UnlistenFn = () => void;
+type FileAction = "resolve_path" | "read_text" | "save_as" | "reveal" | "vscode" | "choose_app";
+
+type DaemonConnection = { url: string; token: string };
+
+declare global {
+  interface Window {
+    __ORBIT_DAEMON__?: DaemonConnection;
+    __ORBIT_TEST_PICK__?: { directory?: string | null; files?: string[] };
+  }
+}
+
 export function isTauriRuntime(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    "__TAURI_INTERNALS__" in window
-  );
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function daemonConnection(): DaemonConnection | null {
+  if (typeof window === "undefined") return null;
+  const connection = window.__ORBIT_DAEMON__;
+  if (!connection?.url || !connection.token) return null;
+  return { url: connection.url.replace(/\/+$/, ""), token: connection.token };
+}
+
+/** 业务后端是否可用；与是否有 Tauri 原生能力无关。 */
+export function hasDaemonRuntime(): boolean {
+  return daemonConnection() !== null;
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (!isTauriRuntime()) {
-    throw new Error("当前在纯浏览器预览模式，请通过 `pnpm tauri:dev` 启动完整桌面能力。");
+  const connection = daemonConnection();
+  if (!connection) {
+    throw new Error("未配置 Orbit 后端连接，请先启动 orbit-daemon。");
   }
-  // TEMP-STEP2: 业务命令统一接收 `args`，两个原生命令仍保留原参数形状。
-  const payload = cmd === "file_open" || cmd === "file_action" ? args : { args: args ?? {} };
-  return invoke<T>(cmd, payload);
+  const response = await fetch(`${connection.url}/rpc`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${connection.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ cmd, args: args ?? {} }),
+  });
+  const body = (await response.json().catch(() => null)) as
+    | { ok?: boolean; data?: T; error?: string }
+    | null;
+  if (!response.ok) {
+    throw new Error(body?.error ?? `Orbit 后端请求失败（HTTP ${response.status}）`);
+  }
+  if (body?.ok !== true) {
+    throw new Error(body?.error ?? "Orbit 后端返回了无效响应");
+  }
+  return body.data as T;
+}
+
+// ---- 单一 WebSocket 事件中心 ----
+
+type EventCallback = (payload: unknown) => void;
+type RecoveryCallback = () => void;
+
+const eventListeners = new Map<string, Set<EventCallback>>();
+const recoveryListeners = new Set<RecoveryCallback>();
+let eventSocket: WebSocket | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectDelay = 200;
+let everConnected = false;
+let lastSequence = 0;
+
+function hasEventConsumers(): boolean {
+  if (recoveryListeners.size > 0) return true;
+  for (const listeners of eventListeners.values()) {
+    if (listeners.size > 0) return true;
+  }
+  return false;
+}
+
+function notifyRecovery() {
+  for (const callback of recoveryListeners) {
+    try {
+      callback();
+    } catch (error) {
+      console.error("Orbit 后端状态恢复回调失败", error);
+    }
+  }
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer !== null || !hasEventConsumers() || !hasDaemonRuntime()) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectEventStream();
+  }, reconnectDelay);
+  reconnectDelay = Math.min(reconnectDelay * 2, 5000);
+}
+
+function connectEventStream() {
+  const connection = daemonConnection();
+  if (!connection || eventSocket || reconnectTimer !== null || !hasEventConsumers()) return;
+  let socket: WebSocket;
+  try {
+    socket = new WebSocket(`${connection.url.replace(/^http/, "ws")}/events`);
+  } catch {
+    scheduleReconnect();
+    return;
+  }
+  eventSocket = socket;
+
+  socket.onopen = () => {
+    socket.send(JSON.stringify({ token: connection.token }));
+  };
+  socket.onmessage = (message) => {
+    if (socket !== eventSocket || typeof message.data !== "string") return;
+    let envelope: { event?: string; payload?: unknown; seq?: number };
+    try {
+      envelope = JSON.parse(message.data) as typeof envelope;
+    } catch {
+      return;
+    }
+    const event = envelope.event;
+    const sequence = typeof envelope.seq === "number" ? envelope.seq : lastSequence;
+    if (event === "stream:ready") {
+      const reconnected = everConnected;
+      everConnected = true;
+      reconnectDelay = 200;
+      lastSequence = sequence;
+      if (reconnected) notifyRecovery();
+      return;
+    }
+    if (event === "stream:lagged") {
+      lastSequence = sequence;
+      notifyRecovery();
+      return;
+    }
+    if (!event || typeof sequence !== "number") return;
+    if (sequence <= lastSequence) return;
+    if (lastSequence > 0 && sequence !== lastSequence + 1) notifyRecovery();
+    lastSequence = sequence;
+    for (const callback of eventListeners.get(event) ?? []) {
+      callback(envelope.payload);
+    }
+  };
+  socket.onerror = () => {
+    socket.close();
+  };
+  socket.onclose = () => {
+    if (socket !== eventSocket) return;
+    eventSocket = null;
+    lastSequence = 0;
+    scheduleReconnect();
+  };
+}
+
+function stopEventStreamIfUnused() {
+  if (hasEventConsumers()) return;
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  eventSocket?.close();
+  eventSocket = null;
+  everConnected = false;
+  lastSequence = 0;
+  reconnectDelay = 200;
+}
+
+function onEvent<T>(event: string, callback: (payload: T) => void): Promise<UnlistenFn> {
+  if (!hasDaemonRuntime()) return Promise.resolve(() => {});
+  let listeners = eventListeners.get(event);
+  if (!listeners) {
+    listeners = new Set();
+    eventListeners.set(event, listeners);
+  }
+  const listener = callback as EventCallback;
+  listeners.add(listener);
+  connectEventStream();
+  return Promise.resolve(() => {
+    listeners.delete(listener);
+    stopEventStreamIfUnused();
+  });
+}
+
+function onBackendRecovered(callback: RecoveryCallback): Promise<UnlistenFn> {
+  if (!hasDaemonRuntime()) return Promise.resolve(() => {});
+  recoveryListeners.add(callback);
+  connectEventStream();
+  return Promise.resolve(() => {
+    recoveryListeners.delete(callback);
+    stopEventStreamIfUnused();
+  });
+}
+
+function requireTauriRuntime() {
+  if (!isTauriRuntime()) {
+    throw new Error("此文件动作仅在 Orbit 桌面应用中可用");
+  }
+}
+
+async function resolveFile(path: string, workspaceId: string | null): Promise<string> {
+  const resolved = await call<string | null>("file_action", {
+    path,
+    workspaceId,
+    action: "resolve_path",
+  });
+  if (!resolved) throw new Error("无法解析文件路径");
+  return resolved;
+}
+
+async function fileOpen(path: string, workspaceId: string | null): Promise<void> {
+  requireTauriRuntime();
+  await openPath(await resolveFile(path, workspaceId));
+}
+
+async function fileAction(
+  path: string,
+  workspaceId: string | null,
+  action: FileAction,
+): Promise<string | null> {
+  if (action === "resolve_path") return resolveFile(path, workspaceId);
+  if (action === "read_text") {
+    return call<string | null>("file_action", { path, workspaceId, action });
+  }
+
+  requireTauriRuntime();
+  const resolved = await resolveFile(path, workspaceId);
+  switch (action) {
+    case "reveal":
+      await revealItemInDir(resolved);
+      return null;
+    case "vscode": {
+      const application = await call<string | null>("file_action", {
+        path,
+        workspaceId,
+        action,
+      });
+      if (!application) throw new Error("未找到 VS Code");
+      await openPath(resolved, application);
+      return null;
+    }
+    case "choose_app": {
+      const mac = navigator.userAgent.includes("Mac");
+      const windows = navigator.userAgent.includes("Windows");
+      const selected = await openDialog({
+        title: "选择打开此文件的应用",
+        directory: false,
+        multiple: false,
+        defaultPath: mac ? "/Applications" : undefined,
+        filters: mac || windows
+          ? [{ name: "应用程序", extensions: [mac ? "app" : "exe"] }]
+          : undefined,
+      });
+      if (typeof selected !== "string") return null;
+      await openPath(resolved, selected);
+      return null;
+    }
+    case "save_as": {
+      const destination = await saveDialog({ title: "文件另存为", defaultPath: resolved });
+      if (!destination) return null;
+      return call<string | null>("file_copy", {
+        path,
+        workspaceId,
+        destinationPath: destination,
+      });
+    }
+    default:
+      return null;
+  }
 }
 
 export const ipc = {
@@ -57,16 +306,20 @@ export const ipc = {
     call<Session>("session_fork", { sessionId, messageId }),
   sessionSuggestNextStep: (sessionId: string, context: { role: string; text: string }[]) =>
     call<string | null>("session_suggest_next_step", { sessionId, context }),
-  fileOpen: (path: string, workspaceId: string | null) =>
-    call<void>("file_open", { path, workspaceId }),
-  fileAction: (path: string, workspaceId: string | null, action: "resolve_path" | "read_text" | "save_as" | "reveal" | "vscode" | "choose_app") =>
-    call<string | null>("file_action", { path, workspaceId, action }),
+  fileOpen,
+  fileAction,
   pickDirectory: async (): Promise<string | null> => {
+    if (typeof window !== "undefined" && window.__ORBIT_TEST_PICK__) {
+      return window.__ORBIT_TEST_PICK__.directory ?? null;
+    }
     if (!isTauriRuntime()) return null;
     const selected = await openDialog({ directory: true, multiple: false });
     return typeof selected === "string" ? selected : null;
   },
   pickFiles: async (): Promise<string[]> => {
+    if (typeof window !== "undefined" && window.__ORBIT_TEST_PICK__) {
+      return window.__ORBIT_TEST_PICK__.files ?? [];
+    }
     if (!isTauriRuntime()) return [];
     const selected = await openDialog({ directory: false, multiple: true });
     if (Array.isArray(selected)) {
@@ -77,8 +330,6 @@ export const ipc = {
 
   workspaceGitBranch: (workspaceId: string) =>
     call<string | null>("workspace_git_branch", { workspaceId }),
-
-  // Workspaces
   workspaceList: () => call<Workspace[]>("workspace_list"),
   workspaceAdd: (rootPath: string, name?: string) =>
     call<Workspace>("workspace_add", { rootPath, name }),
@@ -86,17 +337,10 @@ export const ipc = {
     call<void>("workspace_rename", { id, name }),
   workspaceRemove: (id: string) => call<void>("workspace_remove", { id }),
   workspaceSearchFiles: (workspaceId: string, query: string, limit = 30) =>
-    call<WorkspaceFileEntry[]>("workspace_search_files", {
-      workspaceId,
-      query,
-      limit,
-    }),
+    call<WorkspaceFileEntry[]>("workspace_search_files", { workspaceId, query, limit }),
   slashCommandsList: (workspaceId?: string | null) =>
-    call<CustomSlashCommand[]>("slash_commands_list", {
-      workspaceId: workspaceId ?? null,
-    }),
+    call<CustomSlashCommand[]>("slash_commands_list", { workspaceId: workspaceId ?? null }),
 
-  // Sessions
   sessionList: (workspaceId: string, includeArchived = false) =>
     call<Session[]>("session_list", { workspaceId, includeArchived }),
   sessionCreate: (params: {
@@ -110,12 +354,10 @@ export const ipc = {
     call<Session>("session_rename", { sessionId, title }),
   sessionArchive: (sessionId: string, archived: boolean) =>
     call<void>("session_archive", { sessionId, archived }),
-  sessionDelete: (sessionId: string) =>
-    call<void>("session_delete", { sessionId }),
+  sessionDelete: (sessionId: string) => call<void>("session_delete", { sessionId }),
   sessionGetMessages: (sessionId: string, afterSeq?: number, limit = 200) =>
     call<MessageItem[]>("session_get_messages", { sessionId, afterSeq, limit }),
 
-  // Providers
   ccswitchOpen: () => call<void>("ccswitch_open"),
   providerList: () => call<ProviderListPayload>("provider_list"),
   providerRefresh: () => call<ProviderListPayload>("provider_refresh"),
@@ -126,7 +368,6 @@ export const ipc = {
   providerListModels: (providerId: string | null) =>
     call<ProviderModel[]>("provider_list_models", { providerId }),
 
-  // Agent & Runtime
   agentSendTurn: (input: {
     sessionId: string;
     prompt: string;
@@ -147,35 +388,31 @@ export const ipc = {
     approvalId: string,
     decision: ApprovalDecisionKind,
   ) => call<void>("agent_respond_approval", { runtimeId, approvalId, decision }),
+  approvalListPending: () => call<ApprovalRequestPayload[]>("approval_list_pending"),
   runtimeList: () => call<RuntimeInfo[]>("runtime_list"),
   requestRouteList: (sessionId: string | null) =>
     call<RequestRouteDiagnostic[]>("request_route_list", { sessionId }),
   runtimeStop: (runtimeId: string) => call<void>("runtime_stop", { runtimeId }),
 
-  // Git & Diff
   diffWorkspaceStatus: (workspaceId: string) =>
     call<WorkingTreeEntry[]>("diff_workspace_status", { workspaceId }),
   diffGetFileHunks: (workspaceId: string, relPath: string) =>
     call<StructuredFileDiff>("diff_get_file_hunks", { workspaceId, relPath }),
 
-  // Settings & Codex detection
   settingsGet: () => call<AppSettings>("settings_get"),
   settingsUpdate: (settings: AppSettings) =>
     call<AppSettings>("settings_update", { settings }),
   codexDetect: (customPath?: string | null) =>
     call<CodexBinaryInfo>("codex_detect", { customPath }),
 
-  // Built-in Static HTTP Preview Server
   staticServerStatus: () => call<StaticServerStatus>("static_server_status"),
   staticServerRestart: () => call<StaticServerStatus>("static_server_restart"),
   staticSiteList: () => call<StaticSiteEntry[]>("static_site_list"),
   staticSitePublishPath: (path: string, workspaceId: string | null) =>
     call<StaticSiteEntry>("static_site_publish_path", { path, workspaceId }),
-  staticSiteDelete: (slug: string) =>
-    call<void>("static_site_delete", { slug }),
+  staticSiteDelete: (slug: string) => call<void>("static_site_delete", { slug }),
   staticSiteClear: () => call<number>("static_site_clear"),
 
-  // External IM Bot Gateway (WeChat iLink & extensible channels)
   botChannelList: () => call<BotChannelView[]>("bot_channel_list"),
   botWechatQrStart: (channelId?: string, baseUrl?: string) =>
     call<QrCodeStartPayload>("bot_wechat_qr_start", {
@@ -195,35 +432,17 @@ export const ipc = {
     call<BotMessageLogRecord[]>("bot_message_logs", { channelId, limit }),
   botBindingsList: () => call<BotSessionBinding[]>("bot_bindings_list"),
 
-  // Event subscriptions
-  onSessionTitleUpdated: (cb: (payload: SessionTitleUpdate) => void): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<SessionTitleUpdate>("session:title_updated", (event) => cb(event.payload))
-      : Promise.resolve(() => {}),
-  onStreamBatch: (cb: (batch: StreamDelta[]) => void): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<StreamDelta[]>("agent:stream_batch", (e) => cb(e.payload))
-      : Promise.resolve(() => {}),
-  onItemUpsert: (cb: (item: MessageItem) => void): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<MessageItem>("agent:item_upsert", (e) => cb(e.payload))
-      : Promise.resolve(() => {}),
-  onApprovalRequested: (
-    cb: (req: ApprovalRequestPayload) => void,
-  ): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<ApprovalRequestPayload>("agent:approval_requested", (e) =>
-          cb(e.payload),
-        )
-      : Promise.resolve(() => {}),
-  onTokenUsageUpdated: (
-    cb: (usage: SessionTokenUsage) => void,
-  ): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<SessionTokenUsage>("agent:token_usage_updated", (e) =>
-          cb(e.payload),
-        )
-      : Promise.resolve(() => {}),
+  onBackendRecovered,
+  onSessionTitleUpdated: (cb: (payload: SessionTitleUpdate) => void) =>
+    onEvent<SessionTitleUpdate>("session:title_updated", cb),
+  onStreamBatch: (cb: (batch: StreamDelta[]) => void) =>
+    onEvent<StreamDelta[]>("agent:stream_batch", cb),
+  onItemUpsert: (cb: (item: MessageItem) => void) =>
+    onEvent<MessageItem>("agent:item_upsert", cb),
+  onApprovalRequested: (cb: (req: ApprovalRequestPayload) => void) =>
+    onEvent<ApprovalRequestPayload>("agent:approval_requested", cb),
+  onTokenUsageUpdated: (cb: (usage: SessionTokenUsage) => void) =>
+    onEvent<SessionTokenUsage>("agent:token_usage_updated", cb),
   onTaskStatusChanged: (
     cb: (payload: {
       sessionId: string;
@@ -231,78 +450,25 @@ export const ipc = {
       status: TaskStatus;
       errorMessage: string | null;
     }) => void,
-  ): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen("task:status_changed", (e) =>
-          cb(
-            e.payload as {
-              sessionId: string;
-              taskId: string;
-              status: TaskStatus;
-              errorMessage: string | null;
-            },
-          ),
-        )
-      : Promise.resolve(() => {}),
+  ) => onEvent("task:status_changed", cb),
   onProviderRefreshed: (
     cb: (payload: { providers: Provider[]; ccswitchDetected: boolean }) => void,
-  ): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen("provider:config_refreshed", (e) =>
-          cb(e.payload as { providers: Provider[]; ccswitchDetected: boolean }),
-        )
-      : Promise.resolve(() => {}),
-  onStaticServerStatusChanged: (
-    cb: (status: StaticServerStatus) => void,
-  ): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<StaticServerStatus>("static_server:status_changed", (e) =>
-          cb(e.payload),
-        )
-      : Promise.resolve(() => {}),
-  onApprovalResolved: (
-    cb: (payload: { sessionId?: string; approvalId: string }) => void,
-  ): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<{ sessionId?: string; approvalId: string }>(
-          "agent:approval_resolved",
-          (e) => cb(e.payload),
-        )
-      : Promise.resolve(() => {}),
-  onSessionChanged: (cb: (payload: { workspaceId: string; deletedSessionId?: string }) => void): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<{ workspaceId: string; deletedSessionId?: string }>("session:changed", (e) => cb(e.payload))
-      : Promise.resolve(() => {}),
-  onSessionSelected: (cb: (session: Session) => void): Promise<UnlistenFn> =>
-    isTauriRuntime() ? listen<Session>("session:selected", e => cb(e.payload)) : Promise.resolve(() => {}),
-  onSessionCreated: (cb: (session: Session) => void): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<Session>("session:created", (e) => cb(e.payload))
-      : Promise.resolve(() => {}),
-  onBotStatusChanged: (
-    cb: (state: BotChannelRuntimeState) => void,
-  ): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<BotChannelRuntimeState>("bot:status_changed", (e) =>
-          cb(e.payload),
-        )
-      : Promise.resolve(() => {}),
-  onBotQrStatusChanged: (
-    cb: (event: QrStatusEvent) => void,
-  ): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<QrStatusEvent>("bot:qr_status_changed", (e) => cb(e.payload))
-      : Promise.resolve(() => {}),
-  onBotActivity: (
-    cb: (event: { channelId: string; direction: string }) => void,
-  ): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen<{ channelId: string; direction: string }>("bot:activity", (e) =>
-          cb(e.payload),
-        )
-      : Promise.resolve(() => {}),
-  onBotBindingsChanged: (cb: () => void): Promise<UnlistenFn> =>
-    isTauriRuntime()
-      ? listen("bot:bindings_changed", () => cb())
-      : Promise.resolve(() => {}),
+  ) => onEvent("provider:config_refreshed", cb),
+  onStaticServerStatusChanged: (cb: (status: StaticServerStatus) => void) =>
+    onEvent<StaticServerStatus>("static_server:status_changed", cb),
+  onApprovalResolved: (cb: (payload: { sessionId?: string; approvalId: string }) => void) =>
+    onEvent("agent:approval_resolved", cb),
+  onSessionChanged: (
+    cb: (payload: { workspaceId: string; deletedSessionId?: string }) => void,
+  ) => onEvent("session:changed", cb),
+  onSessionSelected: (cb: (session: Session) => void) => onEvent("session:selected", cb),
+  onSessionCreated: (cb: (session: Session) => void) => onEvent("session:created", cb),
+  onBotStatusChanged: (cb: (state: BotChannelRuntimeState) => void) =>
+    onEvent<BotChannelRuntimeState>("bot:status_changed", cb),
+  onBotQrStatusChanged: (cb: (event: QrStatusEvent) => void) =>
+    onEvent<QrStatusEvent>("bot:qr_status_changed", cb),
+  onBotActivity: (cb: (event: { channelId: string; direction: string }) => void) =>
+    onEvent("bot:activity", cb),
+  onBotBindingsChanged: (cb: () => void) =>
+    onEvent<void>("bot:bindings_changed", () => cb()),
 };

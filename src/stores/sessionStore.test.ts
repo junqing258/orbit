@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ipc } from "@/lib/ipc/client";
 import type { Session } from "@/lib/ipc/types";
+import { installDaemonRuntime, uninstallDaemonRuntime } from "@/test/mockTauri";
 import { useSessionStore } from "./sessionStore";
 
 afterEach(() => vi.restoreAllMocks());
@@ -11,7 +12,7 @@ describe("session title updates", () => {
   });
 
   it("keeps a new title when an older session-list request resolves afterward", async () => {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    installDaemonRuntime();
     let finish!: (sessions: Session[]) => void;
     const previous = useSessionStore.getState().sessionsByWorkspace.ws;
     const list = vi.spyOn(ipc, "sessionList").mockReturnValue(new Promise(resolve => { finish = resolve; }));
@@ -22,7 +23,7 @@ describe("session title updates", () => {
       await loading;
       expect(useSessionStore.getState().sessionsByWorkspace.ws[0].title).toBe("自动生成的标题");
     } finally {
-      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+      uninstallDaemonRuntime();
       list.mockRestore();
     }
   });
@@ -43,7 +44,7 @@ describe("session title updates", () => {
   });
 
   it("keeps archived sessions available without selecting them by default", async () => {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    installDaemonRuntime();
     const sessions = useSessionStore.getState().sessionsByWorkspace.ws;
     vi.spyOn(ipc, "sessionList").mockResolvedValue(sessions.map((s, i) => ({ ...s, isArchived: i === 0 })));
     useSessionStore.setState({ activeSessionId: null });
@@ -53,7 +54,7 @@ describe("session title updates", () => {
       expect(useSessionStore.getState().sessionsByWorkspace.ws).toHaveLength(2);
       expect(useSessionStore.getState().activeSessionId).toBe("s2");
     } finally {
-      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+      uninstallDaemonRuntime();
     }
   });
 
@@ -84,7 +85,7 @@ describe("session title updates", () => {
   });
 
   it("preserves activeSessionId when loading sessions for a background workspace", async () => {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    installDaemonRuntime();
     vi.spyOn(ipc, "sessionList").mockResolvedValue([
       {
         id: "bg-1",
@@ -106,7 +107,7 @@ describe("session title updates", () => {
       expect(useSessionStore.getState().activeSessionId).toBe("s1");
       expect(useSessionStore.getState().sessionsByWorkspace["ws-bg"]).toHaveLength(1);
     } finally {
-      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+      uninstallDaemonRuntime();
     }
   });
 });

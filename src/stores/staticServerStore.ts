@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type { StaticServerStatus, StaticSiteEntry } from "@/lib/ipc/types";
 
 interface StaticServerState {
@@ -26,7 +26,7 @@ export const useStaticServerStore = create<StaticServerState>((set, get) => ({
   setStatus: (status) => set({ status, error: status.lastError }),
 
   loadStatus: async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     try {
       const status = await ipc.staticServerStatus();
       set({ status, error: status.lastError });
@@ -36,7 +36,7 @@ export const useStaticServerStore = create<StaticServerState>((set, get) => ({
   },
 
   loadSites: async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     try {
       const sites = await ipc.staticSiteList();
       set({ sites });
@@ -46,7 +46,7 @@ export const useStaticServerStore = create<StaticServerState>((set, get) => ({
   },
 
   refreshAll: async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     set({ loading: true, error: null });
     try {
       const [status, sites] = await Promise.all([
@@ -63,7 +63,7 @@ export const useStaticServerStore = create<StaticServerState>((set, get) => ({
   },
 
   restartServer: async () => {
-    if (!isTauriRuntime()) return null;
+    if (!hasDaemonRuntime()) return null;
     set({ loading: true, error: null });
     try {
       const status = await ipc.staticServerRestart();
@@ -86,13 +86,13 @@ export const useStaticServerStore = create<StaticServerState>((set, get) => ({
   },
 
   deleteSite: async (slug) => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     await ipc.staticSiteDelete(slug);
     await get().loadSites();
   },
 
   clearSites: async () => {
-    if (!isTauriRuntime()) return 0;
+    if (!hasDaemonRuntime()) return 0;
     const count = await ipc.staticSiteClear();
     await get().loadSites();
     return count;

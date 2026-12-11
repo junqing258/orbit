@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ipc } from "@/lib/ipc/client";
+import { installDaemonRuntime, uninstallDaemonRuntime } from "@/test/mockTauri";
 import { useChatStore } from "./chatStore";
 
 describe("chatStore", () => {
@@ -83,7 +84,7 @@ describe("chatStore", () => {
   });
 
   it("hydrates native keys and preserves deltas arriving while history is loading", async () => {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    installDaemonRuntime();
     let finish!: (value: Awaited<ReturnType<typeof ipc.sessionGetMessages>>) => void;
     const request = vi.spyOn(ipc, "sessionGetMessages").mockReturnValue(new Promise(resolve => { finish = resolve; }));
     try {
@@ -94,7 +95,7 @@ describe("chatStore", () => {
       expect(useChatStore.getState().ids).toEqual(["native"]);
       expect(useChatStore.getState().entities.native.content.text).toBe("new output");
     } finally {
-      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+      uninstallDaemonRuntime();
       request.mockRestore();
     }
   });
