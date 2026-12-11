@@ -507,6 +507,16 @@ pub async fn agent_respond_approval(state: &AppState, args: AgentRespondApproval
     agent_service::respond_approval(state, &runtime_id, &approval_id, decision).await
 }
 
+/// 断线重连后恢复内存中的待审批请求。
+pub async fn approval_list_pending(
+    state: &AppState,
+) -> CmdResult<Vec<orbit_core::ApprovalRequestPayload>> {
+    let pending = state.pending_approvals_by_session.read().await;
+    let mut requests: Vec<_> = pending.values().flatten().cloned().collect();
+    requests.sort_by(|a, b| (&a.session_id, &a.approval_id).cmp(&(&b.session_id, &b.approval_id)));
+    Ok(requests)
+}
+
 pub async fn runtime_list(state: &AppState) -> CmdResult<Vec<RuntimeInfo>> {
     Ok(state.runtime_pool.list().await)
 }

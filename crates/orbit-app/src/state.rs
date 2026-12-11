@@ -147,7 +147,14 @@ impl AppState {
     }
 
     pub fn initialize(events: Arc<dyn EventSink>) -> orbit_core::Result<Self> {
-        let db_path = OrbitDb::default_db_path()?;
+        Self::initialize_with_db_path(events, OrbitDb::default_db_path()?)
+    }
+
+    /// 用指定数据库路径初始化状态，供独立服务和隔离测试使用。
+    pub fn initialize_with_db_path(
+        events: Arc<dyn EventSink>,
+        db_path: PathBuf,
+    ) -> orbit_core::Result<Self> {
         let db = OrbitDb::open(db_path)?;
         // 新启动的应用进程不持有任何先前的运行时或活跃任务引用。
         db.recover_inactive_sessions(None)?;

@@ -5,7 +5,8 @@ binary=$1
 shift
 
 # Cargo also uses the runner for tests and other workspace binaries.
-if [ "$(basename "$binary")" = "Orbit" ]; then
+case "$(basename "$binary")" in
+Orbit|orbit-daemon)
     identity=${ORBIT_CODESIGN_IDENTITY:-}
     if [ -z "$identity" ]; then
         identity=$(/usr/bin/security find-identity -v -p codesigning |
@@ -18,6 +19,7 @@ if [ "$(basename "$binary")" = "Orbit" ]; then
     fi
     /usr/bin/codesign --force --sign "$identity" --identifier com.orbit.desktop "$binary"
     /usr/bin/codesign --verify --strict "$binary"
-fi
+    ;;
+esac
 
 exec "$binary" "$@"

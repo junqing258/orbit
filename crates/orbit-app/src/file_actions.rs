@@ -92,6 +92,28 @@ pub fn vscode_application_path(home: &Path) -> Result<String, String> {
     Ok("code".to_string())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileCopyArgs {
+    path: String,
+    workspace_id: Option<String>,
+    destination_path: String,
+}
+
+/// 把消息中的文件复制到前端保存对话框选定的位置，不覆盖源文件。
+pub async fn file_copy(state: &AppState, args: FileCopyArgs) -> Result<String, String> {
+    let FileCopyArgs { path, workspace_id, destination_path } = args;
+    let source = resolve_input(state, &path, workspace_id.as_deref())?;
+    let destination = PathBuf::from(destination_path);
+    tokio::task::spawn_blocking({
+        let destination = destination.clone();
+        move || copy_file_to(&source, &destination)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok(destination.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

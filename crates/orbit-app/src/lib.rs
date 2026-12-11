@@ -12,6 +12,7 @@ pub mod static_server;
 
 use std::sync::Arc;
 
+use orbit_core::AgentAdapter;
 use orbit_provider_ccswitch::spawn_ccswitch_watcher;
 use serde_json::json;
 use tokio::runtime::Handle;
@@ -74,6 +75,7 @@ rpc_commands! {
         "agent_send_turn" => commands::agent_send_turn, commands::AgentSendTurnArgs;
         "agent_interrupt_turn" => commands::agent_interrupt_turn, commands::AgentInterruptTurnArgs;
         "agent_respond_approval" => commands::agent_respond_approval, commands::AgentRespondApprovalArgs;
+        "file_copy" => file_actions::file_copy, file_actions::FileCopyArgs;
         "request_route_list" => commands::request_route_list, commands::RequestRouteListArgs;
         "runtime_stop" => commands::runtime_stop, commands::RuntimeStopArgs;
         "diff_workspace_status" => commands::diff_workspace_status, commands::DiffWorkspaceStatusArgs;
@@ -104,6 +106,7 @@ rpc_commands! {
         "bot_channel_list" => bot::bot_channel_list;
         "bot_wechat_qr_cancel" => bot::bot_wechat_qr_cancel;
         "bot_bindings_list" => bot::bot_bindings_list;
+        "approval_list_pending" => commands::approval_list_pending;
     }
 }
 /// 启动全部后台服务：事件桥、Bot 监听与自动连接、任务结果回报、CC Switch 监听和静态服务。
@@ -148,6 +151,17 @@ pub async fn start_background_services(state: Arc<AppState>) {
             .await;
         state_for_static.emit("static_server:status_changed", &status);
     });
+}
+
+/// 停止后端持有的子进程和外围服务。调用方应先停止接收新的界面请求。
+pub async fn shutdown_background_services(state: &AppState) {
+    for runtime in state.runtime_pool.list().await {
+        if let Err(error) = state.codex_adapter.stop(&runtime.id).await {
+            tracing::warn!(runtime_id = %runtime.id, %error, "failed to stop runtime during shutdown");
+        }
+    }
+    state.bot_gateway.shutdown().await;
+    state.static_server.shutdown().await;
 }
 
 #[cfg(test)]
