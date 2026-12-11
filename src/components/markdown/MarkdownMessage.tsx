@@ -338,7 +338,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   return (
     <div
       className={cn(
-        "orbit-markdown min-w-0 text-[15px] leading-[1.8] tracking-normal",
+        "orbit-markdown min-w-0 text-[14px] leading-[1.8] tracking-normal",
         className,
       )}
     >

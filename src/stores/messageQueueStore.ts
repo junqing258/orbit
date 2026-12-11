@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { ipc } from "@/lib/ipc/client";
-import type { TaskStatus } from "@/lib/ipc/types";
+import type { TaskStatus, TurnAttachment } from "@/lib/ipc/types";
 import { useChatStore } from "./chatStore";
 import { useSessionStore } from "./sessionStore";
 
@@ -10,6 +10,8 @@ export interface QueuedMessage {
   providerId: string | null;
   model: string;
   reasoningEffort: string;
+  approvalPolicy?: string | null;
+  attachments?: TurnAttachment[];
 }
 export interface TaskStatusEvent {
   sessionId: string;
@@ -25,6 +27,7 @@ export interface TurnTiming {
 export interface Dispatch {
   id: string;
   prompt: string;
+  attachments?: TurnAttachment[];
   startedAt: number;
   existingMessageIds?: Record<string, true>;
   terminal?: TaskStatusEvent;
@@ -234,7 +237,9 @@ export const useMessageQueueStore = create<MessageQueueState>((set, get) => ({
 
   enqueue: (sessionId, input) => {
     const id = crypto.randomUUID();
-    if (!input.prompt.trim()) return id;
+    const trimmed = input.prompt.trim();
+    const attachments = input.attachments?.length ? input.attachments : undefined;
+    if (!trimmed && !attachments) return id;
     set((state) => ({
       paused:
         !state.queues[sessionId]?.length && sessionStatus(sessionId) === "idle"
@@ -244,7 +249,7 @@ export const useMessageQueueStore = create<MessageQueueState>((set, get) => ({
         ...state.queues,
         [sessionId]: [
           ...(state.queues[sessionId] ?? []),
-          { ...input, prompt: input.prompt.trim(), id },
+          { ...input, prompt: trimmed, ...(attachments ? { attachments } : {}), id },
         ],
       },
     }));
@@ -326,6 +331,7 @@ export const useMessageQueueStore = create<MessageQueueState>((set, get) => ({
         [sessionId]: {
           id: entry.id,
           prompt: entry.prompt,
+          attachments: entry.attachments,
           startedAt,
           existingMessageIds,
         },

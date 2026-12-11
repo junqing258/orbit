@@ -1,4 +1,4 @@
-import type { MessageItem } from "@/lib/ipc/types";
+import type { MessageItem, TurnAttachment } from "@/lib/ipc/types";
 import { reasoningText, textParts } from "@/lib/messageContent";
 
 export type TimelineRow =
@@ -31,6 +31,7 @@ export function isResponse(item: MessageItem): boolean {
 export interface PendingDispatchMessage {
   id: string;
   prompt: string;
+  attachments?: TurnAttachment[];
   startedAt: number;
   existingMessageIds?: Record<string, true>;
 }
@@ -127,7 +128,12 @@ export function buildSessionTimeline(params: {
         seq: Number.MAX_SAFE_INTEGER,
         role: "user",
         msgType: "text",
-        content: { text: dispatching.prompt },
+        content: {
+          text: dispatching.prompt,
+          ...(dispatching.attachments?.length
+            ? { attachments: dispatching.attachments }
+            : {}),
+        },
         createdAt,
       });
     }

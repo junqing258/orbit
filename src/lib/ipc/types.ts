@@ -16,6 +16,26 @@ export type RuntimeStatus =
   | "failed"
   | "stopped";
 export type ApprovalDecisionKind = "accept" | "accept_for_session" | "decline";
+export type ApprovalPolicy = "on-request" | "untrusted" | "never";
+export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
+
+export interface TurnAttachment {
+  path: string;
+  name: string;
+  kind: "image" | "file";
+}
+
+export interface SessionTokenUsage {
+  sessionId: string;
+  taskId: string;
+  usedTokens: number;
+  contextWindow: number | null;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+  totalTokens: number;
+}
 
 export interface InterruptTurnResult {
   outcome: "requested" | "already_stopped";

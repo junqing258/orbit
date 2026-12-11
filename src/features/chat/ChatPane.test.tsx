@@ -4,6 +4,7 @@ import { ipc } from "@/lib/ipc/client";
 import { useChatStore } from "@/stores/chatStore";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
+import { DEFAULT_APP_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import { ChatPane } from "./ChatPane";
@@ -109,7 +110,12 @@ describe("ChatPane integration", () => {
       ids: [],
       entities: {},
       pendingApprovals: [],
+      tokenUsageBySession: {},
       errorBanner: null,
+    });
+    useSettingsStore.setState({
+      settings: { ...DEFAULT_APP_SETTINGS },
+      loaded: true,
     });
   });
 
@@ -156,7 +162,7 @@ describe("ChatPane integration", () => {
     );
   });
 
-  it("renders inline approval card and dispatches approval decision", async () => {
+  it("renders approval panel fixed above the composer (outside message scroller) and dispatches decision", async () => {
     const respondSpy = vi
       .spyOn(ipc, "agentRespondApproval")
       .mockResolvedValue(undefined);
@@ -171,9 +177,19 @@ describe("ChatPane integration", () => {
       detail: {},
     });
 
-    render(<ChatPane />);
+    const { container } = render(<ChatPane />);
 
-    expect(screen.getByText(/权限审批请求/)).toBeInTheDocument();
+    const approvalRegion = screen.getByRole("region", { name: "权限审批请求" });
+    const textarea = screen.getByPlaceholderText("和 Codex 一起工作");
+    const scroller = container.querySelector("main .overflow-y-auto");
+    expect(scroller).not.toBeNull();
+    expect(scroller!.contains(approvalRegion)).toBe(false);
+    expect(
+      approvalRegion.compareDocumentPosition(textarea) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    expect(approvalRegion).toHaveTextContent(/权限审批请求/);
     expect(screen.getByText("cargo test --workspace")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /允许一次/ }));
@@ -181,7 +197,54 @@ describe("ChatPane integration", () => {
     await waitFor(() => {
       expect(respondSpy).toHaveBeenCalledWith("rt-1", "ap-42", "accept");
     });
-    expect(screen.queryByText(/权限审批请求/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "权限审批请求" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders multiple pending approvals as an ordered list above the composer", async () => {
+    const respondSpy = vi
+      .spyOn(ipc, "agentRespondApproval")
+      .mockResolvedValue(undefined);
+
+    useChatStore.getState().addApproval({
+      approvalId: "ap-1",
+      runtimeId: "rt-1",
+      sessionId: "sess-1",
+      taskId: "t-1",
+      kind: "item/fileChange/requestApproval",
+      summary: "edit src/App.tsx",
+      detail: {},
+    });
+    useChatStore.getState().addApproval({
+      approvalId: "ap-2",
+      runtimeId: "rt-1",
+      sessionId: "sess-1",
+      taskId: "t-1",
+      kind: "item/commandExecution/requestApproval",
+      summary: "pnpm test",
+      detail: {},
+    });
+
+    render(<ChatPane />);
+
+    const approvalRegion = screen.getByRole("region", { name: "权限审批请求" });
+    expect(approvalRegion).toHaveTextContent("权限审批请求 · 2");
+    const items = approvalRegion.querySelectorAll("ol > li");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("edit src/App.tsx");
+    expect(items[1]).toHaveTextContent("pnpm test");
+
+    // Respond to the second approval first and verify only the first remains
+    const acceptButtons = screen.getAllByRole("button", { name: /允许一次/ });
+    fireEvent.click(acceptButtons[1]);
+
+    await waitFor(() => {
+      expect(respondSpy).toHaveBeenCalledWith("rt-1", "ap-2", "accept");
+    });
+    expect(approvalRegion.querySelectorAll("ol > li")).toHaveLength(1);
+    expect(approvalRegion).toHaveTextContent("edit src/App.tsx");
+    expect(approvalRegion).not.toHaveTextContent("pnpm test");
   });
 
   it("restores the send button when stopping reports that the backend task is already gone", async () => {
@@ -198,10 +261,10 @@ describe("ChatPane integration", () => {
   it("shows an unavailable selected provider instead of labelling it as the default environment", () => {
     useProviderStore.setState({ defaultProviderId: "deleted-provider" });
     render(<ChatPane />);
-    expect(screen.getByTitle(/切换供应商/)).toHaveTextContent("供应商不可用");
+    expect(screen.getByTitle(/切换供应商、模型与推理强度/)).toHaveTextContent("供应商不可用");
   });
 
-  it("updates active model and model list when switching provider", async () => {
+  it("switches provider, model, and reasoning effort via unified split picker", async () => {
     vi.spyOn(ipc, "providerSetDefault").mockResolvedValue({
       codexPath: null,
       defaultProviderId: "ccswitch:p2",
@@ -214,22 +277,108 @@ describe("ChatPane integration", () => {
 
     render(<ChatPane />);
 
-    expect(screen.getByText("gpt-5.3-codex")).toBeInTheDocument();
+    const pickerTrigger = screen.getByTitle(/切换供应商、模型与推理强度/);
+    expect(pickerTrigger).toHaveTextContent("gpt-5.3-codex");
 
-    // Open provider popover and switch to DeepSeek
-    fireEvent.click(screen.getByTitle(/切换供应商/));
-    fireEvent.click(screen.getByText("DeepSeek"));
+    // Open unified picker and switch provider in left rail to DeepSeek
+    fireEvent.click(pickerTrigger);
+    fireEvent.click(screen.getByRole("tab", { name: "DeepSeek" }));
 
     await waitFor(() => {
-      expect(screen.getByText("deepseek-flash")).toBeInTheDocument();
+      expect(pickerTrigger).toHaveTextContent("DeepSeek V4 Flash");
     });
 
-    // Open model popover and verify DeepSeek's model catalog is shown instead of hardcoded OpenAI presets
-    fireEvent.click(screen.getByTitle(/切换模型与推理强度/));
-    expect(screen.getByText("DeepSeek V4 Flash")).toBeInTheDocument();
+    // Verify DeepSeek's model catalog is shown in right pane instead of hardcoded OpenAI presets
     expect(screen.getByText("deepseek-v4-pro")).toBeInTheDocument();
     expect(screen.getByText("DeepSeek V4 Pro")).toBeInTheDocument();
     expect(screen.queryByText("gpt-5.3-codex")).not.toBeInTheDocument();
+
+    // Select DeepSeek V4 Pro and adjust reasoning effort slider to High
+    fireEvent.click(screen.getByText("deepseek-v4-pro"));
+    fireEvent.click(screen.getByRole("radio", { name: /推理强度：高/ }));
+
+    expect(pickerTrigger).toHaveTextContent("DeepSeek V4 Pro");
+    expect(pickerTrigger).toHaveTextContent("高");
+  });
+
+  it("supports adding/removing file attachments, configuring approval policy, and showing context usage ring", async () => {
+    const sendSpy = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({
+      taskId: "t-att",
+      runtimeId: "rt-1",
+      userMessage: {
+        id: "m-att",
+        sessionId: "sess-1",
+        taskId: "t-att",
+        nativeItemId: null,
+        seq: 1,
+        role: "user",
+        msgType: "text",
+        content: {
+          text: "检查这个文件",
+          attachments: [
+            { path: "notes.md", name: "notes.md", kind: "file" },
+          ],
+        },
+        createdAt: Date.now(),
+      },
+    });
+
+    useChatStore.getState().updateTokenUsage({
+      sessionId: "sess-1",
+      taskId: "t-0",
+      usedTokens: 50_000,
+      contextWindow: 200_000,
+      inputTokens: 42_000,
+      cachedInputTokens: 12_000,
+      outputTokens: 8_000,
+      reasoningOutputTokens: 2_000,
+      totalTokens: 50_000,
+    });
+
+    render(<ChatPane />);
+
+    // Context usage ring reflects 25% (50K / 200K) and opens breakdown popover
+    const ringBtn = screen.getByRole("button", { name: "上下文容量：25%" });
+    fireEvent.click(ringBtn);
+    expect(screen.getByText("50.0K / 200K tokens")).toBeInTheDocument();
+    expect(screen.getByText("42.0K")).toBeInTheDocument();
+
+    // Approval policy picker updates settings store and passes approvalPolicy on send
+    fireEvent.click(screen.getByRole("button", { name: /审批权限设置/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /严格审批/ }));
+    expect(useSettingsStore.getState().settings.approvalPolicy).toBe("untrusted");
+
+    // Add two file attachments via file input and remove one
+    const fileInput = screen.getByLabelText("选择文件附件") as HTMLInputElement;
+    const f1 = new File(["hello"], "notes.md", { type: "text/markdown" });
+    const f2 = new File(["img"], "shot.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [f1, f2] } });
+
+    const chipBar = screen.getByLabelText("已选文件附件");
+    expect(chipBar).toHaveTextContent("notes.md");
+    expect(chipBar).toHaveTextContent("shot.png");
+
+    fireEvent.click(screen.getByRole("button", { name: "移除附件 shot.png" }));
+    expect(chipBar).not.toHaveTextContent("shot.png");
+
+    // Send prompt + remaining attachment
+    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), {
+      target: { value: "检查这个文件" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+
+    await waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "sess-1",
+          prompt: "检查这个文件",
+          approvalPolicy: "untrusted",
+          attachments: [
+            { path: "notes.md", name: "notes.md", kind: "file" },
+          ],
+        }),
+      );
+    });
   });
 
   it("offers a queue while running and lets users edit or remove messages before dispatch", async () => {

@@ -34,6 +34,20 @@ pub struct ApprovalRequestPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsagePayload {
+    pub session_id: String,
+    pub task_id: String,
+    pub used_tokens: u64,
+    pub context_window: Option<u64>,
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_output_tokens: u64,
+    pub total_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum AgentEvent {
     SessionTitleUpdated {
@@ -43,6 +57,7 @@ pub enum AgentEvent {
     StreamDelta(StreamDelta),
     ItemUpsert(MessageItem),
     ApprovalRequested(ApprovalRequestPayload),
+    TokenUsageUpdated(TokenUsagePayload),
     TaskStatusChanged {
         session_id: String,
         task_id: String,

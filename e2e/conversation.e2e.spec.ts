@@ -277,3 +277,183 @@ test("发送首条及后续消息时用户提问立即显示在思考状态上�
   await expect(page.getByRole("heading", { name: "诊断结果" })).toHaveCount(2);
   await expect(userBubbles).toHaveCount(2);
 });
+
+test("权限审批弹窗固定在输入框上方且多条以列表展示，不随会话列表滚动", async ({
+  page,
+}) => {
+  await installOrbitTauriE2E(page, { seedMessageCount: 60 });
+  await page.goto("/");
+  await expect(page.locator("[data-index]").first()).toBeVisible();
+
+  // Scroll conversation to the very top so any inline item at the bottom of the timeline would be off-screen
+  await page.evaluate(() => {
+    const scroller = document.querySelector("main .overflow-y-auto");
+    if (scroller) {
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll"));
+    }
+  });
+
+  // Emit two concurrent approval requests for the active session
+  await page.evaluate(() => {
+    const api = (
+      window as unknown as {
+        __ORBIT_E2E__: { emitEvent: (name: string, payload: unknown) => void };
+      }
+    ).__ORBIT_E2E__;
+    api.emitEvent("agent:approval_requested", {
+      approvalId: "ap-e2e-1",
+      runtimeId: "rt-e2e-1",
+      sessionId: "sess-initial",
+      taskId: "task-e2e-1",
+      kind: "item/fileChange/requestApproval",
+      summary: "modify src/features/chat/ChatPane.tsx",
+      detail: {},
+    });
+    api.emitEvent("agent:approval_requested", {
+      approvalId: "ap-e2e-2",
+      runtimeId: "rt-e2e-1",
+      sessionId: "sess-initial",
+      taskId: "task-e2e-1",
+      kind: "item/commandExecution/requestApproval",
+      summary: "pnpm test",
+      detail: {},
+    });
+  });
+
+  const approvalRegion = page.getByRole("region", { name: "权限审批请求" });
+  await expect(approvalRegion).toBeVisible();
+  await expect(approvalRegion).toContainText("权限审批请求 · 2");
+  await expect(approvalRegion.locator("ol > li")).toHaveCount(2);
+
+  // Verify the approval panel is outside the scrollable timeline, directly above the composer, and aligned in width
+  const layout = await page.evaluate(() => {
+    const scroller = document.querySelector("main .overflow-y-auto")!;
+    const approval = document.querySelector(
+      'section[aria-label="权限审批请求"]',
+    )!;
+    const composerCard = document
+      .querySelector('textarea[placeholder="和 Codex 一起工作"]')!
+      .closest(".rounded-\\[22px\\]")!;
+    const approvalBox = approval.getBoundingClientRect();
+    const composerBox = composerCard.getBoundingClientRect();
+    return {
+      insideScroller: scroller.contains(approval),
+      approvalBottom: approvalBox.bottom,
+      composerTop: composerBox.top,
+      leftDiff: Math.abs(approvalBox.left - composerBox.left),
+      widthDiff: Math.abs(approvalBox.width - composerBox.width),
+      inViewport:
+        approvalBox.top >= 0 && approvalBox.bottom <= window.innerHeight,
+    };
+  });
+
+  expect(layout.insideScroller).toBe(false);
+  expect(layout.inViewport).toBe(true);
+  expect(layout.approvalBottom).toBeLessThanOrEqual(layout.composerTop);
+  expect(layout.leftDiff).toBeLessThan(1);
+  expect(layout.widthDiff).toBeLessThan(1);
+
+  // Resolve items one by one
+  await approvalRegion.getByRole("button", { name: "允许一次" }).first().click();
+  await expect(approvalRegion.locator("ol > li")).toHaveCount(1);
+  await expect(approvalRegion).toContainText("pnpm test");
+
+  await approvalRegion.getByRole("button", { name: "拒绝" }).click();
+  await expect(approvalRegion).toBeHidden();
+});
+
+test("输入框支持文件附件、审批权限设置、供应商模型双栏选择与上下文容量进度环", async ({
+  page,
+}) => {
+  await installOrbitTauriE2E(page, {
+    nextPickedFiles: ["/Users/dev/orbit/README.md", "/Users/dev/orbit/ui.png"],
+  });
+  await page.goto("/");
+  await expect(page.getByText("初始研发会话").first()).toBeVisible();
+
+  // 1. Add file attachments via "+" button
+  await page.getByRole("button", { name: "添加文件附件" }).click();
+  const attachmentBar = page.getByLabel("已选文件附件");
+  await expect(attachmentBar).toContainText("README.md");
+  await expect(attachmentBar).toContainText("ui.png");
+  await page.getByRole("button", { name: "移除附件 ui.png" }).click();
+  await expect(attachmentBar).not.toContainText("ui.png");
+
+  // 2. Configure approval policy via shield icon
+  await page.getByRole("button", { name: /审批权限设置/ }).click();
+  await page.getByRole("radio", { name: /严格审批/ }).click();
+  await expect(
+    page.getByRole("button", { name: "审批权限设置：严格审批" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // 3. Switch provider, model, and effort via unified two-column picker
+  await page.getByTitle(/切换供应商、模型与推理强度/).click();
+  await page.getByRole("tab", { name: "Backup Relay" }).click();
+  await page.getByRole("button", { name: "gpt-5.4" }).click();
+  await page.getByRole("radio", { name: /推理强度：高/ }).click();
+  await expect(page.getByTitle(/切换供应商、模型与推理强度/)).toContainText(
+    "gpt-5.4",
+  );
+  await expect(page.getByTitle(/切换供应商、模型与推理强度/)).toContainText("高");
+  await page.keyboard.press("Escape");
+
+  // 4. Context capacity progress ring updates from live token usage event
+  await page.evaluate(() => {
+    const api = (
+      window as unknown as {
+        __ORBIT_E2E__: { emitEvent: (name: string, payload: unknown) => void };
+      }
+    ).__ORBIT_E2E__;
+    api.emitEvent("agent:token_usage_updated", {
+      sessionId: "sess-initial",
+      taskId: "t-usage",
+      usedTokens: 60000,
+      contextWindow: 200000,
+      inputTokens: 52000,
+      cachedInputTokens: 18000,
+      outputTokens: 8000,
+      reasoningOutputTokens: 1500,
+      totalTokens: 60000,
+    });
+  });
+
+  const ringBtn = page.getByRole("button", { name: "上下文容量：30%" });
+  await expect(ringBtn).toBeVisible();
+  await ringBtn.click();
+  await expect(page.getByText("60.0K / 200K tokens")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Send message with attachment and verify backend received attachments + approvalPolicy
+  await page.getByPlaceholder("和 Codex 一起工作").fill("请阅读附件");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "诊断结果" })).toBeVisible();
+  await expect(page.getByLabel("用户消息").first()).toContainText("README.md");
+
+  const sentInput = await page.evaluate(() => {
+    const api = (
+      window as unknown as {
+        __ORBIT_E2E__: {
+          getCommandLog: () => Array<{
+            cmd: string;
+            args: { input?: Record<string, unknown> };
+          }>;
+        };
+      }
+    ).__ORBIT_E2E__;
+    return api
+      .getCommandLog()
+      .find((entry) => entry.cmd === "agent_send_turn")?.args.input;
+  });
+
+  expect(sentInput).toMatchObject({
+    prompt: "请阅读附件",
+    model: "gpt-5.4",
+    reasoningEffort: "high",
+    approvalPolicy: "untrusted",
+    attachments: [
+      { path: "/Users/dev/orbit/README.md", name: "README.md", kind: "file" },
+    ],
+  });
+});

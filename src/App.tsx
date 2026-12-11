@@ -11,6 +11,7 @@ import { useChatStore } from "@/stores/chatStore";
 import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
@@ -31,9 +32,11 @@ export function App() {
     applyStreamBatch,
     upsertItem,
     addApproval,
+    updateTokenUsage,
     setError,
   } = useChatStore();
   const { loadProviders, applyRefreshed } = useProviderStore();
+  const { loadSettings } = useSettingsStore();
   const { theme, setTheme, rightPanelOpen, toggleRightPanel, setSettingsOpen, setRightPanelOpen, setRightPanelTab } =
     useUiStore();
 
@@ -59,6 +62,7 @@ export function App() {
   useEffect(() => {
     void loadWorkspaces();
     void loadProviders();
+    void loadSettings();
 
     const unlisteners: Array<() => void> = [];
     let disposed = false;
@@ -72,6 +76,7 @@ export function App() {
           addApproval(req);
           updateSessionStatus(req.sessionId, "waiting_approval");
         }),
+        ipc.onTokenUsageUpdated((usage) => updateTokenUsage(usage)),
         ipc.onTaskStatusChanged((event) => {
           void useMessageQueueStore.getState().handleTaskStatus(event);
         }),
@@ -93,9 +98,11 @@ export function App() {
   }, [
     loadWorkspaces,
     loadProviders,
+    loadSettings,
     applyStreamBatch,
     upsertItem,
     addApproval,
+    updateTokenUsage,
     updateSessionStatus,
     updateSessionTitle,
     applyRefreshed,

@@ -4,6 +4,7 @@ import { reasoningText } from "@/lib/messageContent";
 import type {
   ApprovalRequestPayload,
   MessageItem,
+  SessionTokenUsage,
   StreamDelta,
 } from "@/lib/ipc/types";
 
@@ -12,6 +13,7 @@ interface ChatState {
   ids: string[];
   entities: Record<string, MessageItem>;
   pendingApprovals: ApprovalRequestPayload[];
+  tokenUsageBySession: Record<string, SessionTokenUsage>;
   errorBanner: string | null;
 
   loadSessionMessages: (sessionId: string) => Promise<void>;
@@ -20,6 +22,7 @@ interface ChatState {
   upsertItem: (item: MessageItem) => void;
   addApproval: (req: ApprovalRequestPayload) => void;
   removeApproval: (approvalId: string) => void;
+  updateTokenUsage: (usage: SessionTokenUsage) => void;
   setError: (msg: string | null) => void;
 }
 
@@ -35,6 +38,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   ids: [],
   entities: {},
   pendingApprovals: [],
+  tokenUsageBySession: {},
   errorBanner: null,
 
   loadSessionMessages: async (sessionId) => {
@@ -147,6 +151,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
       pendingApprovals: state.pendingApprovals.filter(
         (a) => a.approvalId !== approvalId,
       ),
+    })),
+
+  updateTokenUsage: (usage) =>
+    set((state) => ({
+      tokenUsageBySession: {
+        ...state.tokenUsageBySession,
+        [usage.sessionId]: usage,
+      },
     })),
 
   setError: (msg) => set({ errorBanner: msg }),

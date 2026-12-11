@@ -5,35 +5,36 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  Check,
-  CheckCircle2,
+  FileText,
   FolderGit2,
-  FolderPlus,
   GitBranch,
+  Image as ImageIcon,
   Layers,
+  Paperclip,
   Plus,
-  RefreshCw,
-  Settings,
-  ShieldAlert,
   Square,
   Terminal,
+  X,
 } from "lucide-react";
 import { MarkdownMessage } from "@/components/markdown/MarkdownMessage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input, Textarea } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import { ipc } from "@/lib/ipc/client";
-import type { ApprovalDecisionKind, ProviderModel } from "@/lib/ipc/types";
+import { Textarea } from "@/components/ui/input";
+import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import type {
+  ApprovalDecisionKind,
+  ProviderModel,
+  TurnAttachment,
+} from "@/lib/ipc/types";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chatStore";
 import { useMessageQueueStore } from "@/stores/messageQueueStore";
+import { ApprovalPanel } from "./ApprovalPanel";
+import { ApprovalPolicyPicker } from "./ApprovalPolicyPicker";
 import { AssistantTurn } from "./AssistantTurn";
+import { ContextUsageRing } from "./ContextUsageRing";
 import { MessageQueue } from "./MessageQueue";
+import { ProviderModelPicker } from "./ProviderModelPicker";
 import {
   buildSessionTimeline,
   getMessageText,
@@ -43,7 +44,7 @@ import {
   useProviderStore,
 } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
-import { useUiStore } from "@/stores/uiStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 interface ChatPaneProps {
@@ -89,9 +90,33 @@ const DEFAULT_MODEL_PRESETS: ProviderModel[] = [
   { id: "o3", displayName: null, reasoningLevels: [] },
 ];
 
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
+
+function toTurnAttachment(path: string, fallbackName?: string): TurnAttachment {
+  const name =
+    path.split(/[/\\]/).filter(Boolean).pop() ?? fallbackName ?? path;
+  return {
+    path,
+    name,
+    kind: IMAGE_EXT_RE.test(name) ? "image" : "file",
+  };
+}
+
+function readMessageAttachments(
+  content: Record<string, unknown>,
+): TurnAttachment[] {
+  if (!Array.isArray(content.attachments)) return [];
+  return content.attachments.filter(
+    (item): item is TurnAttachment =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      typeof (item as TurnAttachment).path === "string" &&
+      typeof (item as TurnAttachment).name === "string",
+  );
+}
+
 export function ChatPane({ headerActions }: ChatPaneProps) {
-  const { workspaces, activeWorkspaceId, addWorkspaceFromDialog } =
-    useWorkspaceStore();
+  const { workspaces, activeWorkspaceId } = useWorkspaceStore();
   const {
     sessionsByWorkspace,
     activeSessionId,
@@ -103,6 +128,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     ids,
     entities,
     pendingApprovals,
+    tokenUsageBySession,
     errorBanner,
     removeApproval,
     setError,
@@ -115,7 +141,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     setDefaultProvider,
     fetchModelsForProvider,
   } = useProviderStore();
-  const { setSettingsOpen } = useUiStore();
+  const { settings } = useSettingsStore();
   const {
     dispatching,
     timings,
@@ -125,24 +151,22 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   } = useMessageQueueStore();
 
   const [prompt, setPrompt] = useState("");
+  const [attachments, setAttachments] = useState<TurnAttachment[]>([]);
   const [model, setModel] = useState("gpt-5.3-codex");
   const [effort, setEffort] = useState("medium");
   const [isComposing, setIsComposing] = useState(false);
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
   const [sending, setSending] = useState(false);
   const [composerHeight, setComposerHeight] = useState(148);
-  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
-  const [providerMenuOpen, setProviderMenuOpen] = useState(false);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastProviderSignatureRef = useRef<string | null>(null);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
   const activeProvider = providers.find((p) => p.id === defaultProviderId);
-  const providerLabel = activeProvider?.name ?? (defaultProviderId ? "供应商不可用" : "默认环境");
   const providerKey = getProviderModelsKey(defaultProviderId);
   const isLoadingModels = loadingModelsKey === providerKey;
 
@@ -249,11 +273,25 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     isRunning ||
     activeSession?.status === "waiting_approval" ||
     Boolean(activeDispatch);
+  const sessionMessages = useMemo(
+    () =>
+      ids
+        .map((id) => entities[id])
+        .filter(
+          (item): item is NonNullable<typeof item> =>
+            Boolean(item) &&
+            (!activeSessionId || item.sessionId === activeSessionId),
+        ),
+    [ids, entities, activeSessionId],
+  );
+  const activeSessionTokenUsage = activeSessionId
+    ? tokenUsageBySession[activeSessionId]
+    : undefined;
   const timeline = useMemo(
     () =>
       buildSessionTimeline({
         sessionId: activeSessionId,
-        messages: ids.map((id) => entities[id]).filter(Boolean),
+        messages: sessionMessages,
         dispatching: activeDispatch,
         timings,
         messageRowKeys,
@@ -261,8 +299,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
       }),
     [
       activeSessionId,
-      ids,
-      entities,
+      sessionMessages,
       activeDispatch,
       timings,
       messageRowKeys,
@@ -311,14 +348,14 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     }
   }, [activeSessionId]);
 
-  // Stick to bottom when streaming if user hasn't scrolled up
+  // Stick to bottom when streaming or composer overlay grows if user hasn't scrolled up
   useEffect(() => {
     if (!pinnedToBottom || timeline.length === 0) return;
     const el = scrollRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [timeline, entities, pinnedToBottom]);
+  }, [timeline, entities, pinnedToBottom, composerHeight]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -330,9 +367,58 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     setPinnedToBottom(distanceFromBottom < 48);
   };
 
+  const appendAttachments = (incoming: TurnAttachment[]) => {
+    if (!incoming.length) return;
+    setAttachments((prev) => {
+      const seen = new Set(prev.map((item) => item.path));
+      const added = incoming.filter((item) => !seen.has(item.path));
+      return added.length ? [...prev, ...added] : prev;
+    });
+  };
+
+  const handlePickAttachments = async () => {
+    if (isTauriRuntime()) {
+      try {
+        const picked = await ipc.pickFiles();
+        appendAttachments(picked.map((p) => toTurnAttachment(p)));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length > 0) {
+      appendAttachments(
+        files.map((file) => {
+          const filePath =
+            (file as File & { path?: string }).path || file.name;
+          return toTurnAttachment(filePath, file.name);
+        }),
+      );
+    }
+    e.target.value = "";
+  };
+
+  const handleRemoveAttachment = (path: string) => {
+    setAttachments((prev) => prev.filter((item) => item.path !== path));
+  };
+
+  const hasSendableInput = Boolean(prompt.trim()) || attachments.length > 0;
+
   const handleSend = async () => {
     const trimmed = prompt.trim();
-    if (!trimmed || sending || !activeWorkspaceId) return;
+    const currentAttachments = attachments;
+    if (
+      (!trimmed && currentAttachments.length === 0) ||
+      sending ||
+      !activeWorkspaceId
+    ) {
+      return;
+    }
     setSending(true);
     setError(null);
     try {
@@ -350,8 +436,13 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         providerId: defaultProviderId,
         model,
         reasoningEffort: effort,
+        approvalPolicy: settings.approvalPolicy,
+        ...(currentAttachments.length > 0
+          ? { attachments: currentAttachments }
+          : {}),
       });
       setPrompt("");
+      setAttachments([]);
       setPinnedToBottom(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -551,8 +642,43 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                   >
                     {row.kind === "user" ? (
                       <div className="flex justify-end" aria-label="用户消息">
-                        <div className="min-w-0 max-w-[90%] rounded-[24px] bg-surface-bubble px-5 py-3 text-ink sm:max-w-[85%]">
-                          <MarkdownMessage text={getMessageText(row.message)} variant="human" />
+                        <div className="min-w-0 max-w-[90%] space-y-2 rounded-[24px] bg-surface-bubble px-5 py-3 text-ink sm:max-w-[85%]">
+                          {(() => {
+                            const msgAttachments = readMessageAttachments(
+                              row.message.content,
+                            );
+                            const msgText = getMessageText(row.message);
+                            return (
+                              <>
+                                {msgAttachments.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {msgAttachments.map((att) => (
+                                      <span
+                                        key={att.path}
+                                        title={att.path}
+                                        className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full border border-hairline bg-canvas/80 px-2.5 py-0.5 text-[11.5px] text-charcoal"
+                                      >
+                                        {att.kind === "image" ? (
+                                          <ImageIcon className="h-3 w-3 shrink-0 text-steel" />
+                                        ) : (
+                                          <Paperclip className="h-3 w-3 shrink-0 text-steel" />
+                                        )}
+                                        <span className="truncate">
+                                          {att.name}
+                                        </span>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                {msgText && (
+                                  <MarkdownMessage
+                                    text={msgText}
+                                    variant="human"
+                                  />
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
                     ) : (
@@ -574,71 +700,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                   </div>
                 );
               })}
-            </div>
-          )}
-
-          {/* Inline Approval Cards inside timeline flow */}
-          {sessionApprovals.length > 0 && (
-            <div className="chat-content mt-4 space-y-3">
-              {sessionApprovals.map((req) => (
-                <div
-                  key={req.approvalId}
-                  className="space-y-3 rounded-[6px] border border-danger-border bg-card p-5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-ink">
-                      <ShieldAlert className="h-4 w-4 text-destructive" />
-                      <span>权限审批请求：{req.kind}</span>
-                    </div>
-                    <Badge variant="destructive">等待审批</Badge>
-                  </div>
-                  <pre className="overflow-x-auto rounded-[6px] border border-hairline bg-surface-code p-3 font-mono text-xs text-charcoal">
-                    {req.summary}
-                  </pre>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button
-                      size="sm"
-                      variant="default"
-                      onClick={() =>
-                        void handleApproval(
-                          req.runtimeId,
-                          req.approvalId,
-                          "accept",
-                        )
-                      }
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      允许一次
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        void handleApproval(
-                          req.runtimeId,
-                          req.approvalId,
-                          "accept_for_session",
-                        )
-                      }
-                    >
-                      本会话允许
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      onClick={() =>
-                        void handleApproval(
-                          req.runtimeId,
-                          req.approvalId,
-                          "decline",
-                        )
-                      }
-                    >
-                      拒绝
-                    </Button>
-                  </div>
-                </div>
-              ))}
             </div>
           )}
         </div>
@@ -672,11 +733,54 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         >
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-1/2 bottom-0 bg-surface-chat"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-surface-chat from-55% to-transparent"
           />
           <div className="chat-content relative">
             {activeSessionId && <MessageQueue key={activeSessionId} sessionId={activeSessionId} />}
+            <ApprovalPanel
+              approvals={sessionApprovals}
+              onRespond={handleApproval}
+            />
             <div className="pointer-events-auto rounded-[22px] border border-hairline bg-surface-input px-4 pt-3.5 pb-2.5 shadow-composer transition-colors duration-150 focus-within:border-ink/20">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                aria-label="选择文件附件"
+                onChange={handleFileInputChange}
+                className="hidden"
+              />
+
+              {attachments.length > 0 && (
+                <div
+                  aria-label="已选文件附件"
+                  className="mb-2 flex flex-wrap items-center gap-1.5"
+                >
+                  {attachments.map((att) => (
+                    <span
+                      key={att.path}
+                      title={att.path}
+                      className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full border border-hairline bg-soft-cloud py-1 pr-1.5 pl-2.5 text-[12px] text-ink"
+                    >
+                      {att.kind === "image" ? (
+                        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-steel" />
+                      ) : (
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-steel" />
+                      )}
+                      <span className="truncate">{att.name}</span>
+                      <button
+                        type="button"
+                        aria-label={`移除附件 ${att.name}`}
+                        onClick={() => handleRemoveAttachment(att.path)}
+                        className="flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel transition-colors hover:bg-canvas hover:text-ink"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <Textarea
                 ref={textareaRef}
                 rows={1}
@@ -696,242 +800,50 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                   }
                 }}
                 placeholder="和 Codex 一起工作"
-                className="min-h-[44px] border-0 bg-transparent px-1 py-0.5 text-[14.5px] leading-[1.55] tracking-[-0.01em] text-ink shadow-none placeholder:text-mute/75 focus-visible:border-0 focus-visible:ring-0"
+                className="min-h-[44px] border-0 bg-transparent px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-ink shadow-none placeholder:text-mute/75 focus-visible:border-0 focus-visible:ring-0"
               />
 
-              {/* Minimal Inline Control Bar — borderless triggers matching reference */}
+              {/* Inline Control Bar — layout aligned with reference screenshot */}
               <div className="mt-2 flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1">
-                  <Popover
-                    open={actionsMenuOpen}
-                    onOpenChange={setActionsMenuOpen}
+                  <button
+                    type="button"
+                    aria-label="添加文件附件"
+                    title="添加文件附件"
+                    onClick={() => void handlePickAttachments()}
+                    className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-graphite transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                   >
-                    <PopoverTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label="更多操作"
-                        title="快捷操作"
-                        className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                      >
-                        <Plus className="h-[18px] w-[18px] stroke-[1.75]" />
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent side="top" align="start" className="w-48">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionsMenuOpen(false);
-                          void addWorkspaceFromDialog();
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-xs text-ink transition-colors hover:bg-soft-cloud"
-                      >
-                        <FolderPlus className="h-3.5 w-3.5 text-graphite" />
-                        <span>添加本地项目</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionsMenuOpen(false);
-                          setSettingsOpen(true);
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-xs text-ink transition-colors hover:bg-soft-cloud"
-                      >
-                        <Settings className="h-3.5 w-3.5 text-graphite" />
-                        <span>供应商与偏好设置</span>
-                      </button>
-                    </PopoverContent>
-                  </Popover>
+                    <Plus className="h-[18px] w-[18px] stroke-[1.75]" />
+                  </button>
 
-                  <Popover
-                    open={providerMenuOpen}
-                    onOpenChange={setProviderMenuOpen}
-                  >
-                    <PopoverTrigger asChild>
-                      <button
-                        type="button"
-                        title="切换供应商（新会话立即生效，无需重启）"
-                        className="inline-flex h-8 max-w-[200px] cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13px] text-steel transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                      >
-                        <span className="truncate">
-                          {providerLabel}
-                        </span>
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent side="top" align="start" className="w-64">
-                      <div className="px-2.5 py-1.5 text-[11px] font-medium text-steel">
-                        选择模型供应商
-                      </div>
-                      <div className="max-h-60 space-y-0.5 overflow-y-auto">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void setDefaultProvider(null);
-                            setProviderMenuOpen(false);
-                          }}
-                          className={cn(
-                            "flex w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left text-xs transition-colors hover:bg-soft-cloud",
-                            !defaultProviderId
-                              ? "bg-soft-cloud font-medium text-ink"
-                              : "text-charcoal",
-                          )}
-                        >
-                          <span className="truncate">默认环境供应商</span>
-                          {!defaultProviderId && (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-ink" />
-                          )}
-                        </button>
-                        {providers.map((p) => {
-                          const selected = p.id === defaultProviderId;
-                          return (
-                            <button
-                              key={p.id}
-                              type="button"
-                              onClick={() => {
-                                void setDefaultProvider(p.id);
-                                setProviderMenuOpen(false);
-                              }}
-                              className={cn(
-                                "flex w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left text-xs transition-colors hover:bg-soft-cloud",
-                                selected
-                                  ? "bg-soft-cloud font-medium text-ink"
-                                  : "text-charcoal",
-                              )}
-                            >
-                              <div className="flex min-w-0 items-center gap-1.5">
-                                <span className="truncate">{p.name}</span>
-                                <Badge
-                                  variant="code"
-                                  className="shrink-0 px-1 py-0 text-[9.5px]"
-                                >
-                                  {p.source === "ccswitch" ? "CC" : "自定义"}
-                                </Badge>
-                              </div>
-                              {selected && (
-                                <Check className="h-3.5 w-3.5 shrink-0 text-ink" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </PopoverContent>
-                  </Popover>
+                  <ApprovalPolicyPicker onError={setError} />
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <Popover open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
-                    <PopoverTrigger asChild>
-                      <button
-                        type="button"
-                        title="切换模型与推理强度"
-                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13px] transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                      >
-                        <span className="max-w-[160px] truncate font-medium tracking-[-0.01em] text-ink">
-                          {model.trim() || "未指定模型"}
-                        </span>
-                        <span className="text-steel">{effortShort}</span>
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent
-                      side="top"
-                      align="end"
-                      className="w-72 space-y-3 p-3"
-                    >
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="truncate text-[11px] font-medium text-steel">
-                            模型 · {providerLabel}
-                          </div>
-                          <button
-                            type="button"
-                            title="刷新当前供应商模型列表"
-                            onClick={() =>
-                              void fetchModelsForProvider(
-                                defaultProviderId,
-                                true,
-                              )
-                            }
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-0.5 text-[10.5px] text-steel transition-colors hover:bg-soft-cloud hover:text-ink"
-                          >
-                            <RefreshCw
-                              className={cn(
-                                "h-3 w-3",
-                                isLoadingModels && "animate-spin",
-                              )}
-                            />
-                            <span>{isLoadingModels ? "同步中" : "刷新"}</span>
-                          </button>
-                        </div>
-                        <Input
-                          value={model}
-                          onChange={(e) => setModel(e.target.value)}
-                          placeholder="输入模型名称"
-                          className="h-8 rounded-[8px] px-3 font-mono text-xs"
-                        />
-                        <div className="max-h-48 space-y-0.5 overflow-y-auto pt-0.5">
-                          {availableModels.map((item) => {
-                            const selected = model === item.id;
-                            const hasDistinctDisplay =
-                              item.displayName && item.displayName !== item.id;
-                            return (
-                              <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => setModel(item.id)}
-                                className={cn(
-                                  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-soft-cloud",
-                                  selected
-                                    ? "bg-soft-cloud font-medium text-ink"
-                                    : "text-charcoal",
-                                )}
-                              >
-                                <div className="min-w-0">
-                                  <div className="truncate font-mono text-[11.5px]">
-                                    {item.id}
-                                  </div>
-                                  {hasDistinctDisplay && (
-                                    <div className="truncate text-[10.5px] text-steel">
-                                      {item.displayName}
-                                    </div>
-                                  )}
-                                </div>
-                                {selected && (
-                                  <Check className="h-3.5 w-3.5 shrink-0 text-ink" />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
+                  <ProviderModelPicker
+                    providers={providers}
+                    defaultProviderId={defaultProviderId}
+                    modelsByProvider={modelsByProvider}
+                    defaultModelPresets={DEFAULT_MODEL_PRESETS}
+                    isLoadingModels={isLoadingModels}
+                    model={model}
+                    effort={effort}
+                    effortOptions={effortOptions}
+                    effortShort={effortShort}
+                    onSelectProvider={(id) => void setDefaultProvider(id)}
+                    onSelectModel={setModel}
+                    onSelectEffort={setEffort}
+                    onRefreshModels={(id) =>
+                      void fetchModelsForProvider(id, true)
+                    }
+                  />
 
-                      <div className="space-y-1.5 border-t border-hairline pt-2.5">
-                        <div className="text-[11px] font-medium text-steel">
-                          推理强度
-                        </div>
-                        <div
-                          className="grid gap-1 rounded-full bg-soft-cloud p-1"
-                          style={{
-                            gridTemplateColumns: `repeat(${effortOptions.length}, minmax(0, 1fr))`,
-                          }}
-                        >
-                          {effortOptions.map((opt) => (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              onClick={() => setEffort(opt.value)}
-                              className={cn(
-                                "cursor-pointer rounded-full py-1.5 text-xs font-medium transition-all",
-                                effort === opt.value
-                                  ? "bg-canvas text-ink shadow-lift"
-                                  : "text-graphite hover:text-ink",
-                              )}
-                            >
-                              {opt.short}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </PopoverContent>
-                  </Popover>
+                  <ContextUsageRing
+                    model={model}
+                    messages={sessionMessages}
+                    draftText={prompt}
+                    usage={activeSessionTokenUsage}
+                  />
 
                   {isBusy && (
                     <Button
@@ -945,12 +857,12 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                       <Square className="h-3 w-3 rounded-[2px] fill-current" />
                     </Button>
                   )}
-                  {(!isBusy || Boolean(prompt.trim())) && (
+                  {(!isBusy || hasSendableInput) && (
                     <button
                       type="button"
                       aria-label={isBusy ? "加入队列" : "发送"}
                       title={isBusy ? "加入队列，当前回复结束后发送" : "发送"}
-                      disabled={!prompt.trim() || !activeWorkspaceId || sending}
+                      disabled={!hasSendableInput || !activeWorkspaceId || sending}
                       onClick={() => void handleSend()}
                       className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:opacity-85 active:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:bg-ink/20 disabled:text-canvas dark:disabled:bg-white/20 dark:disabled:text-black/75"
                     >

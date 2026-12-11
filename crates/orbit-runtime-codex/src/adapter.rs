@@ -10,7 +10,7 @@ use orbit_core::{
     redact_secrets, AgentAdapter, AgentCapabilities, AgentEvent, AgentType, ApprovalDecision,
     ApprovalDecisionKind, CreateSessionReq, MessageItem, NativeSessionInfo, NativeSessionSnapshot,
     OrbitError, Result, RuntimeHandle, RuntimeSpawnSpec, RuntimeStatus, SendTurnReq, StreamDelta,
-    StreamDeltaKind, TaskStatus, TurnStarted,
+    StreamDeltaKind, TaskStatus, TokenUsagePayload, TurnStarted,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -719,18 +719,33 @@ impl AgentAdapter for CodexAppServerAdapter {
                 history.pop_front();
             }
         }
+        let mut input_items: Vec<Value> = Vec::with_capacity(req.attachments.len() + 1);
+        if !req.prompt.is_empty() || req.attachments.is_empty() {
+            input_items.push(json!({ "type": "text", "text": req.prompt }));
+        }
+        for att in &req.attachments {
+            if att.kind == "image" {
+                input_items.push(json!({ "type": "localImage", "path": att.path }));
+            } else {
+                input_items.push(json!({
+                    "type": "mention",
+                    "name": att.name,
+                    "path": att.path,
+                }));
+            }
+        }
+        let mut turn_params = json!({
+            "threadId": req.native_session_id,
+            "input": input_items,
+            "model": req.model,
+            "effort": req.reasoning_effort,
+            "summary": "auto",
+        });
+        if let Some(policy) = req.approval_policy.as_deref() {
+            turn_params["approvalPolicy"] = json!(policy);
+        }
         let resp = self
-            .rpc_call(
-                &rt,
-                "turn/start",
-                json!({
-                    "threadId": req.native_session_id,
-                    "input": [{ "type": "text", "text": req.prompt }],
-                    "model": req.model,
-                    "effort": req.reasoning_effort,
-                    "summary": "auto",
-                }),
-            )
+            .rpc_call(&rt, "turn/start", turn_params)
             .await;
         let resp = match resp {
             Ok(response) => response,
@@ -908,6 +923,31 @@ async fn handle_incoming_rpc(
         "thread/name/updated" => {
             if let Some(title) = params.get("threadName").and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty()) {
                 let _ = events_tx.send(AgentEvent::SessionTitleUpdated { session_id, title: title.to_string() });
+            }
+        }
+        "thread/tokenUsage/updated" => {
+            if let Some(usage) = params.get("tokenUsage") {
+                let read_u64 = |v: Option<&Value>, key: &str| {
+                    v.and_then(|o| o.get(key)).and_then(Value::as_u64).unwrap_or(0)
+                };
+                let last = usage.get("last");
+                let total = usage.get("total");
+                let last_total = read_u64(last, "totalTokens");
+                let sum_total = read_u64(total, "totalTokens");
+                let active = if last_total > 0 { last } else { total };
+                let used_tokens = if last_total > 0 { last_total } else { sum_total };
+                let context_window = usage.get("modelContextWindow").and_then(Value::as_u64);
+                let _ = events_tx.send(AgentEvent::TokenUsageUpdated(TokenUsagePayload {
+                    session_id,
+                    task_id,
+                    used_tokens,
+                    context_window,
+                    input_tokens: read_u64(active, "inputTokens"),
+                    cached_input_tokens: read_u64(active, "cachedInputTokens"),
+                    output_tokens: read_u64(active, "outputTokens"),
+                    reasoning_output_tokens: read_u64(active, "reasoningOutputTokens"),
+                    total_tokens: sum_total,
+                }));
             }
         }
         "item/agentMessage/delta" | "item/plan/delta" => {

@@ -60,6 +60,19 @@ pub struct NativeSessionSnapshot {
     pub messages: Vec<MessageItem>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnAttachment {
+    pub path: String,
+    pub name: String,
+    #[serde(default = "default_attachment_kind")]
+    pub kind: String,
+}
+
+fn default_attachment_kind() -> String {
+    "file".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendTurnReq {
@@ -69,6 +82,10 @@ pub struct SendTurnReq {
     pub prompt: String,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub approval_policy: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<TurnAttachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

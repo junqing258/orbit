@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ListOrdered,
   LoaderCircle,
+  Paperclip,
   Pause,
   Pencil,
   Play,
@@ -122,9 +123,21 @@ export function MessageQueue({ sessionId }: { sessionId: string }) {
                   </div>
                 </form>
               ) : (
-                <p className="min-w-0 flex-1 self-center line-clamp-2 break-words leading-relaxed text-graphite [overflow-wrap:anywhere]">
-                  {message.prompt}
-                </p>
+                <div className="min-w-0 flex-1 self-center">
+                  {message.prompt && (
+                    <p className="line-clamp-2 break-words leading-relaxed text-graphite [overflow-wrap:anywhere]">
+                      {message.prompt}
+                    </p>
+                  )}
+                  {message.attachments && message.attachments.length > 0 && (
+                    <div className="mt-0.5 flex items-center gap-1 text-[11px] text-steel">
+                      <Paperclip className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {message.attachments.map((a) => a.name).join("、")}
+                      </span>
+                    </div>
+                  )}
+                </div>
               )}
               {!isEditing && (
                 <div className="flex shrink-0">

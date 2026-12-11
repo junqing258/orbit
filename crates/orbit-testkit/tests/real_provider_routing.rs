@@ -175,6 +175,8 @@ env_key = "OPENAI_API_KEY"
                     prompt: format!("Reply hello for {id}"),
                     model: Some("deepseek-flash".into()),
                     reasoning_effort: None,
+                    approval_policy: None,
+                    attachments: Vec::new(),
                 },
             )
             .await

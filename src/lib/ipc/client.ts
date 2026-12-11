@@ -16,9 +16,11 @@ import type {
   RequestRouteDiagnostic,
   Session,
   SessionTitleUpdate,
+  SessionTokenUsage,
   StreamDelta,
   StructuredFileDiff,
   TaskStatus,
+  TurnAttachment,
   WorkingTreeEntry,
   Workspace,
 } from "./types";
@@ -42,6 +44,14 @@ export const ipc = {
     if (!isTauriRuntime()) return null;
     const selected = await openDialog({ directory: true, multiple: false });
     return typeof selected === "string" ? selected : null;
+  },
+  pickFiles: async (): Promise<string[]> => {
+    if (!isTauriRuntime()) return [];
+    const selected = await openDialog({ directory: false, multiple: true });
+    if (Array.isArray(selected)) {
+      return selected.filter((item): item is string => typeof item === "string");
+    }
+    return typeof selected === "string" ? [selected] : [];
   },
 
   // Workspaces
@@ -87,6 +97,8 @@ export const ipc = {
     providerId?: string | null;
     model?: string | null;
     reasoningEffort?: string | null;
+    approvalPolicy?: string | null;
+    attachments?: TurnAttachment[];
   }) =>
     call<{ taskId: string; runtimeId: string; userMessage: MessageItem }>(
       "agent_send_turn",
@@ -135,6 +147,14 @@ export const ipc = {
   ): Promise<UnlistenFn> =>
     isTauriRuntime()
       ? listen<ApprovalRequestPayload>("agent:approval_requested", (e) =>
+          cb(e.payload),
+        )
+      : Promise.resolve(() => {}),
+  onTokenUsageUpdated: (
+    cb: (usage: SessionTokenUsage) => void,
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<SessionTokenUsage>("agent:token_usage_updated", (e) =>
           cb(e.payload),
         )
       : Promise.resolve(() => {}),

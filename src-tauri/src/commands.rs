@@ -6,7 +6,7 @@ use chrono::Utc;
 use orbit_core::{
     AgentAdapter, AgentType, AppSettings, ApprovalDecision, ApprovalDecisionKind, CreateSessionReq,
     MessageItem, OrbitError, Provider, ProviderModel, RuntimeInfo, RuntimePoolKey, RuntimeSpawnSpec,
-    RuntimeStatus, SendTurnReq, Session, SessionStatus, Task, TaskStatus, Workspace,
+    RuntimeStatus, SendTurnReq, Session, SessionStatus, Task, TaskStatus, TurnAttachment, Workspace,
 };
 use orbit_git::{
     compute_structured_diff, git_show_head_file, list_git_status, StructuredFileDiff,
@@ -305,6 +305,10 @@ pub struct SendTurnInput {
     pub provider_id: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub approval_policy: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<TurnAttachment>,
 }
 
 fn deserialize_turn_provider<'de, D>(
@@ -429,6 +433,9 @@ pub async fn agent_send_turn(
         .reasoning_effort
         .or(session.reasoning_effort.clone())
         .or(Some(settings.default_reasoning_effort.clone()));
+    let chosen_approval_policy = input
+        .approval_policy
+        .or(Some(settings.approval_policy.clone()));
 
     info!(
         session_id = %session.id, runtime_id = %runtime_id,
@@ -476,7 +483,7 @@ pub async fn agent_send_turn(
                                 session_id: session.id.clone(),
                                 cwd: workspace.root_path.clone(),
                                 model: chosen_model.clone(),
-                                approval_policy: Some(settings.approval_policy.clone()),
+                                approval_policy: chosen_approval_policy.clone(),
                                 sandbox_mode: Some(settings.sandbox_mode.clone()),
                             },
                         )
@@ -500,7 +507,7 @@ pub async fn agent_send_turn(
                     session_id: session.id.clone(),
                     cwd: workspace.root_path.clone(),
                     model: chosen_model.clone(),
-                    approval_policy: Some(settings.approval_policy.clone()),
+                    approval_policy: chosen_approval_policy.clone(),
                     sandbox_mode: Some(settings.sandbox_mode.clone()),
                 },
             )
@@ -541,6 +548,11 @@ pub async fn agent_send_turn(
         })
         .map_err(map_err)?;
 
+    let user_content = if input.attachments.is_empty() {
+        json!({ "text": input.prompt })
+    } else {
+        json!({ "text": input.prompt, "attachments": input.attachments })
+    };
     let user_message = state
         .db
         .append_message(
@@ -549,7 +561,7 @@ pub async fn agent_send_turn(
             None,
             "user",
             "text",
-            json!({ "text": input.prompt }),
+            user_content,
         )
         .map_err(map_err)?;
 
@@ -578,6 +590,8 @@ pub async fn agent_send_turn(
                 prompt: input.prompt.clone(),
                 model: chosen_model.clone(),
                 reasoning_effort: chosen_effort.clone(),
+                approval_policy: chosen_approval_policy.clone(),
+                attachments: input.attachments.clone(),
             },
         )
         .await;
@@ -597,7 +611,7 @@ pub async fn agent_send_turn(
                         session_id: session.id.clone(),
                         cwd: workspace.root_path.clone(),
                         model: chosen_model.clone(),
-                        approval_policy: Some(settings.approval_policy.clone()),
+                        approval_policy: chosen_approval_policy.clone(),
                         sandbox_mode: Some(settings.sandbox_mode.clone()),
                     },
                 )
@@ -624,6 +638,8 @@ pub async fn agent_send_turn(
                                 prompt: input.prompt,
                                 model: chosen_model,
                                 reasoning_effort: chosen_effort,
+                                approval_policy: chosen_approval_policy,
+                                attachments: input.attachments,
                             },
                         )
                         .await

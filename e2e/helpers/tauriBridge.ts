@@ -8,6 +8,8 @@ export interface E2ESeedOptions {
   seedMessageCount?: number;
   /** Directory returned when clicking "添加本地项目". */
   nextPickedDirectory?: string;
+  /** Files returned when clicking "+" to attach files. */
+  nextPickedFiles?: string[];
   /** Artificial latency (ms) before agent_send_turn resolves. */
   sendTurnDelayMs?: number;
 }
@@ -178,6 +180,10 @@ export async function installOrbitTauriE2E(
           return null;
         }
         case "plugin:dialog|open": {
+          const dialogOpts = (args.options as Record<string, unknown> | undefined) ?? args;
+          if (dialogOpts.directory === false) {
+            return opts.nextPickedFiles ?? ["/Users/dev/orbit/README.md", "/Users/dev/orbit/preview.png"];
+          }
           return opts.nextPickedDirectory ?? "/Users/dev/new-project";
         }
         case "workspace_list":
@@ -299,9 +305,14 @@ export async function installOrbitTauriE2E(
               setTimeout(resolve, opts.sendTurnDelayMs),
             );
           }
-          const input = args.input as Record<string, string>;
+          const input = args.input as {
+            sessionId: string;
+            prompt: string;
+            attachments?: Array<{ path: string; name: string; kind: string }>;
+          };
           const sessionId = input.sessionId;
           const prompt = input.prompt;
+          const attachments = input.attachments ?? [];
           const taskId = `task-${idSeq++}`;
           activeTaskIds[sessionId] = taskId;
           const itemId = `assistant-item-${idSeq++}`;
@@ -315,7 +326,10 @@ export async function installOrbitTauriE2E(
             seq: list.length + 1,
             role: "user",
             msgType: "text",
-            content: { text: prompt },
+            content:
+              attachments.length > 0
+                ? { text: prompt, attachments }
+                : { text: prompt },
             createdAt: Date.now(),
           };
           list.push(userMessage);

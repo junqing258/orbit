@@ -67,6 +67,8 @@ async fn codex_binary_detection_and_streaming_turn() {
                 prompt: "say hello".into(),
                 model: Some("gpt-5.3-codex".into()),
                 reasoning_effort: Some("medium".into()),
+                approval_policy: None,
+                attachments: Vec::new(),
             },
         )
         .await
@@ -136,6 +138,8 @@ async fn codex_approval_request_and_decision_roundtrip() {
                 prompt: "[APPROVAL] clean cache".into(),
                 model: None,
                 reasoning_effort: None,
+                approval_policy: None,
+                attachments: Vec::new(),
             },
         )
         .await
@@ -214,6 +218,8 @@ async fn codex_interrupt_slow_turn() {
                 prompt: "[SLOW] stream lots of chunks".into(),
                 model: None,
                 reasoning_effort: None,
+                approval_policy: None,
+                attachments: Vec::new(),
             },
         )
         .await
@@ -300,6 +306,8 @@ async fn multi_runtime_provider_isolation_and_crash_containment() {
                 prompt: "[ENV]".into(),
                 model: None,
                 reasoning_effort: None,
+                approval_policy: None,
+                attachments: Vec::new(),
             },
         )
         .await
@@ -314,6 +322,8 @@ async fn multi_runtime_provider_isolation_and_crash_containment() {
                 prompt: "[ENV]".into(),
                 model: None,
                 reasoning_effort: None,
+                approval_policy: None,
+                attachments: Vec::new(),
             },
         )
         .await
@@ -349,6 +359,8 @@ async fn multi_runtime_provider_isolation_and_crash_containment() {
                 prompt: "[CRASH]".into(),
                 model: None,
                 reasoning_effort: None,
+                approval_policy: None,
+                attachments: Vec::new(),
             },
         )
         .await
@@ -380,6 +392,8 @@ async fn multi_runtime_provider_isolation_and_crash_containment() {
                 prompt: "still alive".into(),
                 model: None,
                 reasoning_effort: None,
+                approval_policy: None,
+                attachments: Vec::new(),
             },
         )
         .await;

@@ -8,10 +8,10 @@ pub mod runtime_pool;
 pub use adapter::{
     AgentAdapter, AgentCapabilities, ApprovalDecision, ApprovalDecisionKind, CreateSessionReq,
     NativeSessionInfo, NativeSessionSnapshot, RuntimeHandle, RuntimeSpawnSpec, SendTurnReq,
-    TurnStarted,
+    TurnAttachment, TurnStarted,
 };
 pub use error::{OrbitError, Result};
-pub use events::{AgentEvent, StreamDelta, StreamDeltaKind};
+pub use events::{AgentEvent, StreamDelta, StreamDeltaKind, TokenUsagePayload};
 pub use models::*;
 pub use redaction::redact_secrets;
 pub use runtime_pool::{RuntimePool, RuntimePoolKey};

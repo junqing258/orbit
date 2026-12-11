@@ -158,6 +158,21 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                         .update_session_status(&req.session_id, SessionStatus::WaitingApproval);
                     let _ = app.emit("agent:approval_requested", &req);
                 }
+                AgentEvent::TokenUsageUpdated(mut usage) => {
+                    if let Some(orbit_sid) = state
+                        .native_to_orbit_session
+                        .read()
+                        .await
+                        .get(&usage.session_id)
+                        .cloned()
+                    {
+                        usage.session_id = orbit_sid;
+                    }
+                    if let Some(active) = state.active_tasks_by_session.read().await.get(&usage.session_id) {
+                        usage.task_id = active.task_id.clone();
+                    }
+                    let _ = app.emit("agent:token_usage_updated", &usage);
+                }
                 AgentEvent::TaskStatusChanged {
                     mut session_id,
                     mut task_id,
