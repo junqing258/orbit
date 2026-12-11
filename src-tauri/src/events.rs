@@ -43,13 +43,13 @@ mod tests {
     }
 }
 
-/// Subscribes to `CodexAppServerAdapter` events, translates native IDs to Orbit session IDs,
-/// coalesces streaming text deltas into 24ms batches, and emits lightweight Tauri events.
+/// 订阅 `CodexAppServerAdapter` 的事件，把原生 ID 转换为 Orbit 会话 ID，
+/// 将流式文本增量合并为 24ms 一批，并发送轻量的 Tauri 事件。
 pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
     let mut rx = state.codex_adapter.subscribe_events();
     let (delta_tx, mut delta_rx) = mpsc::channel::<StreamDelta>(2048);
 
-    // 24ms streaming delta coalescer to keep WebView IPC overhead tiny.
+    // 以 24ms 为窗口合并流式增量，尽量降低 WebView IPC 开销。
     let app_for_batch = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut buffer: Vec<StreamDelta> = Vec::with_capacity(64);
@@ -122,7 +122,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     {
                         item.session_id = orbit_sid;
                     }
-                    // Translate Codex native turnId to Orbit's local task_id (FK -> tasks.id).
+                    // 把 Codex 原生的 turnId 转换为 Orbit 本地的 task_id（外键 -> tasks.id）。
                     let orbit_task_id = state
                         .active_tasks_by_session
                         .read()

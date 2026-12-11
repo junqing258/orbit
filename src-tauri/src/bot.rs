@@ -228,8 +228,8 @@ async fn build_channel_view(state: &AppState, channel: BotChannelRecord) -> BotC
     }
 }
 
-/// Spawns the background listener that reacts to normalized Orbit events
-/// (approvals, task completions, failures) and relays updates back to WeChat.
+/// 启动后台监听器，响应归一化后的 Orbit 事件
+/// （审批、任务完成、任务失败），并把更新转发回微信。
 pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
     let mut rx = state.orbit_events_tx.subscribe();
     tauri::async_runtime::spawn(async move {
@@ -279,8 +279,8 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                             .map(|w| w.name)
                             .unwrap_or_else(|| "当前项目".into());
 
-                        // Track this desktop-originated task so completion/failure/approval
-                        // updates are relayed to WeChat identically to Bot-originated turns.
+                        // 记录这个由桌面端发起的任务，使它的完成/失败/审批更新
+                        // 能像 Bot 发起的轮次一样被转发到微信。
                         state.bot_gateway.active_bot_tasks.write().await.insert(
                             session_id.clone(),
                             ActiveBotTask {
@@ -387,8 +387,8 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                         }
                     };
 
-                    // Fallback: if a fast desktop turn on a Bot-bound session completed before
-                    // UserTurnStarted was processed, still relay the final result to WeChat.
+                    // 兜底：如果已绑定 Bot 的会话上有一个较快的桌面端轮次在
+                    // UserTurnStarted 被处理之前就已完成，仍要把最终结果转发到微信。
                     let active = match active {
                         Some(a) => Some(a),
                         None => state
@@ -466,7 +466,7 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                             let mut body = extract_task_reply_text(&messages, &task_id)
                                 .unwrap_or_else(|| "✅ 任务已完成（无文本输出）。".to_string());
 
-                            // Append concise git working tree summary if workspace has changes.
+                            // 如果工作区有变更，在回复末尾追加简要的 git 工作区摘要。
                             if let Ok(Some(ws)) = state.db.get_workspace(&active.workspace_id) {
                                 if let Ok(entries) = list_git_status(Path::new(&ws.root_path)).await {
                                     if !entries.is_empty() {
@@ -478,7 +478,7 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                                 }
                             }
 
-                            // Append newly published static preview links if enabled.
+                            // 如果已启用，在回复末尾追加新发布的静态预览链接。
                             let include_preview = state
                                 .db
                                 .get_bot_channel(&active.channel_id)
@@ -526,7 +526,7 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                     )
                     .await;
 
-                    // Drain next queued WeChat prompt on clean completion.
+                    // 任务正常完成后，取出队列中的下一条微信提示词继续发送。
                     if matches!(status, TaskStatus::Completed) {
                         let next_item = {
                             let mut queues = state.bot_gateway.queued_prompts.write().await;
@@ -571,7 +571,7 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
     });
 }
 
-/// Auto-connects enabled bot channels on desktop startup.
+/// 桌面端启动时自动连接已启用的 Bot 渠道。
 pub fn spawn_auto_connect_bots(app: AppHandle, state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
         let _ = ensure_default_wechat_channel(&state.db);
@@ -629,7 +629,7 @@ async fn start_channel_loop(
     let token = resolve_channel_token(&state, &channel)
         .ok_or_else(|| "尚未完成微信扫码绑定，请先扫码登录".to_string())?;
 
-    // Stop any previous poller for this channel.
+    // 停止该渠道先前的轮询任务。
     if let Some(prev) = state.bot_gateway.poll_tasks.lock().await.remove(channel_id) {
         prev.abort();
     }
@@ -754,7 +754,7 @@ fn is_peer_allowed(channel: &BotChannelRecord, peer_id: &str) -> bool {
     if let Some(owner) = channel.owner_peer_id.as_deref().filter(|s| !s.is_empty()) {
         return owner == peer_id;
     }
-    // If no whitelist or owner was recorded by the server, fail closed unless explicitly configured.
+    // 如果服务端没有记录白名单或所有者，则默认拒绝，除非已显式配置。
     false
 }
 
@@ -767,7 +767,7 @@ async fn handle_inbound_message(
         return;
     };
 
-    // Atomic dedup by external_msg_id.
+    // 按 external_msg_id 原子去重。
     let is_new = state
         .db
         .record_bot_message_log(
@@ -808,7 +808,7 @@ async fn handle_inbound_message(
         return;
     }
 
-    // Refresh latest context_token immediately if a binding already exists.
+    // 如果绑定已存在，立即刷新为最新的 context_token。
     if let Some(ctx) = msg.context_token.as_deref() {
         let _ = state
             .db
@@ -1349,9 +1349,9 @@ async fn dispatch_prompt_to_session(
         None => return,
     };
 
-    // If the bound session already has a Codex thread created under a different provider,
-    // rotate cleanly to a fresh Bot session so Codex does not reject provider changes or
-    // route through a stale provider/model pair.
+    // 如果已绑定的会话中已存在由其他供应商创建的 Codex 线程，
+    // 则干净地切换到一个全新的 Bot 会话，避免 Codex 拒绝供应商变更，
+    // 或继续通过过期的供应商/模型组合进行路由。
     let session_provider_mismatch = session.native_session_id.is_some()
         && session.provider_id.as_deref().unwrap_or("default") != route.provider_id.as_str();
     if session_provider_mismatch {
@@ -1408,8 +1408,8 @@ async fn dispatch_prompt_to_session(
         .map(|s| s.slug)
         .collect();
 
-    // Register active bot task BEFORE send_turn so a fast turn that completes before
-    // send_turn's RPC returns still relays its reply to WeChat.
+    // 必须在 send_turn 之前登记活跃的 Bot 任务，
+    // 这样即使某个较快的轮次在 send_turn 的 RPC 返回前就已完成，它的回复仍能转发到微信。
     state.bot_gateway.active_bot_tasks.write().await.insert(
         active_session_id.clone(),
         ActiveBotTask {
@@ -2226,7 +2226,7 @@ async fn send_text_with_ctx(
     res
 }
 
-// ---- Tauri Commands ----
+// ---- Tauri 命令 ----
 
 #[tauri::command]
 pub async fn bot_channel_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<BotChannelView>> {
@@ -2258,7 +2258,7 @@ pub async fn bot_wechat_qr_start(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(settings.base_url);
 
-    // Abort any previous QR login poll task.
+    // 中止先前扫码登录的轮询任务。
     if let Some((_, prev)) = state.bot_gateway.qr_login_task.lock().await.take() {
         prev.abort();
     }

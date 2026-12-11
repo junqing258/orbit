@@ -43,7 +43,7 @@ pub struct WorkspaceFileEntry {
     pub rel_path: String,
     pub full_path: String,
     pub name: String,
-    /// `"file" | "image" | "directory"`
+    /// 类型：`"file" | "image" | "directory"`
     pub kind: String,
 }
 
@@ -53,12 +53,12 @@ pub struct CustomSlashCommand {
     pub name: String,
     pub description: String,
     pub argument_hint: Option<String>,
-    /// `"prompt" | "skill"`
+    /// 类型：`"prompt" | "skill"`
     pub kind: String,
-    /// `"project_prompt" | "user_prompt" | "project_skill" | "user_skill"`
+    /// 来源：`"project_prompt" | "user_prompt" | "project_skill" | "user_skill"`
     pub source: String,
     pub path: String,
-    /// Prompt template body for `kind == "prompt"`, `None` for skills.
+    /// `kind == "prompt"` 时为提示词模板正文；技能（skill）则为 `None`。
     pub body: Option<String>,
 }
 

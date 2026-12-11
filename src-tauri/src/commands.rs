@@ -56,7 +56,7 @@ pub fn file_open(
     app.opener().open_path(resolved.to_string_lossy().into_owned(), None::<&str>).map_err(map_err)
 }
 
-// ---- Workspaces ----
+// ---- 项目 ----
 
 #[tauri::command]
 pub fn workspace_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<Workspace>> {
@@ -102,7 +102,7 @@ pub fn workspace_remove(state: State<'_, Arc<AppState>>, id: String) -> CmdResul
     state.db.remove_workspace(&id).map_err(map_err)
 }
 
-// ---- Sessions ----
+// ---- 会话 ----
 
 #[tauri::command]
 pub fn session_list(
@@ -203,7 +203,7 @@ pub struct SuggestionContext {
     text: String,
 }
 
-/// A tool-free Responses request: never starts an agent turn or mutates the conversation.
+/// 一次不使用工具的 Responses 请求：不会启动 Agent 轮次，也不会修改会话内容。
 #[tauri::command]
 pub async fn session_suggest_next_step(
     state: State<'_, Arc<AppState>>,
@@ -220,7 +220,7 @@ pub async fn session_suggest_next_step(
     };
     let provider_id = session.provider_id.as_deref().unwrap_or("default");
     let config = state.resolve_runtime_provider(provider_id).await.map_err(map_err)?;
-    // The default Codex login is owned by the CLI; do not read or repurpose its OAuth tokens.
+    // 默认的 Codex 登录状态由 CLI 管理；不要读取或挪用它的 OAuth 令牌。
     let Some(base_url) = config.base_url else { return Ok(None) };
     let context: Vec<_> = context.into_iter().rev().take(12).collect::<Vec<_>>()
         .into_iter().rev().map(|item| json!({
@@ -277,7 +277,7 @@ mod next_step_tests {
     }
 }
 
-// ---- Providers & CC Switch ----
+// ---- 供应商与 CC Switch ----
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -395,7 +395,7 @@ pub async fn provider_list_models(
         }
     }
 
-    // Attempt live `/models` discovery and merge any extra models behind configured catalog items.
+    // 尝试通过 `/models` 接口实时发现模型，并把配置目录之外的模型追加到其后合并进来。
     let remote = fetch_provider_models(&provider.base_url, secret.as_deref()).await;
     for rm in remote {
         if let Some(existing) = models.iter_mut().find(|m| m.id == rm.id) {
@@ -422,7 +422,7 @@ pub async fn provider_list_models(
     Ok(models)
 }
 
-// ---- Agent Runtime Execution ----
+// ---- Agent 运行时执行 ----
 
 #[tauri::command]
 pub async fn agent_send_turn(
@@ -496,7 +496,7 @@ pub async fn workspace_git_branch(
     Ok(output.status.success().then(|| format!("{} (detached)", String::from_utf8_lossy(&output.stdout).trim())))
 }
 
-// ---- Git & Diff ----
+// ---- Git 与差异对比 ----
 
 #[tauri::command]
 pub async fn diff_workspace_status(
@@ -535,7 +535,7 @@ pub async fn diff_get_file_hunks(
     Ok(compute_structured_diff(&rel_path, &old_text, &new_text))
 }
 
-// ---- Settings & Diagnostics ----
+// ---- 设置与诊断 ----
 
 #[tauri::command]
 pub fn settings_get(state: State<'_, Arc<AppState>>) -> CmdResult<AppSettings> {

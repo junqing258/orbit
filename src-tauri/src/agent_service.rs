@@ -26,7 +26,7 @@ fn map_err<E: std::fmt::Display>(e: E) -> String {
 pub struct SendTurnInput {
     pub session_id: String,
     pub prompt: String,
-    /// Missing inherits preferences; explicit null selects the CLI's default environment.
+    /// 缺省时沿用偏好设置；显式传 null 则使用 CLI 的默认环境。
     #[serde(default, deserialize_with = "deserialize_turn_provider")]
     pub provider_id: Option<String>,
     pub model: Option<String>,
@@ -70,7 +70,7 @@ pub struct InterruptTurnOutput {
     pub task_id: Option<String>,
 }
 
-/// Create a native Codex fork and atomically cache only the selected turn's history.
+/// 创建原生的 Codex 分支，并原子地仅缓存所选轮次及之前的历史记录。
 pub async fn fork_session(
     state: &Arc<AppState>, session_id: &str, message_id: &str,
 ) -> ServiceResult<orbit_core::Session> {
@@ -115,7 +115,7 @@ pub async fn fork_session(
     Ok(fork)
 }
 
-/// Core turn orchestration shared by both Desktop UI Tauri commands and the external IM Bot gateway.
+/// 轮次编排的核心逻辑，由桌面端的 Tauri 命令和外部 IM Bot 网关共用。
 pub async fn send_turn(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -528,8 +528,8 @@ pub async fn send_turn(
     let _ = state
         .db
         .update_task_native_turn_id(&task_id, &turn.native_turn_id);
-    // A fast turn may have completed and been removed by the event bridge already.
-    // Do not resurrect it when turn/start's response resolves afterward.
+    // 执行较快的轮次可能已经完成，并已被事件桥接移除。
+    // 在 turn/start 的响应稍后返回时，不要把它重新标记为活跃任务。
     if let Some(active) = state
         .active_tasks_by_session
         .write()
