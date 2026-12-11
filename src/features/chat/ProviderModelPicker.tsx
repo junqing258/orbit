@@ -5,9 +5,9 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  Terminal,
   X,
 } from "lucide-react";
+import { ProviderGlyph } from "@/components/ProviderIcon";
 import { Badge } from "@/components/ui/badge";
 import {
   Popover,
@@ -38,88 +38,6 @@ interface ProviderModelPickerProps {
   onSelectModel: (modelId: string) => void;
   onSelectEffort: (effort: string) => void;
   onRefreshModels: (providerId: string | null) => Promise<unknown> | void;
-}
-
-const PROVIDER_PALETTE = [
-  "bg-[#e8f0fe] text-[#1a56db] dark:bg-[#1e3a5f] dark:text-[#93c5fd]",
-  "bg-[#fce8e6] text-[#c93b00] dark:bg-[#4a2018] dark:text-[#fda4af]",
-  "bg-[#e6f4ea] text-[#137333] dark:bg-[#163b28] dark:text-[#86efac]",
-  "bg-[#f3e8fd] text-[#7e22ce] dark:bg-[#351c4d] dark:text-[#d8b4fe]",
-  "bg-[#fef3c7] text-[#b45309] dark:bg-[#453112] dark:text-[#fcd34d]",
-] as const;
-
-function providerTone(provider: Provider): string {
-  const hay = `${provider.name} ${provider.baseUrl}`.toLowerCase();
-  if (hay.includes("deepseek")) return PROVIDER_PALETTE[0];
-  if (hay.includes("anthropic") || hay.includes("claude")) return PROVIDER_PALETTE[1];
-  if (hay.includes("openai")) return PROVIDER_PALETTE[2];
-  if (hay.includes("openrouter")) return PROVIDER_PALETTE[3];
-  if (hay.includes("gemini") || hay.includes("google")) return PROVIDER_PALETTE[0];
-  let hash = 0;
-  for (let i = 0; i < provider.id.length; i++) {
-    hash = (hash * 31 + provider.id.charCodeAt(i)) >>> 0;
-  }
-  return PROVIDER_PALETTE[hash % PROVIDER_PALETTE.length];
-}
-
-function providerMonogram(name: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return "P";
-  const words = trimmed.split(/[\s\-_/]+/).filter(Boolean);
-  if (words.length >= 2 && /^[a-z0-9]/i.test(words[0]) && /^[a-z0-9]/i.test(words[1])) {
-    return `${words[0][0]}${words[1][0]}`.toUpperCase();
-  }
-  return trimmed.slice(0, /^[a-z0-9]{2}/i.test(trimmed) ? 2 : 1).toUpperCase();
-}
-
-function ProviderGlyph({
-  provider,
-  unavailable,
-  size = "sm",
-}: {
-  provider?: Provider;
-  unavailable?: boolean;
-  size?: "sm" | "md";
-}) {
-  const box = size === "md" ? "h-6 w-6 text-[10.5px]" : "h-4.5 w-4.5 text-[9.5px]";
-  if (unavailable) {
-    return (
-      <span
-        aria-hidden="true"
-        className={cn(
-          "inline-flex shrink-0 items-center justify-center rounded-[6px] bg-danger-soft font-semibold text-destructive",
-          box,
-        )}
-      >
-        !
-      </span>
-    );
-  }
-  if (!provider) {
-    return (
-      <span
-        aria-hidden="true"
-        className={cn(
-          "inline-flex shrink-0 items-center justify-center rounded-[6px] bg-soft-cloud text-ink",
-          box,
-        )}
-      >
-        <Terminal className={size === "md" ? "h-3.5 w-3.5" : "h-3 w-3"} />
-      </span>
-    );
-  }
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-[6px] font-semibold tracking-tight",
-        box,
-        providerTone(provider),
-      )}
-    >
-      {providerMonogram(provider.name)}
-    </span>
-  );
 }
 
 function resolveModelsForProvider(

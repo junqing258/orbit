@@ -161,6 +161,10 @@ pub struct Provider {
     pub default_model: Option<String>,
     #[serde(default)]
     pub models: Vec<ProviderModel>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub icon_color: Option<String>,
     pub config_version: String,
     pub enabled: bool,
     pub updated_at: i64,

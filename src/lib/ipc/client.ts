@@ -40,6 +40,10 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 export const ipc = {
+  fileOpen: (path: string, workspaceId: string | null) =>
+    call<void>("file_open", { path, workspaceId }),
+  fileAction: (path: string, workspaceId: string | null, action: "resolve_path" | "read_text" | "save_as" | "reveal" | "vscode" | "choose_app") =>
+    call<string | null>("file_action", { path, workspaceId, action }),
   pickDirectory: async (): Promise<string | null> => {
     if (!isTauriRuntime()) return null;
     const selected = await openDialog({ directory: true, multiple: false });

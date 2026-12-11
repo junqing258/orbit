@@ -174,6 +174,8 @@ mod routing_tests {
                     has_credential: true,
                     default_model: Some("deepseek-flash".into()),
                     models: vec![],
+                    icon: None,
+                    icon_color: None,
                     config_version: "snapshot-v1".into(),
                     enabled,
                     updated_at: 0,

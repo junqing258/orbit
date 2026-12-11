@@ -602,6 +602,8 @@ impl OrbitDb {
                     credential_ref,
                     default_model,
                     models,
+                    icon: None,
+                    icon_color: None,
                     config_version: row.get(7)?,
                     enabled: row.get::<_, i32>(8)? != 0,
                     updated_at: row.get(9)?,

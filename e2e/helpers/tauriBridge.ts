@@ -93,6 +93,8 @@ export async function installOrbitTauriE2E(
         credentialRef: "ccswitch:readonly:openrouter",
         hasCredential: true,
         defaultModel: "gpt-5.3-codex",
+        icon: "openrouter",
+        iconColor: "#6566F1",
         configVersion: "v1a2b3c",
         enabled: true,
         updatedAt: now,
@@ -161,6 +163,13 @@ export async function installOrbitTauriE2E(
       commandLog.push({ cmd, args });
 
       switch (cmd) {
+        case "plugin:opener|open_url":
+        case "file_open":
+          return null;
+        case "file_action":
+          if (args.action === "resolve_path") return String(args.path).startsWith("/") ? args.path : `/Users/dev/orbit/${args.path}`;
+          if (args.action === "read_text") return "示例文件内容";
+          return null;
         case "plugin:event|listen": {
           const eventName = String(args.event);
           const handlerId = Number(args.handler);

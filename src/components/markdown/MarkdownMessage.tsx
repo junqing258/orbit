@@ -1,11 +1,13 @@
 import React, { memo, useState } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
 import { MermaidBlock } from "@/components/markdown/MermaidBlock";
 import { cn } from "@/lib/utils";
+import { messageLinkTarget, remarkFileLinks } from "@/lib/messageLinks";
+import { MessageLink } from "./MessageLink";
 
 interface MarkdownMessageProps {
   text: string;
@@ -26,16 +28,9 @@ function extractTextFromNode(node: React.ReactNode): string {
   return "";
 }
 
-function isSafeHref(href?: string): boolean {
-  if (!href) return false;
-  const trimmed = href.trim().toLowerCase();
-  return (
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("mailto:") ||
-    trimmed.startsWith("#")
-  );
-}
+const messageUrlTransform: NonNullable<Parameters<typeof ReactMarkdown>[0]["urlTransform"]> = (url, key) => {
+  return key === "href" ? (messageLinkTarget(url) ? url : "") : defaultUrlTransform(url);
+};
 
 function parseCodeBlock(children?: React.ReactNode) {
   const codeElement = React.Children.toArray(children).find((child) =>
@@ -141,7 +136,7 @@ function StandardCodeBlock({
   );
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
+const REMARK_PLUGINS = [remarkGfm, remarkBreaks, remarkFileLinks];
 const REHYPE_PLUGINS: Parameters<typeof ReactMarkdown>[0]["rehypePlugins"] = [
   [rehypeHighlight, { detect: false, ignoreMissing: true }],
 ];
@@ -239,29 +234,7 @@ function createMarkdownComponents(variant: "default" | "human"): Components {
       </blockquote>
     ),
     hr: () => <hr className="my-4 border-hairline" />,
-    a: ({ href, children }) => {
-      if (!isSafeHref(href)) {
-        return (
-          <span className="text-graphite underline decoration-dotted">
-            {children}
-          </span>
-        );
-      }
-      const isExternal =
-        href?.startsWith("http://") ||
-        href?.startsWith("https://") ||
-        href?.startsWith("mailto:");
-      return (
-        <a
-          href={href}
-          target={isExternal ? "_blank" : undefined}
-          rel={isExternal ? "noopener noreferrer" : undefined}
-          className="font-medium text-link no-underline underline-offset-[3px] transition-colors hover:text-link-hover hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring [&_strong]:text-inherit [&_code]:text-inherit [overflow-wrap:anywhere]"
-        >
-          {children}
-        </a>
-      );
-    },
+    a: ({ href, children }) => <MessageLink href={href}>{children}</MessageLink>,
     strong: ({ children }) => (
       <strong className="font-semibold text-ink">{children}</strong>
     ),
@@ -349,6 +322,7 @@ function renderCachedMarkdown(
     return ReactMarkdown({
       remarkPlugins: REMARK_PLUGINS,
       rehypePlugins: REHYPE_PLUGINS,
+      urlTransform: messageUrlTransform,
       components,
       children: text,
     }) as React.ReactElement;
@@ -366,6 +340,7 @@ function renderCachedMarkdown(
   const element = ReactMarkdown({
     remarkPlugins: REMARK_PLUGINS,
     rehypePlugins: REHYPE_PLUGINS,
+    urlTransform: messageUrlTransform,
     components,
     children: text,
   }) as React.ReactElement;

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -19,7 +19,8 @@ use orbit_provider_ccswitch::{
 use orbit_runtime_codex::{detect_codex_binary, CodexBinaryInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -29,6 +30,34 @@ type CmdResult<T> = std::result::Result<T, String>;
 
 fn map_err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+pub(crate) fn resolve_message_file(path: &str, root: Option<&Path>, home: &Path) -> CmdResult<PathBuf> {
+    if path.trim().is_empty() || path.chars().any(char::is_control) {
+        return Err("文件路径无效".into());
+    }
+    let resolved = if let Some(relative) = path.strip_prefix("~/") {
+        home.join(relative)
+    } else if Path::new(path).is_absolute() {
+        PathBuf::from(path)
+    } else {
+        root.ok_or("请先选择文件所属项目")?.join(path)
+    };
+    resolved.canonicalize().map_err(|err| format!("无法访问文件「{}」：{err}", resolved.display()))
+}
+
+#[tauri::command]
+pub fn file_open(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    workspace_id: Option<String>,
+) -> CmdResult<()> {
+    let workspace = workspace_id.as_deref()
+        .map(|id| state.db.get_workspace(id)).transpose().map_err(map_err)?.flatten();
+    let home = app.path().home_dir().map_err(map_err)?;
+    let resolved = resolve_message_file(&path, workspace.as_ref().map(|ws| Path::new(&ws.root_path)), &home)?;
+    app.opener().open_path(resolved.to_string_lossy().into_owned(), None::<&str>).map_err(map_err)
 }
 
 // ---- Workspaces ----
@@ -841,6 +870,24 @@ pub async fn codex_detect(
 #[cfg(test)]
 mod routing_tests {
     use super::*;
+
+    #[test]
+    fn message_files_resolve_relative_absolute_and_home_paths() {
+        let root = std::env::temp_dir().join(format!("orbit-links-{}", Uuid::new_v4()));
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let report = docs.join("我的 Report.md");
+        std::fs::write(&report, "report").unwrap();
+        let expected = report.canonicalize().unwrap();
+        assert_eq!(resolve_message_file("docs/我的 Report.md", Some(&root), &root).unwrap(), expected);
+        assert_eq!(resolve_message_file("~/docs/我的 Report.md", None, &root).unwrap(), expected);
+        assert_eq!(resolve_message_file(report.to_str().unwrap(), None, &root).unwrap(), expected);
+        assert_eq!(resolve_message_file("./docs/", Some(&root), &root).unwrap(), docs.canonicalize().unwrap());
+        assert!(resolve_message_file("docs/missing.md", Some(&root), &root).is_err());
+        assert!(resolve_message_file("docs/我的 Report.md", None, &root).is_err());
+        assert!(resolve_message_file("", Some(&root), &root).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn only_missing_rollouts_allow_recreating_a_thread() {

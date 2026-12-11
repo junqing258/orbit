@@ -13,6 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { ProviderGlyph } from "@/components/ProviderIcon";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -216,31 +217,34 @@ export function SettingsDialog() {
                           key={p.id}
                           className="flex items-center justify-between gap-3 px-3.5 py-2.5"
                         >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-medium text-ink">
-                                {p.name}
-                              </span>
-                              <Badge variant="code" className="text-[10px]">
-                                {p.source === "ccswitch"
-                                  ? "CC Switch"
-                                  : "自定义"}
-                              </Badge>
-                            </div>
-                            <div className="mt-0.5 truncate font-mono text-[11px] text-steel">
-                              {p.baseUrl} · v{p.configVersion}
-                            </div>
-                            {test && (
-                              <div
-                                className={
-                                  test.ok
-                                    ? "mt-1 text-[11px] text-emerald-700 dark:text-emerald-300"
-                                    : "mt-1 text-[11px] text-destructive"
-                                }
-                              >
-                                {test.message} ({test.latencyMs}ms)
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <ProviderGlyph provider={p} size="md" />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-ink">
+                                  {p.name}
+                                </span>
+                                <Badge variant="code" className="text-[10px]">
+                                  {p.source === "ccswitch"
+                                    ? "CC Switch"
+                                    : "自定义"}
+                                </Badge>
                               </div>
-                            )}
+                              <div className="mt-0.5 truncate font-mono text-[11px] text-steel">
+                                {p.baseUrl} · v{p.configVersion}
+                              </div>
+                              {test && (
+                                <div
+                                  className={
+                                    test.ok
+                                      ? "mt-1 text-[11px] text-emerald-700 dark:text-emerald-300"
+                                      : "mt-1 text-[11px] text-destructive"
+                                  }
+                                >
+                                  {test.message} ({test.latencyMs}ms)
+                                </div>
+                              )}
+                            </div>
                           </div>
                           <Button
                             size="sm"

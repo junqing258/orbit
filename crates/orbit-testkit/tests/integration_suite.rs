@@ -511,6 +511,8 @@ fn storage_persistence_archiving_and_thousand_message_pagination() {
             has_credential: true,
             default_model: Some("gpt-5.3-codex".into()),
             models: Vec::new(),
+            icon: None,
+            icon_color: None,
             config_version: "abc123def456".into(),
             enabled: true,
             updated_at: 100,

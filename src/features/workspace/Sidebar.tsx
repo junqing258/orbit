@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Folder,
@@ -17,7 +17,12 @@ import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
-import { SessionActionDialog, SessionMenu, type SessionActionTarget } from "./SessionActions";
+import {
+  SessionActionDialog,
+  SessionMenu,
+  type MenuAnchorPoint,
+  type SessionActionTarget,
+} from "./SessionActions";
 
 const EMPTY_SESSIONS: Session[] = [];
 const SESSION_ROW_HEIGHT = 38;
@@ -34,13 +39,30 @@ const SessionRow = memo(function SessionRow({
   onSelect: (sessionId: string) => void;
   onAction: (target: SessionActionTarget) => void;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuAnchorPoint, setMenuAnchorPoint] = useState<MenuAnchorPoint | null>(null);
+
+  const handleMenuOpenChange = useCallback((nextOpen: boolean) => {
+    setMenuOpen(nextOpen);
+    if (!nextOpen) setMenuAnchorPoint(null);
+  }, []);
+
+  const handleContextMenu = useCallback((event: MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setMenuAnchorPoint({ x: event.clientX, y: event.clientY });
+    setMenuOpen(true);
+  }, []);
+
   return (
     <div
+      onContextMenu={handleContextMenu}
       className={cn(
         "group flex w-full items-center rounded-full text-[13px] transition-colors duration-150",
         active
           ? "bg-canvas font-medium text-ink shadow-lift"
-          : "text-charcoal hover:bg-canvas/60 hover:text-ink",
+          : menuOpen
+            ? "bg-canvas/60 text-ink"
+            : "text-charcoal hover:bg-canvas/60 hover:text-ink",
       )}
     >
       <button
@@ -70,7 +92,13 @@ const SessionRow = memo(function SessionRow({
           )}
         />
       </button>
-      <SessionMenu session={session} onAction={onAction} />
+      <SessionMenu
+        session={session}
+        onAction={onAction}
+        open={menuOpen}
+        onOpenChange={handleMenuOpenChange}
+        anchorPoint={menuAnchorPoint}
+      />
     </div>
   );
 });

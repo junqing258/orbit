@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -148,17 +149,49 @@ pub fn load_ccswitch_from_dir(dir: &Path) -> CcSwitchLoadResult {
     }
 }
 
+fn normalize_optional_str(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn sqlite_table_columns(conn: &Connection, table: &str) -> HashSet<String> {
+    let mut cols = HashSet::new();
+    let sql = format!("PRAGMA table_info({table})");
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) {
+            for col in rows.flatten() {
+                cols.insert(col.to_lowercase());
+            }
+        }
+    }
+    cols
+}
+
 fn read_from_sqlite(db_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| OrbitError::Provider(format!("open cc-switch.db failed: {e}")))?;
 
+    let cols = sqlite_table_columns(&conn, "providers");
+    let icon_expr = if cols.contains("icon") {
+        "icon"
+    } else {
+        "NULL"
+    };
+    let icon_color_expr = if cols.contains("icon_color") {
+        "icon_color"
+    } else {
+        "NULL"
+    };
+    let query = format!(
+        "SELECT id, name, settings_config, is_current, {icon_expr}, {icon_color_expr}
+         FROM providers
+         WHERE LOWER(app_type) = 'codex'
+         ORDER BY COALESCE(sort_index, 0) ASC, name ASC"
+    );
+
     let mut stmt = conn
-        .prepare(
-            "SELECT id, name, settings_config, is_current
-             FROM providers
-             WHERE LOWER(app_type) = 'codex'
-             ORDER BY COALESCE(sort_index, 0) ASC, name ASC",
-        )
+        .prepare(&query)
         .map_err(|e| OrbitError::Provider(format!("query cc-switch providers failed: {e}")))?;
 
     let now = Utc::now().timestamp_millis();
@@ -168,13 +201,15 @@ fn read_from_sqlite(db_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
             let name: String = row.get(1)?;
             let settings_raw: String = row.get(2)?;
             let is_current: i64 = row.get::<_, i64>(3).unwrap_or(0);
-            Ok((id, name, settings_raw, is_current != 0))
+            let icon: Option<String> = row.get::<_, Option<String>>(4).unwrap_or(None);
+            let icon_color: Option<String> = row.get::<_, Option<String>>(5).unwrap_or(None);
+            Ok((id, name, settings_raw, is_current != 0, icon, icon_color))
         })
         .map_err(|e| OrbitError::Provider(format!("read cc-switch rows failed: {e}")))?;
 
     let mut records = Vec::new();
     for row in rows {
-        let (id, name, settings_raw, is_current) =
+        let (id, name, settings_raw, is_current, icon, icon_color) =
             row.map_err(|e| OrbitError::Provider(format!("decode cc-switch row failed: {e}")))?;
         let parsed: Value = serde_json::from_str(&settings_raw).unwrap_or(Value::Null);
         let (base_url, default_model, api_key, models) = extract_codex_fields(&parsed);
@@ -191,6 +226,8 @@ fn read_from_sqlite(db_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
                 has_credential: api_key.as_deref().map(|k| !k.is_empty()).unwrap_or(false),
                 default_model,
                 models,
+                icon: normalize_optional_str(icon),
+                icon_color: normalize_optional_str(icon_color),
                 config_version: version,
                 enabled: true,
                 updated_at: now,
@@ -232,6 +269,19 @@ fn read_from_json(json_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
                 .unwrap_or(id.as_str())
                 .to_string();
             let settings = entry.get("settingsConfig").unwrap_or(entry);
+            let icon = normalize_optional_str(
+                entry
+                    .get("icon")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+            );
+            let icon_color = normalize_optional_str(
+                entry
+                    .get("iconColor")
+                    .or_else(|| entry.get("icon_color"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+            );
             let (base_url, default_model, api_key, models) = extract_codex_fields(settings);
             let version =
                 compute_config_version(&base_url, default_model.as_deref(), api_key.as_deref());
@@ -247,6 +297,8 @@ fn read_from_json(json_path: &Path) -> Result<Vec<CcSwitchProviderRecord>> {
                     has_credential: api_key.as_deref().map(|k| !k.is_empty()).unwrap_or(false),
                     default_model,
                     models,
+                    icon,
+                    icon_color,
                     config_version: version,
                     enabled: true,
                     updated_at: now,
@@ -560,5 +612,88 @@ mod tests {
         assert_eq!(models[0].reasoning_levels, vec!["low", "medium", "high"]);
         assert_eq!(models[1].id, "deepseek-v4-1");
         assert_eq!(models[1].reasoning_levels, vec!["low", "medium", "high", "max"]);
+    }
+
+    #[test]
+    fn reads_sqlite_icon_and_icon_color_and_handles_legacy_schema() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-ccswitch-icon-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("cc-switch.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE providers (
+                    id TEXT PRIMARY KEY,
+                    app_type TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    settings_config TEXT NOT NULL,
+                    icon TEXT,
+                    icon_color TEXT,
+                    is_current INTEGER NOT NULL DEFAULT 0,
+                    sort_index INTEGER DEFAULT 0
+                );
+                INSERT INTO providers (id, app_type, name, settings_config, icon, icon_color, is_current, sort_index)
+                VALUES
+                  ('p1', 'codex', 'DeepSeek', '{\"baseUrl\":\"https://api.deepseek.com\",\"model\":\"deepseek-chat\"}', 'deepseek', '#1E88E5', 1, 0),
+                  ('p2', 'codex', 'Blank Icon', '{\"baseUrl\":\"https://example.com\",\"model\":\"m1\"}', '   ', '', 0, 1);",
+            )
+            .unwrap();
+        }
+
+        let loaded = load_ccswitch_from_dir(&dir);
+        assert_eq!(loaded.records.len(), 2);
+        assert_eq!(loaded.records[0].provider.icon.as_deref(), Some("deepseek"));
+        assert_eq!(
+            loaded.records[0].provider.icon_color.as_deref(),
+            Some("#1E88E5")
+        );
+        assert_eq!(loaded.records[1].provider.icon, None);
+        assert_eq!(loaded.records[1].provider.icon_color, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_json_icon_and_icon_color() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-ccswitch-json-icon-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let payload = json!({
+            "codex": {
+                "current": "volc",
+                "providers": {
+                    "volc": {
+                        "name": "火山 Coding Plan",
+                        "icon": "huoshan",
+                        "iconColor": "#3370FF",
+                        "settingsConfig": {
+                            "baseUrl": "https://ark.cn-beijing.volces.com/api/v3",
+                            "model": "doubao-seed"
+                        }
+                    }
+                }
+            }
+        });
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::to_string_pretty(&payload).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_ccswitch_from_dir(&dir);
+        assert_eq!(loaded.records.len(), 1);
+        assert_eq!(loaded.records[0].provider.icon.as_deref(), Some("huoshan"));
+        assert_eq!(
+            loaded.records[0].provider.icon_color.as_deref(),
+            Some("#3370FF")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

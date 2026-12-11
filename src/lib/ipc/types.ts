@@ -67,6 +67,8 @@ export interface Provider {
   hasCredential: boolean;
   defaultModel: string | null;
   models?: ProviderModel[];
+  icon?: string | null;
+  iconColor?: string | null;
   configVersion: string;
   enabled: boolean;
   updatedAt: number;

@@ -18,6 +18,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { MarkdownMessage } from "@/components/markdown/MarkdownMessage";
+import { MessageLink } from "@/components/markdown/MessageLink";
 import type { MessageItem, TurnAttachment } from "@/lib/ipc/types";
 import { cn } from "@/lib/utils";
 import type { TurnTiming } from "@/stores/messageQueueStore";
@@ -189,18 +190,19 @@ const UserMessageRow = memo(function UserMessageRow({
         {msgAttachments.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
             {msgAttachments.map((att) => (
-              <span
-                key={att.path}
-                title={att.path}
-                className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full border border-hairline bg-canvas/80 px-2.5 py-0.5 text-[11.5px] text-charcoal"
-              >
-                {att.kind === "image" ? (
-                  <ImageIcon className="h-3 w-3 shrink-0 text-steel" />
-                ) : (
-                  <Paperclip className="h-3 w-3 shrink-0 text-steel" />
-                )}
-                <span className="truncate">{att.name}</span>
-              </span>
+              <MessageLink key={att.path} href={att.path}>
+                <span
+                  title={att.path}
+                  className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full border border-hairline bg-canvas/80 px-2.5 py-0.5 text-[11.5px] text-charcoal"
+                >
+                  {att.kind === "image" ? (
+                    <ImageIcon className="h-3 w-3 shrink-0 text-steel" />
+                  ) : (
+                    <Paperclip className="h-3 w-3 shrink-0 text-steel" />
+                  )}
+                  <span className="truncate">{att.name}</span>
+                </span>
+              </MessageLink>
             ))}
           </div>
         )}

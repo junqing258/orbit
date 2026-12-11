@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Archive, ArchiveRestore, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { Session } from "@/lib/ipc/types";
 import { useSessionStore } from "@/stores/sessionStore";
 
@@ -12,12 +12,58 @@ export interface SessionActionTarget {
   session: Session;
   action: SessionAction;
 }
+export interface MenuAnchorPoint {
+  x: number;
+  y: number;
+}
 
-export function SessionMenu({ session, onAction }: {
+function createPointRect(x: number, y: number): DOMRect {
+  return {
+    x,
+    y,
+    top: y,
+    left: x,
+    right: x,
+    bottom: y,
+    width: 0,
+    height: 0,
+    toJSON: () => ({ x, y, top: y, left: x, right: x, bottom: y, width: 0, height: 0 }),
+  };
+}
+
+export function SessionMenu({
+  session,
+  onAction,
+  open: controlledOpen,
+  onOpenChange,
+  anchorPoint = null,
+}: {
   session: Session;
   onAction: (target: SessionActionTarget) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  anchorPoint?: MenuAnchorPoint | null;
 }) {
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = onOpenChange ?? setUncontrolledOpen;
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const anchorRef = useMemo(
+    () => ({
+      current: anchorPoint
+        ? {
+            getBoundingClientRect: () => createPointRect(anchorPoint.x, anchorPoint.y),
+          }
+        : {
+            getBoundingClientRect: () =>
+              triggerRef.current?.getBoundingClientRect() ?? createPointRect(0, 0),
+            get contextElement() {
+              return triggerRef.current ?? undefined;
+            },
+          },
+    }),
+    [anchorPoint],
+  );
   const busy = session.status === "running" || session.status === "waiting_approval";
   const actions = [
     { action: "rename" as const, label: "重命名", Icon: Pencil, disabled: false },
@@ -27,8 +73,10 @@ export function SessionMenu({ session, onAction }: {
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
+      <PopoverAnchor virtualRef={anchorRef} />
       <PopoverTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           aria-label={`会话菜单 ${session.title}`}
           aria-haspopup="menu"
@@ -43,7 +91,13 @@ export function SessionMenu({ session, onAction }: {
         aria-label={`会话操作 ${session.title}`}
         align="start"
         side="right"
+        sideOffset={anchorPoint ? 2 : 8}
+        collisionPadding={8}
         className="w-40"
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        }}
         onKeyDown={(event) => {
           if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
           event.preventDefault();

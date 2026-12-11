@@ -1,6 +1,7 @@
 mod ccswitch;
 mod commands;
 mod events;
+mod file_actions;
 mod state;
 
 use std::sync::Arc;
@@ -62,6 +63,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::file_open,
+            file_actions::file_action,
             commands::workspace_list,
             commands::workspace_add,
             commands::workspace_rename,
