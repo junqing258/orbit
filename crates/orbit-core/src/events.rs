@@ -36,6 +36,10 @@ pub struct ApprovalRequestPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum AgentEvent {
+    SessionTitleUpdated {
+        session_id: String,
+        title: String,
+    },
     StreamDelta(StreamDelta),
     ItemUpsert(MessageItem),
     ApprovalRequested(ApprovalRequestPayload),

@@ -396,6 +396,7 @@ pub struct SendTurnOutput {
 
 #[tauri::command]
 pub async fn agent_send_turn(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     input: SendTurnInput,
 ) -> CmdResult<SendTurnOutput> {
@@ -598,6 +599,10 @@ pub async fn agent_send_turn(
         )
         .map_err(map_err)?;
 
+    if let Some(title) = state.db.generate_session_title(&session.id).map_err(map_err)? {
+        let _ = app.emit("session:title_updated", json!({ "sessionId": session.id, "title": title, "updatedAt": Utc::now().timestamp_millis() }));
+    }
+
     state.active_tasks_by_session.write().await.insert(
         session.id.clone(),
         ActiveTaskRef {
@@ -607,6 +612,7 @@ pub async fn agent_send_turn(
         },
     );
 
+    state.runtime_pool.increment_active_tasks(&runtime_id).await;
     let first_attempt = state
         .codex_adapter
         .send_turn(
@@ -678,6 +684,7 @@ pub async fn agent_send_turn(
         Ok(turn) => turn,
         Err(err) => {
             let err_msg = err.to_string();
+            state.runtime_pool.decrement_active_tasks(&runtime_id).await;
             state
                 .active_tasks_by_session
                 .write()
@@ -693,22 +700,17 @@ pub async fn agent_send_turn(
         }
     };
 
-    state.runtime_pool.increment_active_tasks(&runtime_id).await;
     let _ = state
         .db
         .update_task_native_turn_id(&task_id, &turn.native_turn_id);
-    let _ = state
-        .db
-        .update_session_status(&session.id, SessionStatus::Running);
-
-    state.active_tasks_by_session.write().await.insert(
-        session.id.clone(),
-        ActiveTaskRef {
-            task_id: task_id.clone(),
-            runtime_id: runtime_id.clone(),
-            native_turn_id: turn.native_turn_id,
-        },
-    );
+    // A fast turn may have completed and been removed by the event bridge already.
+    // Do not resurrect it when turn/start's response resolves afterward.
+    if let Some(active) = state.active_tasks_by_session.write().await.get_mut(&session.id) {
+        if active.task_id == task_id {
+            active.native_turn_id = turn.native_turn_id;
+            let _ = state.db.update_session_status(&session.id, SessionStatus::Running);
+        }
+    }
 
     Ok(SendTurnOutput {
         task_id,
@@ -721,20 +723,27 @@ pub async fn agent_send_turn(
 pub async fn agent_interrupt_turn(
     state: State<'_, Arc<AppState>>,
     session_id: String,
-) -> CmdResult<()> {
-    let active = state
-        .active_tasks_by_session
-        .read()
-        .await
-        .get(&session_id)
-        .cloned()
-        .ok_or_else(|| "当前会话没有正在运行的任务".to_string())?;
+) -> CmdResult<InterruptTurnOutput> {
+    let tasks = state.active_tasks_by_session.read().await;
+    let Some(active) = tasks.get(&session_id).cloned() else {
+        state.db.recover_inactive_sessions(Some(&session_id)).map_err(map_err)?;
+        return Ok(InterruptTurnOutput { outcome: "already_stopped", task_id: None });
+    };
+    drop(tasks);
 
     state
         .codex_adapter
         .interrupt_turn(&active.runtime_id, &active.native_turn_id)
         .await
-        .map_err(map_err)
+        .map_err(map_err)?;
+    Ok(InterruptTurnOutput { outcome: "requested", task_id: Some(active.task_id) })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptTurnOutput {
+    pub outcome: &'static str,
+    pub task_id: Option<String>,
 }
 
 #[tauri::command]

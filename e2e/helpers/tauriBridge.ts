@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 
 export interface E2ESeedOptions {
+  initialSessionStatus?: "idle" | "running" | "waiting_approval";
   /** Number of historical messages to pre-populate into the initial session (for virtual list testing). */
   seedMessageCount?: number;
   /** Directory returned when clicking "添加本地项目". */
@@ -48,7 +49,7 @@ export async function installOrbitTauriE2E(
           model: "gpt-5.3-codex",
           reasoningEffort: "medium",
           title: "初始研发会话",
-          status: "idle",
+          status: opts.initialSessionStatus ?? "idle",
           isArchived: false,
           createdAt: now,
           updatedAt: now,
@@ -134,6 +135,7 @@ export async function installOrbitTauriE2E(
       { sessionId: string; taskId: string }
     >();
     const commandLog: Array<{ cmd: string; args: unknown }> = [];
+    const activeTaskIds: Record<string, string> = {};
 
     function emitEvent(event: string, payload: unknown) {
       const map = eventListeners.get(event);
@@ -308,6 +310,7 @@ export async function installOrbitTauriE2E(
           const sessionId = input.sessionId;
           const prompt = input.prompt;
           const taskId = `task-${idSeq++}`;
+          activeTaskIds[sessionId] = taskId;
           const itemId = `assistant-item-${idSeq++}`;
           const list = (messagesBySession[sessionId] ??= []);
 
@@ -323,6 +326,12 @@ export async function installOrbitTauriE2E(
             createdAt: Date.now(),
           };
           list.push(userMessage);
+          const session = Object.values(sessionsByWorkspace).flat().find(session => session.id === sessionId);
+          if (session && String(session.title).startsWith("新会话") && list.filter(message => message.role === "user").length === 1) {
+            session.title = prompt.split("\n").find(line => line.trim())?.trim().replace(/\s+/g, " ").slice(0, 48) ?? "新会话";
+            session.updatedAt = Date.now();
+            emitEvent("session:title_updated", { sessionId, title: session.title, updatedAt: session.updatedAt });
+          }
 
           if (prompt.includes("[APPROVAL]")) {
             const approvalId = `ap-${idSeq++}`;
@@ -346,6 +355,7 @@ export async function installOrbitTauriE2E(
             let fullText = "";
             chunks.forEach((delta, idx) => {
               setTimeout(() => {
+                if (activeTaskIds[sessionId] !== taskId) return;
                 fullText += delta;
                 emitEvent("agent:stream_batch", [
                   {
@@ -357,6 +367,7 @@ export async function installOrbitTauriE2E(
                   },
                 ]);
                 if (idx === chunks.length - 1) {
+                  delete activeTaskIds[sessionId];
                   list.push({
                     id: itemId,
                     sessionId,
@@ -387,6 +398,8 @@ export async function installOrbitTauriE2E(
           const ctx = pendingApprovals.get(approvalId);
           pendingApprovals.delete(approvalId);
           if (ctx) {
+            if (activeTaskIds[ctx.sessionId] !== ctx.taskId) return null;
+            delete activeTaskIds[ctx.sessionId];
             const itemId = `approved-item-${idSeq++}`;
             emitEvent("agent:stream_batch", [
               {
@@ -407,13 +420,20 @@ export async function installOrbitTauriE2E(
           return null;
         }
         case "agent_interrupt_turn": {
+          const sessionId = String(args.sessionId);
+          const taskId = activeTaskIds[sessionId];
+          if (!taskId) return { outcome: "already_stopped", taskId: null };
+          delete activeTaskIds[sessionId];
+          for (const [approvalId, approval] of pendingApprovals) {
+            if (approval.sessionId === sessionId) pendingApprovals.delete(approvalId);
+          }
           emitEvent("task:status_changed", {
-            sessionId: args.sessionId,
-            taskId: "interrupted",
+            sessionId,
+            taskId,
             status: "interrupted",
             errorMessage: null,
           });
-          return null;
+          return { outcome: "requested", taskId };
         }
         case "runtime_list":
           return [...runtimes];

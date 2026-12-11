@@ -1,11 +1,13 @@
 import { create } from "zustand";
 import { ipc, isTauriRuntime } from "@/lib/ipc/client";
-import type { Session, SessionStatus } from "@/lib/ipc/types";
+import type { Session, SessionStatus, SessionTitleUpdate } from "@/lib/ipc/types";
 
 interface SessionState {
   sessionsByWorkspace: Record<string, Session[]>;
   activeSessionId: string | null;
   scrollOffsets: Record<string, number>;
+  titleUpdates: Record<string, SessionTitleUpdate>;
+  updateSessionTitle: (update: SessionTitleUpdate) => void;
   loadSessions: (workspaceId: string) => Promise<void>;
   createSession: (
     workspaceId: string,
@@ -21,11 +23,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   sessionsByWorkspace: {},
   activeSessionId: null,
   scrollOffsets: {},
+  titleUpdates: {},
+  updateSessionTitle: (update) => set(state => {
+    const loadedSession = Object.values(state.sessionsByWorkspace).flat().find(session => session.id === update.sessionId);
+    if (!update.title.trim() || Math.max(state.titleUpdates[update.sessionId]?.updatedAt ?? 0, loadedSession?.updatedAt ?? 0) > update.updatedAt) return state;
+    const sessionsByWorkspace = Object.fromEntries(Object.entries(state.sessionsByWorkspace).map(([workspaceId, sessions]) => [workspaceId, sessions.map(session => session.id === update.sessionId ? { ...session, title: update.title, updatedAt: update.updatedAt } : session)]));
+    return { sessionsByWorkspace, titleUpdates: { ...state.titleUpdates, [update.sessionId]: update } };
+  }),
 
   loadSessions: async (workspaceId) => {
     if (!isTauriRuntime()) return;
     const sessions = await ipc.sessionList(workspaceId);
     set((state) => {
+      const currentSessions = sessions.map(session => {
+        const update = state.titleUpdates[session.id];
+        return update && update.updatedAt >= session.updatedAt ? { ...session, title: update.title, updatedAt: update.updatedAt } : session;
+      });
       const nextActive =
         state.activeSessionId &&
         sessions.some((s) => s.id === state.activeSessionId)
@@ -34,7 +47,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return {
         sessionsByWorkspace: {
           ...state.sessionsByWorkspace,
-          [workspaceId]: sessions,
+          [workspaceId]: currentSessions,
         },
         activeSessionId: nextActive,
       };

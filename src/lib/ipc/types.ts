@@ -17,6 +17,11 @@ export type RuntimeStatus =
   | "stopped";
 export type ApprovalDecisionKind = "accept" | "accept_for_session" | "decline";
 
+export interface InterruptTurnResult {
+  outcome: "requested" | "already_stopped";
+  taskId: string | null;
+}
+
 export interface Workspace {
   id: string;
   name: string;
@@ -80,6 +85,12 @@ export interface Session {
   status: SessionStatus;
   isArchived: boolean;
   createdAt: number;
+  updatedAt: number;
+}
+
+export interface SessionTitleUpdate {
+  sessionId: string;
+  title: string;
   updatedAt: number;
 }
 

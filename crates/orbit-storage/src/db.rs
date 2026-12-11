@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::migrations::MIGRATION_001_INIT;
+use crate::migrations::{MIGRATION_001_INIT, MIGRATION_002_SESSION_TITLES};
 
 #[derive(Clone)]
 pub struct OrbitDb {
@@ -64,6 +64,8 @@ impl OrbitDb {
             params![now],
         )
         .map_err(|e| OrbitError::Storage(format!("migration record failed: {e}")))?;
+        conn.execute_batch(MIGRATION_002_SESSION_TITLES).map_err(map_sql_err)?;
+        conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?1)", params![now]).map_err(map_sql_err)?;
         Ok(())
     }
 
@@ -212,8 +214,17 @@ impl OrbitDb {
         let rows = stmt
             .query_map(params![workspace_id], map_session_row)
             .map_err(map_sql_err)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(map_sql_err)
+        let mut sessions = rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_sql_err)?;
+        drop(stmt);
+        drop(conn);
+        for session in &mut sessions {
+            if session.title == "新会话" {
+                if let Some(title) = self.generate_session_title(&session.id)? {
+                    session.title = title;
+                }
+            }
+        }
+        Ok(sessions)
     }
 
     pub fn get_session(&self, session_id: &str) -> Result<Option<Session>> {
@@ -274,6 +285,10 @@ impl OrbitDb {
             ],
         )
         .map_err(map_sql_err)?;
+        conn.execute(
+            "INSERT INTO session_title_sources(session_id, source) VALUES (?1, ?2)",
+            params![session.id, if title == "新会话" { "pending" } else { "manual" }],
+        ).map_err(map_sql_err)?;
         Ok(session)
     }
 
@@ -290,13 +305,56 @@ impl OrbitDb {
 
     pub fn rename_session(&self, session_id: &str, title: &str) -> Result<()> {
         let conn = self.lock()?;
+        let tx = conn.unchecked_transaction().map_err(map_sql_err)?;
         let now = Utc::now().timestamp_millis();
-        conn.execute(
+        tx.execute(
             "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
             params![title, now, session_id],
         )
         .map_err(map_sql_err)?;
+        tx.execute("UPDATE session_title_sources SET source = 'manual' WHERE session_id = ?1", params![session_id]).map_err(map_sql_err)?;
+        tx.commit().map_err(map_sql_err)?;
         Ok(())
+    }
+
+    /// Use the first user message only; following turns never replace its preview.
+    pub fn generate_session_title(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.lock()?;
+        let prompt: Option<String> = conn.query_row(
+            "SELECT json_extract(m.content_json, '$.text') FROM message_cache m
+             JOIN session_title_sources t ON t.session_id = m.session_id
+             WHERE m.session_id = ?1 AND m.role = 'user' AND t.source = 'pending'
+             ORDER BY m.seq ASC LIMIT 1", params![session_id], |row| row.get(0),
+        ).optional().map_err(map_sql_err)?.flatten();
+        let Some(prompt) = prompt else { return Ok(None); };
+        let line = prompt.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+        let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if normalized.is_empty() { return Ok(None); }
+        let mut title: String = normalized.chars().take(48).collect();
+        if normalized.chars().count() > 48 { title.push('…'); }
+        let tx = conn.unchecked_transaction().map_err(map_sql_err)?;
+        tx.execute("UPDATE sessions SET title = ?1 WHERE id = ?2", params![title, session_id]).map_err(map_sql_err)?;
+        tx.execute("UPDATE session_title_sources SET source = 'prompt' WHERE session_id = ?1", params![session_id]).map_err(map_sql_err)?;
+        tx.commit().map_err(map_sql_err)?;
+        Ok(Some(title))
+    }
+
+    /// Runtime titles can refine automatically named conversations, never manual ones.
+    pub fn update_auto_session_title(&self, session_id: &str, title: &str) -> Result<bool> {
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if title.is_empty() { return Ok(false); }
+        let conn = self.lock()?;
+        let tx = conn.unchecked_transaction().map_err(map_sql_err)?;
+        let changed = tx.execute(
+            "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3 AND title <> ?1
+             AND EXISTS(SELECT 1 FROM session_title_sources WHERE session_id = ?3 AND source <> 'manual')",
+            params![title, Utc::now().timestamp_millis(), session_id],
+        ).map_err(map_sql_err)?;
+        if changed > 0 {
+            tx.execute("UPDATE session_title_sources SET source = 'native' WHERE session_id = ?1", params![session_id]).map_err(map_sql_err)?;
+        }
+        tx.commit().map_err(map_sql_err)?;
+        Ok(changed > 0)
     }
 
     pub fn archive_session(&self, session_id: &str, archived: bool) -> Result<()> {
@@ -324,6 +382,25 @@ impl OrbitDb {
         )
         .map_err(map_sql_err)?;
         Ok(())
+    }
+
+    /// Use only when the owning runtime is gone (startup, or an absent active task).
+    /// Preserve historical recency while ending stale local running indicators.
+    pub fn recover_inactive_sessions(&self, session_id: Option<&str>) -> Result<()> {
+        let conn = self.lock()?;
+        let tx = conn.unchecked_transaction().map_err(map_sql_err)?;
+        tx.execute(
+            "UPDATE tasks SET status = 'interrupted', completed_at = ?1,
+             error_message = '任务连接已断开，已结束本地运行状态'
+             WHERE status = 'running' AND (?2 IS NULL OR session_id = ?2)",
+            params![Utc::now().timestamp_millis(), session_id],
+        ).map_err(map_sql_err)?;
+        tx.execute(
+            "UPDATE sessions SET status = 'idle'
+             WHERE status IN ('running', 'waiting_approval') AND (?1 IS NULL OR id = ?1)",
+            params![session_id],
+        ).map_err(map_sql_err)?;
+        tx.commit().map_err(map_sql_err)
     }
 
     // ---- Messages ----
@@ -731,6 +808,105 @@ mod tests {
         let page = db.list_messages(&sess.id, Some(1), 50).unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].id, m2.id);
+    }
+
+    #[test]
+    fn recovers_only_inactive_running_work_without_changing_history_or_recency() {
+        let db = OrbitDb::open_in_memory().unwrap();
+        let ws = db.add_workspace("Orbit", "/tmp/orbit-recovery").unwrap();
+        let running = db.create_session(&ws.id, "进行中", AgentType::Codex, None, None, None).unwrap();
+        let waiting = db.create_session(&ws.id, "待审批", AgentType::Codex, None, None, None).unwrap();
+        let archived = db.create_session(&ws.id, "已归档", AgentType::Codex, None, None, None).unwrap();
+        db.update_session_status(&running.id, SessionStatus::Running).unwrap();
+        db.update_session_status(&waiting.id, SessionStatus::WaitingApproval).unwrap();
+        db.archive_session(&archived.id, true).unwrap();
+        for (id, sid, status) in [("running-task", &running.id, TaskStatus::Running), ("waiting-task", &waiting.id, TaskStatus::Running), ("done-task", &running.id, TaskStatus::Completed)] {
+            db.insert_task(&Task { id: id.into(), session_id: sid.clone(), native_turn_id: None, runtime_id: Some("old-runtime".into()), provider_id: None, config_version: None, status, error_message: None, started_at: 1, completed_at: if status == TaskStatus::Completed { Some(2) } else { None } }).unwrap();
+        }
+        let before = db.get_session(&running.id).unwrap().unwrap().updated_at;
+        db.recover_inactive_sessions(Some(&running.id)).unwrap();
+        assert_eq!(db.get_session(&running.id).unwrap().unwrap().status, SessionStatus::Idle);
+        assert_eq!(db.get_session(&running.id).unwrap().unwrap().updated_at, before);
+        assert_eq!(db.get_session(&waiting.id).unwrap().unwrap().status, SessionStatus::WaitingApproval);
+        db.recover_inactive_sessions(None).unwrap();
+        assert_eq!(db.get_session(&waiting.id).unwrap().unwrap().status, SessionStatus::Idle);
+        assert_eq!(db.get_session(&archived.id).unwrap().unwrap().status, SessionStatus::Archived);
+        let conn = db.lock().unwrap();
+        let statuses: Vec<(String, String)> = conn.prepare("SELECT id, status FROM tasks ORDER BY id").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<std::result::Result<_, _>>().unwrap();
+        assert_eq!(statuses, vec![("done-task".into(), "completed".into()), ("running-task".into(), "interrupted".into()), ("waiting-task".into(), "interrupted".into())]);
+    }
+
+    #[test]
+    fn backfilling_titles_preserves_historical_recency() {
+        let db = OrbitDb::open_in_memory().unwrap();
+        let ws = db.add_workspace("Orbit", "/tmp/orbit-title-recency").unwrap();
+        let older = db.create_session(&ws.id, "新会话", AgentType::Codex, None, None, None).unwrap();
+        let newer = db.create_session(&ws.id, "近期项目", AgentType::Codex, None, None, None).unwrap();
+        db.append_message(&older.id, None, None, "user", "text", json!({ "text": "历史审核任务" })).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            conn.execute("UPDATE sessions SET updated_at = 100 WHERE id = ?1", params![older.id]).unwrap();
+            conn.execute("UPDATE sessions SET updated_at = 200 WHERE id = ?1", params![newer.id]).unwrap();
+        }
+        for _ in 0..2 {
+            let sessions = db.list_sessions(&ws.id, false).unwrap();
+            assert_eq!(sessions[0].id, newer.id);
+            assert_eq!(sessions[1].title, "历史审核任务");
+            assert_eq!(sessions[1].updated_at, 100);
+        }
+    }
+
+    #[test]
+    fn automatic_title_and_manual_override_survive_reopening_database() {
+        let path = std::env::temp_dir().join(format!("orbit-titles-{}.db", Uuid::new_v4()));
+        let db = OrbitDb::open(&path).unwrap();
+        let ws = db.add_workspace("Orbit", "/tmp/orbit-title-reopen").unwrap();
+        let session = db.create_session(&ws.id, "新会话", AgentType::Codex, None, None, None).unwrap();
+        db.append_message(&session.id, None, None, "user", "text", json!({ "text": "制作西游记大闹天宫短视频" })).unwrap();
+        db.generate_session_title(&session.id).unwrap();
+        drop(db);
+        let db = OrbitDb::open(&path).unwrap();
+        assert_eq!(db.get_session(&session.id).unwrap().unwrap().title, "制作西游记大闹天宫短视频");
+        db.rename_session(&session.id, "我的视频项目").unwrap();
+        drop(db);
+        let db = OrbitDb::open(&path).unwrap();
+        assert!(!db.update_auto_session_title(&session.id, "运行时标题").unwrap());
+        assert_eq!(db.get_session(&session.id).unwrap().unwrap().title, "我的视频项目");
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn session_titles_follow_first_prompt_and_native_updates_but_preserve_manual_names() {
+        let db = OrbitDb::open_in_memory().unwrap();
+        let ws = db.add_workspace("Orbit", "/tmp/orbit-titles").unwrap();
+        let session = db.create_session(&ws.id, "新会话", AgentType::Codex, None, None, None).unwrap();
+        assert_eq!(db.generate_session_title(&session.id).unwrap(), None);
+        db.append_message(&session.id, None, None, "user", "text", json!({ "text": "\n  审核   docs/ffmpeg-skill整合方案.md\n更多要求" })).unwrap();
+        assert_eq!(db.generate_session_title(&session.id).unwrap().as_deref(), Some("审核 docs/ffmpeg-skill整合方案.md"));
+        db.append_message(&session.id, None, None, "user", "text", json!({ "text": "继续修改" })).unwrap();
+        assert_eq!(db.generate_session_title(&session.id).unwrap(), None);
+        assert!(db.update_auto_session_title(&session.id, "FFmpeg 整合方案审核").unwrap());
+        assert!(!db.update_auto_session_title(&session.id, "  ").unwrap());
+        assert_eq!(db.get_session(&session.id).unwrap().unwrap().title, "FFmpeg 整合方案审核");
+        db.rename_session(&session.id, "我的审核").unwrap();
+        assert!(!db.update_auto_session_title(&session.id, "新的自动标题").unwrap());
+        assert_eq!(db.get_session(&session.id).unwrap().unwrap().title, "我的审核");
+        let named = db.create_session(&ws.id, "指定标题", AgentType::Codex, None, None, None).unwrap();
+        assert!(!db.update_auto_session_title(&named.id, "自动标题").unwrap());
+    }
+
+    #[test]
+    fn session_list_backfills_default_titles_and_handles_unicode_without_losing_history() {
+        let db = OrbitDb::open_in_memory().unwrap();
+        let ws = db.add_workspace("Orbit", "/tmp/orbit-old-titles").unwrap();
+        let session = db.create_session(&ws.id, "新会话", AgentType::Codex, None, None, None).unwrap();
+        db.append_message(&session.id, None, None, "user", "text", json!({ "text": "中文😀".repeat(30) })).unwrap();
+        let sessions = db.list_sessions(&ws.id, false).unwrap();
+        assert_ne!(sessions[0].title, "新会话");
+        assert!(sessions[0].title.chars().count() <= 49);
+        assert!(sessions[0].title.ends_with('…'));
+        assert_eq!(db.list_messages(&session.id, None, 10).unwrap().len(), 1);
     }
 
     #[test]

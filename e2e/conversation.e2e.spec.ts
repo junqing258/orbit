@@ -1,0 +1,210 @@
+import { expect, test } from "@playwright/test";
+import { installOrbitTauriE2E } from "./helpers/tauriBridge";
+
+test("后端已无任务时点击停止会退出思考状态并保留排队消息", async ({ page }) => {
+  await installOrbitTauriE2E(page, {
+    initialSessionStatus: "running",
+    seedMessageCount: 2,
+  });
+  await page.goto("/");
+  await expect(
+    page.getByRole("button", { name: "停止", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /思考中/ })).toBeVisible();
+  await page.getByPlaceholder("和 Codex 一起工作").fill("稍后再执行");
+  await page.getByRole("button", { name: "加入队列" }).click();
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "停止", exact: true }),
+  ).toBeHidden();
+  await expect(page.getByRole("button", { name: /思考中/ })).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "发送", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "已停止", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "待发送消息队列" }),
+  ).toContainText("稍后再执行");
+  await expect(page.getByRole("button", { name: "继续队列" })).toBeVisible();
+  await expect(
+    page.getByText("当前会话没有正在运行的任务", { exact: true }),
+  ).toBeHidden();
+});
+
+test("立即发送停止当前任务并优先发送选中消息，保留其他消息顺序", async ({
+  page,
+}) => {
+  await installOrbitTauriE2E(page);
+  await page.goto("/");
+  await expect(page.getByText("初始研发会话").first()).toBeVisible();
+  const input = page.getByPlaceholder("和 Codex 一起工作");
+  await input.fill("[APPROVAL] 当前任务");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByText(/权限审批请求/)).toBeVisible();
+  for (const prompt of ["排队消息一", "优先发送消息二"]) {
+    await input.fill(prompt);
+    await page.getByRole("button", { name: "加入队列" }).click();
+  }
+  await page.getByRole("button", { name: "立即发送排队消息 2" }).click();
+  await expect(page.getByText(/权限审批请求/)).toBeHidden();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const api = (
+          window as unknown as {
+            __ORBIT_E2E__: {
+              getCommandLog: () => Array<{
+                cmd: string;
+                args: { input?: { prompt: string } };
+              }>;
+            };
+          }
+        ).__ORBIT_E2E__;
+        return api
+          .getCommandLog()
+          .filter((command) => command.cmd === "agent_send_turn")
+          .map((command) => command.args.input?.prompt);
+      }),
+    )
+    .toEqual(["[APPROVAL] 当前任务", "优先发送消息二", "排队消息一"]);
+  await expect(
+    page.getByRole("region", { name: "待发送消息队列" }),
+  ).toBeHidden();
+});
+
+test("活动记录、消息排队和输入框等宽", async ({ page }) => {
+  await installOrbitTauriE2E(page);
+  await page.goto("/");
+  await expect(page.getByText("初始研发会话").first()).toBeVisible();
+  const input = page.getByPlaceholder("和 Codex 一起工作");
+  await input.fill("[APPROVAL] 检查构建");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByText(/权限审批请求/)).toBeVisible();
+  await input.fill("完成后补充测试");
+  await page.getByRole("button", { name: "加入队列" }).click();
+  const queue = page.getByRole("region", { name: "待发送消息队列" });
+  await expect(queue).toContainText("完成后补充测试");
+  await page.getByRole("button", { name: "编辑排队消息 1" }).click();
+  await page
+    .getByRole("textbox", { name: "编辑排队消息", exact: true })
+    .fill("补充回归测试");
+  await page.getByRole("button", { name: "保存排队消息" }).click();
+  await expect(queue).toContainText("补充回归测试");
+  await page.getByRole("button", { name: "允许一次" }).click();
+  await expect(page.getByRole("heading", { name: "诊断结果" })).toBeVisible();
+  await expect(queue).toBeHidden();
+  const prompts = await page.evaluate(() => {
+    const api = (
+      window as unknown as {
+        __ORBIT_E2E__: {
+          getCommandLog: () => Array<{
+            cmd: string;
+            args: { input?: { prompt: string } };
+          }>;
+        };
+      }
+    ).__ORBIT_E2E__;
+    return api
+      .getCommandLog()
+      .filter((command) => command.cmd === "agent_send_turn")
+      .map((command) => command.args.input?.prompt);
+  });
+  expect(prompts).toEqual(["[APPROVAL] 检查构建", "补充回归测试"]);
+
+  // Inject the same native item payloads emitted by the desktop event bridge.
+  await page.evaluate(() => {
+    const api = (
+      window as unknown as {
+        __ORBIT_E2E__: { emitEvent: (name: string, payload: unknown) => void };
+      }
+    ).__ORBIT_E2E__;
+    const base = {
+      sessionId: "sess-initial",
+      taskId: "activity-task",
+      nativeItemId: null,
+      seq: 10,
+      role: "assistant",
+    };
+    const now = Date.now();
+    const records = [
+      {
+        id: "qa-empty-reasoning",
+        msgType: "reasoning",
+        createdAt: now - 1,
+        content: { summary: [], content: [], orbitStatus: "completed" },
+      },
+      {
+        id: "qa-reasoning",
+        msgType: "reasoning",
+        createdAt: now,
+        content: {
+          summary: [{ text: "先检查构建配置，再核对测试结果。" }],
+          orbitStatus: "completed",
+          orbitStartedAt: now,
+          orbitCompletedAt: now + 1000,
+        },
+      },
+      {
+        id: "qa-tool",
+        msgType: "commandExecution",
+        createdAt: now + 1000,
+        content: {
+          command: "pnpm test",
+          status: "completed",
+          aggregatedOutput: "18 tests passed",
+          orbitStatus: "completed",
+          orbitStartedAt: now + 1000,
+          orbitCompletedAt: now + 57000,
+        },
+      },
+      {
+        id: "qa-answer",
+        msgType: "agentMessage",
+        createdAt: now + 57000,
+        content: {
+          text: "检查结束，测试全部通过。",
+          phase: "final_answer",
+          orbitStatus: "completed",
+          orbitCompletedAt: now + 57000,
+        },
+      },
+    ];
+    for (const record of records)
+      api.emitEvent("agent:item_upsert", { ...base, ...record });
+  });
+  await expect(page.getByText("检查结束，测试全部通过。")).toBeVisible();
+  await expect(page.getByText("先检查构建配置，再核对测试结果。")).toBeHidden();
+  const process = page.getByRole("button", { name: /用时/ }).last();
+  await process.click();
+  await expect(
+    page.getByText("先检查构建配置，再核对测试结果。"),
+  ).toBeVisible();
+  await expect(page.getByText("正在思考…", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "调用了 1 个工具" }).click();
+  await page.getByRole("button", { name: "pnpm test", exact: true }).click();
+  await expect(page.getByText(/18 tests passed/)).toBeVisible();
+  await expect(page.getByText("检查结束，测试全部通过。")).toBeVisible();
+  for (const width of [1360, 760]) {
+    await page.setViewportSize({ width, height: 960 });
+    const geometry = await page.evaluate(() => {
+      const timeline = document
+        .querySelector("main .chat-content.relative")!
+        .getBoundingClientRect();
+      const composer = document
+        .querySelector('textarea[placeholder="和 Codex 一起工作"]')!
+        .closest(".chat-content")!
+        .getBoundingClientRect();
+      const scroller = document.querySelector("main .overflow-y-auto")!;
+      return {
+        left: timeline.left - composer.left,
+        width: timeline.width - composer.width,
+        overflow: scroller.scrollWidth > scroller.clientWidth,
+      };
+    });
+    expect(Math.abs(geometry.left)).toBeLessThan(1);
+    expect(Math.abs(geometry.width)).toBeLessThan(1);
+    expect(geometry.overflow).toBe(false);
+  }
+});

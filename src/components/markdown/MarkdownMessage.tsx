@@ -4,6 +4,7 @@ import rehypeHighlight from "rehype-highlight";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
+import { MermaidBlock } from "@/components/markdown/MermaidBlock";
 import { cn } from "@/lib/utils";
 
 interface MarkdownMessageProps {
@@ -36,15 +37,7 @@ function isSafeHref(href?: string): boolean {
   );
 }
 
-function CodeBlock({
-  children,
-  variant,
-}: {
-  children?: React.ReactNode;
-  variant: "default" | "human";
-}) {
-  const [copied, setCopied] = useState(false);
-
+function parseCodeBlock(children?: React.ReactNode) {
   const codeElement = React.Children.toArray(children).find((child) =>
     React.isValidElement<{ className?: string; children?: React.ReactNode }>(
       child,
@@ -59,6 +52,46 @@ function CodeBlock({
   const rawCode = extractTextFromNode(
     codeElement?.props.children ?? children,
   ).replace(/\n$/, "");
+
+  return { language, rawCode };
+}
+
+function CodeBlock({
+  children,
+  variant,
+}: {
+  children?: React.ReactNode;
+  variant: "default" | "human";
+}) {
+  const { language, rawCode } = parseCodeBlock(children);
+
+  if (language.toLowerCase() === "mermaid") {
+    return <MermaidBlock code={rawCode} variant={variant} />;
+  }
+
+  return (
+    <StandardCodeBlock
+      language={language}
+      rawCode={rawCode}
+      variant={variant}
+    >
+      {children}
+    </StandardCodeBlock>
+  );
+}
+
+function StandardCodeBlock({
+  children,
+  language,
+  rawCode,
+  variant,
+}: {
+  children?: React.ReactNode;
+  language: string;
+  rawCode: string;
+  variant: "default" | "human";
+}) {
+  const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
     if (!rawCode) return;

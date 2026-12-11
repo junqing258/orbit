@@ -97,3 +97,12 @@ CREATE TABLE IF NOT EXISTS app_settings (
     updated_at      INTEGER NOT NULL
 );
 "#;
+
+pub const MIGRATION_002_SESSION_TITLES: &str = r#"
+CREATE TABLE IF NOT EXISTS session_title_sources (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    source TEXT NOT NULL
+);
+INSERT OR IGNORE INTO session_title_sources(session_id, source)
+    SELECT id, CASE WHEN title = '新会话' THEN 'pending' ELSE 'manual' END FROM sessions;
+"#;

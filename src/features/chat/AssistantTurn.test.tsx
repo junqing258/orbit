@@ -4,14 +4,59 @@ import type { MessageItem } from "@/lib/ipc/types";
 import { AssistantTurn } from "./AssistantTurn";
 
 describe("AssistantTurn", () => {
-  it("discloses reasoning and nested tool output while keeping the answer visible", () => {
+  it("does not render empty completed reasoning as an ongoing thought", () => {
     const base = { sessionId: "s", taskId: "t", nativeItemId: null, seq: 1, role: "assistant", createdAt: 1000 };
+    render(<AssistantTurn running={false} messages={[
+      { ...base, id: "r", msgType: "reasoning", content: { summary: [], content: [], orbitStatus: "completed" } },
+      { ...base, id: "a", msgType: "agentMessage", content: { text: "已完成检查", phase: "final_answer" } },
+    ]} />);
+    fireEvent.click(screen.getByRole("button", { name: "已完成" }));
+    expect(screen.queryByText("正在思考…")).not.toBeInTheDocument();
+    expect(screen.queryByText("思考摘要")).not.toBeInTheDocument();
+    expect(screen.getByText("本轮没有可展示的过程记录")).toBeVisible();
+    expect(screen.getByText("已完成检查")).toBeVisible();
+  });
+
+  it("discloses reasoning and nested tool output while keeping the answer visible", () => {
+    const base = {
+      sessionId: "s",
+      taskId: "t",
+      nativeItemId: null,
+      seq: 1,
+      role: "assistant",
+      createdAt: 1000,
+    };
     const messages: MessageItem[] = [
-      { ...base, id: "r", msgType: "reasoning", content: { summary: [{ text: "检查依赖是否兼容" }] } },
-      { ...base, id: "c", msgType: "commandExecution", content: { command: "pnpm test", status: "completed", aggregatedOutput: "All 8 tests passed" } },
-      { ...base, id: "a", msgType: "agentMessage", content: { text: "修复已完成", phase: "final_answer" } },
+      {
+        ...base,
+        id: "r",
+        msgType: "reasoning",
+        content: { summary: [{ text: "检查依赖是否兼容" }] },
+      },
+      {
+        ...base,
+        id: "c",
+        msgType: "commandExecution",
+        content: {
+          command: "pnpm test",
+          status: "completed",
+          aggregatedOutput: "All 8 tests passed",
+        },
+      },
+      {
+        ...base,
+        id: "a",
+        msgType: "agentMessage",
+        content: { text: "修复已完成", phase: "final_answer" },
+      },
     ];
-    render(<AssistantTurn messages={messages} running={false} timing={{ startedAt: 1000, completedAt: 58000 }} />);
+    render(
+      <AssistantTurn
+        messages={messages}
+        running={false}
+        timing={{ startedAt: 1000, completedAt: 58000 }}
+      />,
+    );
     expect(screen.getByText("修复已完成")).toBeVisible();
     expect(screen.queryByText("检查依赖是否兼容")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /用时 57s/ }));

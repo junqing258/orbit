@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use orbit_core::{AgentAdapter, AgentEvent, RuntimeStatus, SessionStatus, StreamDelta, TaskStatus};
@@ -7,7 +8,40 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 use tracing::debug;
 
-use crate::state::AppState;
+use crate::state::{ActiveTaskRef, AppState};
+
+fn take_terminal_task(
+    tasks: &mut HashMap<String, ActiveTaskRef>,
+    completed: &mut HashSet<(String, String)>,
+    session_id: &str,
+    native_turn_id: &str,
+) -> Option<ActiveTaskRef> {
+    let key = (session_id.to_string(), native_turn_id.to_string());
+    if completed.contains(&key) { return None; }
+    let active = tasks.get(session_id)?;
+    if !active.native_turn_id.is_empty() && active.native_turn_id != native_turn_id { return None; }
+    completed.insert(key);
+    tasks.remove(session_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_completion_cannot_remove_the_next_queued_task() {
+        let mut tasks = HashMap::new();
+        let mut completed = HashSet::new();
+        tasks.insert("s".into(), ActiveTaskRef { task_id: "a".into(), runtime_id: "rt".into(), native_turn_id: String::new() });
+        assert_eq!(take_terminal_task(&mut tasks, &mut completed, "s", "native-a").unwrap().task_id, "a");
+        tasks.insert("s".into(), ActiveTaskRef { task_id: "b".into(), runtime_id: "rt".into(), native_turn_id: String::new() });
+        assert!(take_terminal_task(&mut tasks, &mut completed, "s", "native-a").is_none());
+        assert_eq!(tasks["s"].task_id, "b");
+        tasks.get_mut("s").unwrap().native_turn_id = "native-b".into();
+        assert!(take_terminal_task(&mut tasks, &mut completed, "s", "unrelated").is_none());
+        assert_eq!(take_terminal_task(&mut tasks, &mut completed, "s", "native-b").unwrap().task_id, "b");
+    }
+}
 
 /// Subscribes to `CodexAppServerAdapter` events, translates native IDs to Orbit session IDs,
 /// coalesces streaming text deltas into 24ms batches, and emits lightweight Tauri events.
@@ -50,8 +84,19 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
     });
 
     tauri::async_runtime::spawn(async move {
+        let mut completed_turns = HashSet::new();
         while let Ok(event) = rx.recv().await {
             match event {
+                AgentEvent::SessionTitleUpdated { session_id, title } => {
+                    let orbit_sid = state.native_to_orbit_session.read().await.get(&session_id).cloned();
+                    if let Some(sid) = orbit_sid {
+                        if state.db.update_auto_session_title(&sid, &title).unwrap_or(false) {
+                            if let Ok(Some(session)) = state.db.get_session(&sid) {
+                                let _ = app.emit("session:title_updated", json!({ "sessionId": sid, "title": session.title, "updatedAt": session.updated_at }));
+                            }
+                        }
+                    }
+                }
                 AgentEvent::StreamDelta(mut delta) => {
                     if let Some(orbit_sid) = state
                         .native_to_orbit_session
@@ -128,12 +173,11 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                     {
                         session_id = orbit_sid;
                     }
-                    if let Some(active) = state
-                        .active_tasks_by_session
-                        .write()
-                        .await
-                        .remove(&session_id)
-                    {
+                    let active = {
+                        let mut tasks = state.active_tasks_by_session.write().await;
+                        take_terminal_task(&mut tasks, &mut completed_turns, &session_id, &task_id)
+                    };
+                    if let Some(active) = active {
                         task_id = active.task_id.clone();
                         state
                             .runtime_pool
@@ -144,7 +188,7 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                             status,
                             error_message.as_deref(),
                         );
-                    }
+                    } else { continue; }
                     let sess_status = match status {
                         TaskStatus::Running => SessionStatus::Running,
                         TaskStatus::Failed => SessionStatus::Error,
@@ -175,6 +219,17 @@ pub fn spawn_event_bridge(app: AppHandle, state: Arc<AppState>) {
                             .write()
                             .await
                             .retain(|_, rid| rid != &runtime_id);
+                        let affected: Vec<_> = state.active_tasks_by_session.read().await.iter()
+                            .filter(|(_, task)| task.runtime_id == runtime_id)
+                            .map(|(sid, task)| (sid.clone(), task.task_id.clone())).collect();
+                        for (sid, task_id) in affected {
+                            state.active_tasks_by_session.write().await.remove(&sid);
+                            state.runtime_pool.decrement_active_tasks(&runtime_id).await;
+                            let error = message.as_deref().unwrap_or("运行时已停止");
+                            let _ = state.db.update_task_status(&task_id, TaskStatus::Failed, Some(error));
+                            let _ = state.db.update_session_status(&sid, SessionStatus::Error);
+                            let _ = app.emit("task:status_changed", json!({ "sessionId": sid, "taskId": task_id, "status": TaskStatus::Failed, "errorMessage": error }));
+                        }
                     }
                     let _ = app.emit(
                         "runtime:status_changed",

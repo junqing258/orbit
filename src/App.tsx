@@ -23,7 +23,7 @@ function resolveIsDark(theme: "light" | "dark" | "system"): boolean {
 
 export function App() {
   const { activeWorkspaceId, loadWorkspaces } = useWorkspaceStore();
-  const { activeSessionId, loadSessions, updateSessionStatus } =
+  const { activeSessionId, loadSessions, updateSessionStatus, updateSessionTitle } =
     useSessionStore();
   const {
     pendingApprovals,
@@ -65,6 +65,7 @@ export function App() {
 
     void (async () => {
       const fns = await Promise.all([
+        ipc.onSessionTitleUpdated(updateSessionTitle),
         ipc.onStreamBatch((batch) => applyStreamBatch(batch)),
         ipc.onItemUpsert((item) => upsertItem(item)),
         ipc.onApprovalRequested((req) => {
@@ -96,6 +97,7 @@ export function App() {
     upsertItem,
     addApproval,
     updateSessionStatus,
+    updateSessionTitle,
     applyRefreshed,
     setError,
   ]);

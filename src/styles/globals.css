@@ -296,6 +296,16 @@ body,
   padding-inline: clamp(20px, 3vw, 32px);
 }
 
+.orbit-mermaid-svg {
+  display: flex;
+  justify-content: center;
+}
+
+.orbit-mermaid-svg > svg {
+  max-width: 100%;
+  height: auto;
+}
+
 .orbit-markdown .orbit-code-block pre code {
   display: block;
   background: transparent;

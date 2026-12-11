@@ -105,7 +105,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => void addWorkspaceFromDialog()}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] border border-dashed border-hairline bg-canvas/50 px-3 py-2 text-left text-xs text-steel transition-colors hover:border-ink/40 hover:bg-canvas hover:text-ink"
+            className="flex w-full cursor-pointer items-center gap-2 rounded-full border border-dashed border-hairline bg-canvas/50 px-3 py-2 text-left text-xs text-steel transition-colors hover:border-ink/40 hover:bg-canvas hover:text-ink"
           >
             <FolderPlus className="h-3.5 w-3.5 shrink-0" />
             <span>添加本地项目目录</span>
@@ -161,7 +161,7 @@ export function Sidebar() {
 
       <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-0.5">
         {currentSessions.length === 0 ? (
-          <div className="rounded-[6px] border border-hairline bg-canvas/50 px-3 py-4 text-center text-[11.5px] leading-relaxed text-steel">
+          <div className="rounded-2xl border border-hairline bg-canvas/50 px-3.5 py-4 text-center text-[11.5px] leading-relaxed text-steel">
             {activeWorkspaceId
               ? "点击上方「新建会话」开始 Codex 协作"
               : "请先选择或添加本地项目"}
@@ -208,7 +208,7 @@ export function Sidebar() {
 
       {/* Compact Provider Status Card + Preferences Footer (aligned with Nexo) */}
       <div className="mt-auto space-y-2.5 px-3 pt-2 pb-3">
-        <div className="rounded-[6px] border border-hairline bg-canvas px-3 py-2 text-[11px]">
+        <div className="rounded-2xl border border-hairline bg-canvas px-3.5 py-2.5 text-[11px] shadow-lift">
           <div className="flex items-center justify-between gap-2 py-0.5 text-steel">
             <span>当前供应商</span>
             <button

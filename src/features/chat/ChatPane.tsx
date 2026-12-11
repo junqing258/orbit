@@ -333,9 +333,8 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
 
   const handleInterrupt = async () => {
     if (!activeSessionId) return;
-    pauseQueue(activeSessionId);
     try {
-      await ipc.agentInterruptTurn(activeSessionId);
+      await useMessageQueueStore.getState().stop(activeSessionId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }

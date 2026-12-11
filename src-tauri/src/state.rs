@@ -34,6 +34,8 @@ impl AppState {
     pub fn initialize() -> orbit_core::Result<Self> {
         let db_path = OrbitDb::default_db_path()?;
         let db = OrbitDb::open(db_path)?;
+        // A new app process owns no previous runtime or active task references.
+        db.recover_inactive_sessions(None)?;
         let initial_cc = load_ccswitch_codex_providers();
 
         Ok(Self {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -29,15 +29,92 @@ struct RuntimeProcess {
     child: Arc<Mutex<Child>>,
 }
 
+const ORBIT_MODEL_PROVIDER: &str = "orbit_session";
+const ORBIT_API_KEY_ENV: &str = "ORBIT_PROVIDER_API_KEY";
+
+fn has_provider_override(spec: &RuntimeSpawnSpec) -> bool {
+    spec.base_url
+        .as_deref()
+        .is_some_and(|url| !url.trim().is_empty())
+}
+
+fn provider_config(spec: &RuntimeSpawnSpec) -> Value {
+    let mut config = json!({
+        "name": "Orbit",
+        "base_url": spec.base_url.as_deref().unwrap_or_default().trim(),
+        "wire_api": "responses",
+        "requires_openai_auth": false,
+    });
+    if spec
+        .api_key
+        .as_deref()
+        .is_some_and(|key| !key.trim().is_empty())
+    {
+        config["env_key"] = json!(ORBIT_API_KEY_ENV);
+    }
+    config
+}
+
+#[derive(Default)]
+struct ReasoningBuffer {
+    summary: BTreeMap<u64, String>,
+    content: BTreeMap<u64, String>,
+}
+
+fn has_reasoning_text(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(parts) => parts.iter().any(has_reasoning_text),
+        Value::Object(part) => has_reasoning_text(&part["text"]) || has_reasoning_text(&part["content"]),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reasoning_deltas_survive_empty_completion_and_keep_summary_sections_separate() {
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let approvals = Arc::new(Mutex::new(HashMap::new()));
+        let threads = Arc::new(Mutex::new(HashMap::new()));
+        let mut reasoning = HashMap::new();
+        let (events, mut rx) = broadcast::channel(8);
+        for (index, delta) in [(0, "先核对"), (0, "配置"), (1, "再运行测试")] {
+            handle_incoming_rpc("rt", json!({ "method": "item/reasoning/summaryTextDelta", "params": { "threadId": "thread", "turnId": "turn", "itemId": "r", "summaryIndex": index, "delta": delta } }), &pending, &approvals, &threads, &events, &mut reasoning).await;
+            assert!(matches!(rx.recv().await.unwrap(), AgentEvent::StreamDelta(_)));
+        }
+        handle_incoming_rpc("rt", json!({ "method": "item/completed", "params": { "threadId": "thread", "turnId": "turn", "item": { "id": "r", "type": "reasoning", "summary": [], "content": [] } } }), &pending, &approvals, &threads, &events, &mut reasoning).await;
+        let AgentEvent::ItemUpsert(item) = rx.recv().await.unwrap() else { panic!("expected reasoning snapshot"); };
+        assert_eq!(item.content["summary"], json!(["先核对配置", "再运行测试"]));
+        assert_eq!(item.content["orbitStatus"], "completed");
+        assert!(reasoning.is_empty());
+    }
+
+    #[tokio::test]
+    async fn native_title_updates_use_thread_name_and_ignore_cleared_names() {
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let approvals = Arc::new(Mutex::new(HashMap::new()));
+        let threads = Arc::new(Mutex::new(HashMap::new()));
+        let mut reasoning = HashMap::new();
+        let (events, mut rx) = broadcast::channel(8);
+        handle_incoming_rpc("rt", json!({ "method": "thread/name/updated", "params": { "threadId": "native-session", "threadName": "审核 FFmpeg 整合方案" } }), &pending, &approvals, &threads, &events, &mut reasoning).await;
+        let AgentEvent::SessionTitleUpdated { session_id, title } = rx.recv().await.unwrap() else { panic!("expected title update"); };
+        assert_eq!(session_id, "native-session");
+        assert_eq!(title, "审核 FFmpeg 整合方案");
+        for params in [json!({ "threadId": "native-session" }), json!({ "threadId": "native-session", "threadName": "  " })] {
+            handle_incoming_rpc("rt", json!({ "method": "thread/name/updated", "params": params }), &pending, &approvals, &threads, &events, &mut reasoning).await;
+            assert!(rx.try_recv().is_err());
+        }
+    }
 
     #[tokio::test]
     async fn item_lifecycle_preserves_tool_payload_and_records_completion() {
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let approvals = Arc::new(Mutex::new(HashMap::new()));
         let threads = Arc::new(Mutex::new(HashMap::new()));
+        let mut reasoning = HashMap::new();
         let (events, mut rx) = broadcast::channel(8);
         for method in ["item/started", "item/completed"] {
             handle_incoming_rpc("rt", json!({ "method": method, "params": {
@@ -46,7 +123,7 @@ mod activity_tests {
                     "status": if method == "item/started" { "inProgress" } else { "completed" },
                     "aggregatedOutput": "8 tests passed"
                 }
-            }}), &pending, &approvals, &threads, &events).await;
+            }}), &pending, &approvals, &threads, &events, &mut reasoning).await;
             let AgentEvent::ItemUpsert(item) = rx.recv().await.unwrap() else { panic!("expected item") };
             assert_eq!(item.content["command"], "pnpm test");
             assert_eq!(item.content["aggregatedOutput"], "8 tests passed");
@@ -171,6 +248,31 @@ impl AgentAdapter for CodexAppServerAdapter {
             cmd.env(k, v);
         }
 
+        if has_provider_override(&spec) {
+            // OPENAI_BASE_URL only affects Codex's built-in OpenAI provider. A user's
+            // custom model_provider (or a saved thread) otherwise keeps its own URL.
+            // Use process-local CLI overrides without modifying the user's config.
+            let api_key = spec
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty());
+            if let Some(key) = api_key {
+                cmd.env(ORBIT_API_KEY_ENV, key);
+            } else {
+                cmd.env_remove(ORBIT_API_KEY_ENV);
+            }
+            cmd.arg("-c")
+                .arg(format!("model_provider=\"{ORBIT_MODEL_PROVIDER}\""));
+            // These scalar JSON values are valid TOML values too; Command passes
+            // each argument directly, including any quotes in a provider URL.
+            for (key, value) in provider_config(&spec).as_object().unwrap() {
+                cmd.arg("-c").arg(format!(
+                    "model_providers.{ORBIT_MODEL_PROVIDER}.{key}={value}"
+                ));
+            }
+        }
+
         let mut child = cmd.spawn().map_err(|e| {
             OrbitError::Runtime(format!(
                 "failed to spawn codex app-server ({}): {e}",
@@ -240,6 +342,7 @@ impl AgentAdapter for CodexAppServerAdapter {
         let config_version_r = spec.config_version.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
+            let mut reasoning = HashMap::new();
             while let Ok(Some(line)) = reader.next_line().await {
                 if line.trim().is_empty() {
                     continue;
@@ -253,6 +356,7 @@ impl AgentAdapter for CodexAppServerAdapter {
                             &pending_approvals,
                             &turn_threads,
                             &events_tx,
+                            &mut reasoning,
                         )
                         .await;
                     }
@@ -355,6 +459,7 @@ impl AgentAdapter for CodexAppServerAdapter {
                 json!({
                     "cwd": req.cwd,
                     "model": req.model,
+                    "modelProvider": has_provider_override(&rt.spec).then_some(ORBIT_MODEL_PROVIDER),
                     "approvalPolicy": req.approval_policy,
                     "sandbox": req.sandbox_mode,
                 }),
@@ -380,13 +485,30 @@ impl AgentAdapter for CodexAppServerAdapter {
         native_session_id: &str,
     ) -> Result<NativeSessionSnapshot> {
         let rt = self.get_runtime(runtime_id).await?;
-        let _resp = self
-            .rpc_call(
-                &rt,
-                "thread/resume",
-                json!({ "threadId": native_session_id }),
-            )
-            .await?;
+        let mut params = json!({ "threadId": native_session_id });
+        if has_provider_override(&rt.spec) {
+            // Codex rejects changing a persisted thread's provider ID on resume.
+            // Preserve that ID and bind its definition to the selected route.
+            let thread = self
+                .rpc_call(
+                    &rt,
+                    "thread/read",
+                    json!({ "threadId": native_session_id, "includeTurns": false }),
+                )
+                .await?;
+            let provider = thread
+                .pointer("/thread/modelProvider")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    OrbitError::Protocol("missing model provider in thread/read response".into())
+                })?;
+            params["modelProvider"] = json!(provider);
+            // Config overrides are flattened dotted keys in the app-server protocol.
+            params["config"] = json!({
+                format!("model_providers.{provider}"): provider_config(&rt.spec),
+            });
+        }
+        let _resp = self.rpc_call(&rt, "thread/resume", params).await?;
 
         Ok(NativeSessionSnapshot {
             native_session_id: native_session_id.to_string(),
@@ -405,6 +527,7 @@ impl AgentAdapter for CodexAppServerAdapter {
                     "input": [{ "type": "text", "text": req.prompt }],
                     "model": req.model,
                     "effort": req.reasoning_effort,
+                    "summary": "auto",
                 }),
             )
             .await?;
@@ -475,6 +598,7 @@ async fn handle_incoming_rpc(
     pending_approvals: &Arc<Mutex<HashMap<String, Value>>>,
     turn_threads: &Arc<Mutex<HashMap<String, String>>>,
     events_tx: &broadcast::Sender<AgentEvent>,
+    reasoning: &mut HashMap<(String, String, String), ReasoningBuffer>,
 ) {
     // 1. Response to client-initiated request
     if msg.get("method").is_none() {
@@ -548,6 +672,11 @@ async fn handle_incoming_rpc(
         .to_string();
 
     match method {
+        "thread/name/updated" => {
+            if let Some(title) = params.get("threadName").and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty()) {
+                let _ = events_tx.send(AgentEvent::SessionTitleUpdated { session_id, title: title.to_string() });
+            }
+        }
         "item/agentMessage/delta" | "item/plan/delta" => {
             if let Some(delta) = params.get("delta").and_then(Value::as_str) {
                 let _ = events_tx.send(AgentEvent::StreamDelta(StreamDelta {
@@ -561,6 +690,10 @@ async fn handle_incoming_rpc(
         }
         "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
             if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                let buffer = reasoning.entry((session_id.clone(), task_id.clone(), item_id.clone())).or_default();
+                let parts = if method == "item/reasoning/summaryTextDelta" { &mut buffer.summary } else { &mut buffer.content };
+                let index = params.get("summaryIndex").or_else(|| params.get("contentIndex")).and_then(Value::as_u64).unwrap_or(0);
+                parts.entry(index).or_default().push_str(delta);
                 let _ = events_tx.send(AgentEvent::StreamDelta(StreamDelta {
                     session_id,
                     task_id,
@@ -596,6 +729,16 @@ async fn handle_incoming_rpc(
                 }
                 let now = Utc::now().timestamp_millis();
                 let mut content = item.clone();
+                if msg_type == "reasoning" && method == "item/completed" {
+                    if let Some(buffer) = reasoning.remove(&(session_id.clone(), task_id.clone(), item_id.clone())) {
+                        if !has_reasoning_text(&content["summary"]) && !buffer.summary.is_empty() {
+                            content["summary"] = json!(buffer.summary.into_values().collect::<Vec<_>>());
+                        }
+                        if !has_reasoning_text(&content["content"]) && !buffer.content.is_empty() {
+                            content["content"] = json!(buffer.content.into_values().collect::<Vec<_>>());
+                        }
+                    }
+                }
                 content["orbitStatus"] = json!(if method == "item/completed" { "completed" } else { "running" });
                 if method == "item/completed" {
                     content["orbitCompletedAt"] = json!(now);
@@ -622,6 +765,7 @@ async fn handle_incoming_rpc(
                 .map(ToString::to_string)
                 .unwrap_or(task_id);
             turn_threads.lock().await.remove(&resolved_turn_id);
+            reasoning.retain(|(sid, turn_id, _), _| sid != &session_id || turn_id != &resolved_turn_id);
             let status_str = params
                 .pointer("/turn/status")
                 .and_then(Value::as_str)

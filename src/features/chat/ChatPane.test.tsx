@@ -11,7 +11,7 @@ import { ChatPane } from "./ChatPane";
 describe("ChatPane integration", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useMessageQueueStore.setState({ queues: {}, paused: {}, dispatching: {}, activeTurns: {}, timings: {}, handledTerminals: {} });
+    useMessageQueueStore.setState({ queues: {}, paused: {}, dispatching: {}, activeTurns: {}, timings: {}, handledTerminals: {}, immediateSends: {} });
 
     useWorkspaceStore.setState({
       workspaces: [
@@ -182,6 +182,17 @@ describe("ChatPane integration", () => {
       expect(respondSpy).toHaveBeenCalledWith("rt-1", "ap-42", "accept");
     });
     expect(screen.queryByText(/权限审批请求/)).not.toBeInTheDocument();
+  });
+
+  it("restores the send button when stopping reports that the backend task is already gone", async () => {
+    vi.spyOn(ipc, "agentInterruptTurn").mockRejectedValue("当前会话没有正在运行的任务");
+    useSessionStore.getState().updateSessionStatus("sess-1", "running");
+    render(<ChatPane />);
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "停止" })).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "发送" })).toBeInTheDocument();
+    expect(screen.getByText("就绪")).toBeVisible();
+    expect(screen.queryByText("当前会话没有正在运行的任务")).not.toBeInTheDocument();
   });
 
   it("updates active model and model list when switching provider", async () => {

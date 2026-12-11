@@ -7,12 +7,14 @@ import type {
   ApprovalRequestPayload,
   CodexBinaryInfo,
   MessageItem,
+  InterruptTurnResult,
   Provider,
   ProviderListPayload,
   ProviderModel,
   ProviderTestResult,
   RuntimeInfo,
   Session,
+  SessionTitleUpdate,
   StreamDelta,
   StructuredFileDiff,
   TaskStatus,
@@ -98,7 +100,7 @@ export const ipc = {
       { input },
     ),
   agentInterruptTurn: (sessionId: string) =>
-    call<void>("agent_interrupt_turn", { sessionId }),
+    call<InterruptTurnResult | void>("agent_interrupt_turn", { sessionId }),
   agentRespondApproval: (
     runtimeId: string,
     approvalId: string,
@@ -121,6 +123,10 @@ export const ipc = {
     call<CodexBinaryInfo>("codex_detect", { customPath }),
 
   // Event subscriptions
+  onSessionTitleUpdated: (cb: (payload: SessionTitleUpdate) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<SessionTitleUpdate>("session:title_updated", (event) => cb(event.payload))
+      : Promise.resolve(() => {}),
   onStreamBatch: (cb: (batch: StreamDelta[]) => void): Promise<UnlistenFn> =>
     isTauriRuntime()
       ? listen<StreamDelta[]>("agent:stream_batch", (e) => cb(e.payload))

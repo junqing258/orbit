@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { reasoningText } from "@/lib/messageContent";
 import type {
   ApprovalRequestPayload,
   MessageItem,
@@ -24,6 +25,11 @@ interface ChatState {
 
 let loadVersion = 0;
 
+function mergeSnapshot(item: MessageItem, live?: MessageItem): MessageItem {
+  if (item.msgType !== "reasoning" || reasoningText(item.content) || !live || !reasoningText(live.content)) return item;
+  return { ...item, content: { ...item.content, text: reasoningText(live.content), orbitReasoningFromStream: true } };
+}
+
 export const useChatStore = create<ChatState>((set, get) => ({
   activeSessionId: null,
   ids: [],
@@ -33,7 +39,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   loadSessionMessages: async (sessionId) => {
     const version = ++loadVersion;
-    set({ activeSessionId: sessionId, errorBanner: null });
+    set({ activeSessionId: sessionId, errorBanner: null, ...(get().activeSessionId !== sessionId ? { ids: [], entities: {} } : {}) });
     if (!isTauriRuntime()) {
       set({ ids: [], entities: {} });
       return;
@@ -43,8 +49,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const ids: string[] = [];
     const entities: Record<string, MessageItem> = {};
     for (const item of items) {
-      ids.push(item.id);
-      entities[item.id] = item;
+      const key = item.nativeItemId ?? item.id;
+      ids.push(key);
+      const live = get().entities[key];
+      entities[key] = live && item.content.orbitStatus !== "completed" ? live : { ...mergeSnapshot(item, live), id: key };
+    }
+    for (const key of get().ids) {
+      if (!entities[key]) {
+        ids.push(key);
+        entities[key] = get().entities[key];
+      }
     }
     set({ ids, entities });
   },
@@ -77,7 +91,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         changed = true;
         const existing = nextEntities[delta.itemId];
-        if (existing && (existing.content.orbitStatus === "completed" || existing.content.orbitCompletedAt != null || ["completed", "failed", "declined"].includes(String(existing.content.status)))) continue;
+        const hasFinalSnapshot = existing && (existing.content.orbitStatus === "completed" || existing.content.orbitCompletedAt != null || ["completed", "failed", "declined"].includes(String(existing.content.status)));
+        const canAppendReasoning = delta.kind === "reasoning" && existing && (existing.content.orbitReasoningFromStream === true || !reasoningText(existing.content));
+        if (hasFinalSnapshot && !canAppendReasoning) continue;
         if (!existing) {
           nextIds.push(delta.itemId);
           nextEntities[delta.itemId] = {
@@ -88,7 +104,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             seq: nextIds.length,
             role: "assistant",
             msgType: delta.kind === "command_output" ? "command" : delta.kind,
-            content: { text: delta.delta, orbitStatus: "running" },
+            content: { text: delta.delta, orbitStatus: "running", ...(delta.kind === "reasoning" ? { orbitReasoningFromStream: true } : {}) },
             createdAt: Date.now(),
           };
         } else {
@@ -98,7 +114,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               : "";
           nextEntities[delta.itemId] = {
             ...existing,
-            content: { ...existing.content, text: prevText + delta.delta },
+            content: { ...existing.content, text: prevText + delta.delta, ...(delta.kind === "reasoning" ? { orbitReasoningFromStream: true } : {}) },
           };
         }
       }
@@ -117,7 +133,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ids: exists ? state.ids : [...state.ids, key],
         entities: {
           ...state.entities,
-          [key]: { ...item, id: key, createdAt: state.entities[key]?.createdAt ?? item.createdAt },
+          [key]: { ...mergeSnapshot(item, state.entities[key]), id: key, createdAt: state.entities[key]?.createdAt ?? item.createdAt },
         },
       };
     }),
