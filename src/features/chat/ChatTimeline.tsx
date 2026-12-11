@@ -11,10 +11,12 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
+  Folder,
   GitBranch,
   Image as ImageIcon,
   Layers,
   Paperclip,
+  Sparkles,
   Terminal,
 } from "lucide-react";
 import { MarkdownMessage } from "@/components/markdown/MarkdownMessage";
@@ -197,6 +199,10 @@ const UserMessageRow = memo(function UserMessageRow({
                 >
                   {att.kind === "image" ? (
                     <ImageIcon className="h-3 w-3 shrink-0 text-steel" />
+                  ) : att.kind === "directory" ? (
+                    <Folder className="h-3 w-3 shrink-0 text-steel" />
+                  ) : att.kind === "skill" ? (
+                    <Sparkles className="h-3 w-3 shrink-0 text-steel" />
                   ) : (
                     <Paperclip className="h-3 w-3 shrink-0 text-steel" />
                   )}

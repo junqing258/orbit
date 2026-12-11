@@ -40,3 +40,43 @@ test("会话菜单支持重命名、归档、恢复和确认删除", async ({ pa
   await expect(page.locator("main header h1")).toHaveText("Orbit 工作台");
   await expect(firstMessage).toBeHidden();
 });
+
+test("会话列表支持右击打开菜单且不切换当前会话", async ({ page }) => {
+  await installOrbitTauriE2E(page, { seedMessageCount: 2 });
+  await page.goto("/");
+  const sidebar = page.locator("aside");
+  await expect(page.getByText("历史压测消息 #1 — 用于验证虚拟滚动性能", { exact: true })).toBeVisible();
+
+  // Create a second session so we can verify right-clicking an inactive row doesn't switch active session
+  await sidebar.getByRole("button", { name: "新建会话" }).click();
+  await expect(page.locator("main header h1")).toHaveText("新会话 #2");
+
+  const initialRow = sidebar.getByRole("button", { name: "初始研发会话", exact: true });
+  await initialRow.click({ button: "right", position: { x: 64, y: 16 } });
+  const menu = page.getByRole("menu", { name: "会话操作 初始研发会话" });
+  await expect(menu).toBeVisible();
+  // Active session stays on the newly created session
+  await expect(page.locator("main header h1")).toHaveText("新会话 #2");
+
+  // Menu is anchored near the right-click pointer position rather than far away
+  const rowBox = await initialRow.boundingBox();
+  const menuBox = await menu.boundingBox();
+  expect(rowBox).not.toBeNull();
+  expect(menuBox).not.toBeNull();
+  expect(Math.abs(menuBox!.x - (rowBox!.x + 64))).toBeLessThan(20);
+  expect(Math.abs(menuBox!.y - (rowBox!.y + 16))).toBeLessThan(20);
+
+  // Right-clicking another row switches the open menu cleanly
+  const newRow = sidebar.getByRole("button", { name: "新会话 #2", exact: true });
+  await newRow.click({ button: "right", position: { x: 48, y: 16 } });
+  await expect(page.getByRole("menu", { name: "会话操作 初始研发会话" })).toBeHidden();
+  await expect(page.getByRole("menu", { name: "会话操作 新会话 #2" })).toBeVisible();
+
+  // Rename via right-click menu
+  await page.getByRole("menuitem", { name: "重命名" }).click();
+  await page.getByRole("textbox", { name: "会话名称" }).fill("右键重命名会话");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(page.locator("main header h1")).toHaveText("右键重命名会话");
+  await expect(sidebar.getByRole("button", { name: "右键重命名会话", exact: true })).toBeVisible();
+});

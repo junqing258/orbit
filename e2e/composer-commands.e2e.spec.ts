@@ -1,0 +1,103 @@
+import { expect, test } from "@playwright/test";
+import { installOrbitTauriE2E } from "./helpers/tauriBridge";
+
+test.describe("Composer Slash Command & @ Mention E2E", () => {
+  test("支持 Slash 命令搜索、参数补全、工作台快捷操作与自定义提示词展开", async ({
+    page,
+  }) => {
+    await installOrbitTauriE2E(page);
+    await page.goto("/");
+
+    const input = page.getByPlaceholder("和 Codex 一起工作");
+    await expect(input).toBeVisible();
+
+    // 1. Type `/` to open Slash command menu and execute `/diff`
+    await input.fill("/di");
+    const slashMenu = page.getByRole("listbox", { name: "Slash 命令菜单" });
+    await expect(slashMenu).toBeVisible();
+    await expect(slashMenu).toContainText("/diff");
+
+    await input.press("Enter");
+    await expect(page.getByText("工作区代码变更")).toBeVisible();
+    await expect(input).toHaveValue("");
+
+    // 2. Use `/effort` with interactive argument completion menu
+    await input.fill("/eff");
+    await input.press("Enter");
+    await expect(input).toHaveValue("/effort ");
+    const argMenu = page.getByRole("listbox", { name: "命令参数选项" });
+    await expect(argMenu).toBeVisible();
+    await argMenu.getByRole("option", { name: /high/ }).click();
+    await expect(page.getByRole("status")).toContainText("推理强度已切换为：高");
+
+    // 3. Run custom prompt `/git-commit` with arguments and verify expanded prompt is sent
+    await input.fill("/git-commit 优化斜杠命令交互");
+    await input.press("Enter");
+
+    await expect(
+      page.getByText("请生成提交信息，补充上下文：优化斜杠命令交互"),
+    ).toBeVisible();
+  });
+
+  test("支持 @ 检索工作区文件与 Skill 并作为结构化附件随消息发送", async ({
+    page,
+  }) => {
+    await installOrbitTauriE2E(page);
+    await page.goto("/");
+
+    const input = page.getByPlaceholder("和 Codex 一起工作");
+    await input.click();
+    await input.type("请分析 @ChatPane");
+
+    const mentionMenu = page.getByRole("listbox", { name: "@ 引用菜单" });
+    await expect(mentionMenu).toBeVisible();
+    await expect(mentionMenu).toContainText("ChatPane.tsx");
+    await input.press("Enter");
+
+    await expect(input).toHaveValue("请分析 @src/features/chat/ChatPane.tsx ");
+    const chipBar = page.getByLabel("已选文件附件");
+    await expect(chipBar).toContainText("src/features/chat/ChatPane.tsx");
+
+    // Trigger `@` via toolbar button and pick Skill
+    await page.getByRole("button", { name: "引用文件或 Skill" }).click();
+    await expect(mentionMenu).toBeVisible();
+    await mentionMenu.getByRole("option", { name: /@code-review/ }).click();
+    await expect(chipBar).toContainText("code-review");
+
+    await page.getByRole("button", { name: "发送" }).click();
+
+    await expect(
+      page.getByText("请分析 @src/features/chat/ChatPane.tsx @code-review"),
+    ).toBeVisible();
+
+    const sentAttachments = await page.evaluate(() => {
+      const api = (
+        window as unknown as {
+          __ORBIT_E2E__: {
+            getCommandLog: () => Array<{
+              cmd: string;
+              args?: { input?: { attachments?: unknown[] } };
+            }>;
+          };
+        }
+      ).__ORBIT_E2E__;
+      const sendCall = api
+        .getCommandLog()
+        .find((c) => c.cmd === "agent_send_turn");
+      return sendCall?.args?.input?.attachments ?? [];
+    });
+
+    expect(sentAttachments).toEqual([
+      {
+        path: "/Users/dev/orbit/src/features/chat/ChatPane.tsx",
+        name: "src/features/chat/ChatPane.tsx",
+        kind: "file",
+      },
+      {
+        path: "/Users/dev/orbit/.codex/skills/code-review/SKILL.md",
+        name: "code-review",
+        kind: "skill",
+      },
+    ]);
+  });
+});

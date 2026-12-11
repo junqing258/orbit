@@ -148,4 +148,58 @@ describe("Sidebar session list virtualization", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
+
+  it("opens the session menu on right-click without selecting the row and runs actions", async () => {
+    const user = userEvent.setup();
+    const session = useSessionStore.getState().sessionsByWorkspace["ws-1"][1];
+    const rename = vi.spyOn(ipc, "sessionRename").mockResolvedValue({ ...session, title: "右键重命名", updatedAt: 1000 });
+    render(<Sidebar />);
+
+    const rowButton = screen.getByRole("button", { name: "长列表会话 #2" });
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 96, clientY: 140, button: 2 });
+    fireEvent(rowButton, event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(useSessionStore.getState().activeSessionId).toBe("sess-1");
+
+    const menu = await screen.findByRole("menu", { name: "会话操作 长列表会话 #2" });
+    await user.click(within(menu).getByRole("menuitem", { name: "重命名" }));
+    const input = screen.getByRole("textbox", { name: "会话名称" });
+    await user.clear(input);
+    await user.type(input, "右键重命名");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(rename).toHaveBeenCalledWith("sess-2", "右键重命名");
+    expect(useSessionStore.getState().activeSessionId).toBe("sess-1");
+  });
+
+  it("switches to the newly right-clicked session menu and supports right-click in archive list", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(ipc, "sessionArchive").mockResolvedValue();
+    render(<Sidebar />);
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: "长列表会话 #1" }), { clientX: 80, clientY: 100, button: 2 });
+    expect(await screen.findByRole("menu", { name: "会话操作 长列表会话 #1" })).toBeInTheDocument();
+
+    // Simulate real browser sequence: pointerdown outside closes the previous menu, then contextmenu opens the new one
+    await user.pointer({ keys: "[MouseRight]", target: screen.getByRole("button", { name: "长列表会话 #3" }) });
+    await waitFor(() => {
+      expect(screen.queryByRole("menu", { name: "会话操作 长列表会话 #1" })).not.toBeInTheDocument();
+    });
+    expect(await screen.findByRole("menu", { name: "会话操作 长列表会话 #3" })).toBeInTheDocument();
+    expect(useSessionStore.getState().activeSessionId).toBe("sess-1");
+
+    // Archive via right-click menu, then verify right-click in archive list shows 恢复会话
+    await user.click(screen.getByRole("menuitem", { name: "归档" }));
+    await user.click(screen.getByRole("button", { name: "归档会话" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "已归档" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "长列表会话 #3" }), { clientX: 90, clientY: 110, button: 2 });
+    const archivedMenu = await screen.findByRole("menu", { name: "会话操作 长列表会话 #3" });
+    expect(within(archivedMenu).getByRole("menuitem", { name: "恢复会话" })).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
 });

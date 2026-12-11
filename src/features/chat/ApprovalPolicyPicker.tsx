@@ -80,19 +80,18 @@ export function ApprovalPolicyPicker({
           aria-label={`审批权限设置：${activePolicy.label}`}
           title={`审批权限：${activePolicy.label} · 沙箱：${activeSandbox.label}`}
           className={cn(
-            "relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+            "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
             policy === "never"
-              ? "text-destructive"
-              : "text-graphite hover:text-ink",
+              ? "bg-danger-soft text-destructive ring-1 ring-inset ring-danger-border/70 hover:bg-danger-soft/80"
+              : open
+                ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
+                : "text-steel hover:bg-soft-cloud hover:text-ink",
           )}
         >
-          <TriggerIcon className="h-[17px] w-[17px] stroke-[1.75]" />
-          {policy === "never" && (
-            <span
-              aria-hidden="true"
-              className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-destructive"
-            />
-          )}
+          <TriggerIcon className="h-[15px] w-[15px] shrink-0 stroke-[1.85]" />
+          <span className="hidden whitespace-nowrap tracking-[-0.01em] sm:inline">
+            {activePolicy.label}
+          </span>
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className="w-72 space-y-3 p-3">

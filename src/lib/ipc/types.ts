@@ -19,10 +19,29 @@ export type ApprovalDecisionKind = "accept" | "accept_for_session" | "decline";
 export type ApprovalPolicy = "on-request" | "untrusted" | "never";
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
+export type TurnAttachmentKind = "image" | "file" | "directory" | "skill";
+
 export interface TurnAttachment {
   path: string;
   name: string;
-  kind: "image" | "file";
+  kind: TurnAttachmentKind;
+}
+
+export interface WorkspaceFileEntry {
+  relPath: string;
+  fullPath: string;
+  name: string;
+  kind: "file" | "image" | "directory";
+}
+
+export interface CustomSlashCommand {
+  name: string;
+  description: string;
+  argumentHint: string | null;
+  kind: "prompt" | "skill";
+  source: "project_prompt" | "user_prompt" | "project_skill" | "user_skill";
+  path: string;
+  body: string | null;
 }
 
 export interface SessionTokenUsage {

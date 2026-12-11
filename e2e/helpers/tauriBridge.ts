@@ -220,6 +220,68 @@ export async function installOrbitTauriE2E(
           if (idx >= 0) workspaces.splice(idx, 1);
           return null;
         }
+        case "workspace_search_files": {
+          const query = String(args.query ?? "").trim().toLowerCase();
+          const allFiles = [
+            {
+              relPath: "src/App.tsx",
+              fullPath: "/Users/dev/orbit/src/App.tsx",
+              name: "App.tsx",
+              kind: "file",
+            },
+            {
+              relPath: "src/features/chat/ChatPane.tsx",
+              fullPath: "/Users/dev/orbit/src/features/chat/ChatPane.tsx",
+              name: "ChatPane.tsx",
+              kind: "file",
+            },
+            {
+              relPath: "src/features/chat/",
+              fullPath: "/Users/dev/orbit/src/features/chat",
+              name: "chat",
+              kind: "directory",
+            },
+            {
+              relPath: "assets/logo.png",
+              fullPath: "/Users/dev/orbit/assets/logo.png",
+              name: "logo.png",
+              kind: "image",
+            },
+            {
+              relPath: "README.md",
+              fullPath: "/Users/dev/orbit/README.md",
+              name: "README.md",
+              kind: "file",
+            },
+          ];
+          if (!query) return allFiles;
+          return allFiles.filter(
+            (item) =>
+              item.relPath.toLowerCase().includes(query) ||
+              item.name.toLowerCase().includes(query),
+          );
+        }
+        case "slash_commands_list":
+          return [
+            {
+              name: "git-commit",
+              description: "根据暂存变更生成 Conventional Commit 信息",
+              argumentHint: "optional context",
+              kind: "prompt",
+              source: "user_prompt",
+              path: "/Users/dev/.codex/prompts/git-commit.md",
+              body: "请生成提交信息，补充上下文：$ARGUMENTS",
+            },
+            {
+              name: "code-review",
+              description: "深度代码审查技能",
+              argumentHint: null,
+              kind: "skill",
+              source: "project_skill",
+              path: "/Users/dev/orbit/.codex/skills/code-review/SKILL.md",
+              body: null,
+            },
+          ];
         case "session_list": {
           const wsId = String(args.workspaceId);
           return (sessionsByWorkspace[wsId] ?? []).filter((session) => args.includeArchived || !session.isArchived);

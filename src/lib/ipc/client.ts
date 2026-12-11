@@ -6,6 +6,7 @@ import type {
   ApprovalDecisionKind,
   ApprovalRequestPayload,
   CodexBinaryInfo,
+  CustomSlashCommand,
   MessageItem,
   InterruptTurnResult,
   Provider,
@@ -23,6 +24,7 @@ import type {
   TurnAttachment,
   WorkingTreeEntry,
   Workspace,
+  WorkspaceFileEntry,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -65,6 +67,16 @@ export const ipc = {
   workspaceRename: (id: string, name: string) =>
     call<void>("workspace_rename", { id, name }),
   workspaceRemove: (id: string) => call<void>("workspace_remove", { id }),
+  workspaceSearchFiles: (workspaceId: string, query: string, limit = 30) =>
+    call<WorkspaceFileEntry[]>("workspace_search_files", {
+      workspaceId,
+      query,
+      limit,
+    }),
+  slashCommandsList: (workspaceId?: string | null) =>
+    call<CustomSlashCommand[]>("slash_commands_list", {
+      workspaceId: workspaceId ?? null,
+    }),
 
   // Sessions
   sessionList: (workspaceId: string, includeArchived = false) =>

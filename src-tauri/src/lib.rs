@@ -1,5 +1,6 @@
 mod ccswitch;
 mod commands;
+mod composer_catalog;
 mod events;
 mod file_actions;
 mod state;
@@ -69,6 +70,8 @@ pub fn run() {
             commands::workspace_add,
             commands::workspace_rename,
             commands::workspace_remove,
+            composer_catalog::workspace_search_files,
+            composer_catalog::slash_commands_list,
             commands::session_list,
             commands::session_create,
             commands::session_rename,

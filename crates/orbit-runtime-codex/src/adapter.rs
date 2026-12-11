@@ -726,6 +726,12 @@ impl AgentAdapter for CodexAppServerAdapter {
         for att in &req.attachments {
             if att.kind == "image" {
                 input_items.push(json!({ "type": "localImage", "path": att.path }));
+            } else if att.kind == "skill" {
+                input_items.push(json!({
+                    "type": "skill",
+                    "name": att.name,
+                    "path": att.path,
+                }));
             } else {
                 input_items.push(json!({
                     "type": "mention",

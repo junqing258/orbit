@@ -6,7 +6,7 @@ import { ipc, isTauriRuntime } from "@/lib/ipc/client";
 import type { MessageLinkTarget } from "@/lib/messageLinks";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
-const itemClass = "flex cursor-default select-none items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] text-ink outline-none data-[highlighted]:bg-soft-cloud data-[disabled]:opacity-40";
+const itemClass = "flex cursor-default select-none items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] text-ink outline-none data-[highlighted]:bg-soft-cloud data-[disabled]:opacity-40";
 const contentClass = "z-[60] min-w-48 rounded-[10px] border border-hairline bg-popover p-1 text-popover-foreground shadow-modal";
 
 export function MessageLinkMenu({ target, children, onOpenChange, onFeedback }: {

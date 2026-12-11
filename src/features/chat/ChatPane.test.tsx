@@ -5,6 +5,7 @@ import { useChatStore } from "@/stores/chatStore";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { DEFAULT_APP_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
+import { useUiStore } from "@/stores/uiStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import { ChatPane } from "./ChatPane";
@@ -117,6 +118,12 @@ describe("ChatPane integration", () => {
     useSettingsStore.setState({
       settings: { ...DEFAULT_APP_SETTINGS },
       loaded: true,
+    });
+    useUiStore.setState({
+      theme: "system",
+      rightPanelOpen: false,
+      rightPanelTab: "diff",
+      settingsOpen: false,
     });
   });
 
@@ -536,5 +543,213 @@ describe("ChatPane integration", () => {
       ],
     });
     expect(longAssistant).toBeGreaterThan(shortUser * 4);
+  });
+
+  it("opens slash command menu, executes local commands (/diff, /effort, /model), and expands custom prompts", async () => {
+    vi.spyOn(ipc, "slashCommandsList").mockResolvedValue([
+      {
+        name: "git-commit",
+        description: "生成提交信息",
+        argumentHint: "optional context",
+        kind: "prompt",
+        source: "user_prompt",
+        path: "/home/.codex/prompts/git-commit.md",
+        body: "Generate commit message for: $ARGUMENTS",
+      },
+    ]);
+    const sendSpy = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({
+      taskId: "t-slash",
+      runtimeId: "rt-1",
+      userMessage: {
+        id: "m-slash",
+        sessionId: "sess-1",
+        taskId: "t-slash",
+        nativeItemId: null,
+        seq: 1,
+        role: "user",
+        msgType: "text",
+        content: { text: "Generate commit message for: fix slash" },
+        createdAt: Date.now(),
+      },
+    });
+
+    render(<ChatPane />);
+    const textarea = screen.getByPlaceholderText("和 Codex 一起工作");
+
+    // 1. Typing `/` opens Slash command menu and `/diff` opens the right diff panel
+    fireEvent.change(textarea, {
+      target: { value: "/di", selectionStart: 3 },
+    });
+    const menu = screen.getByRole("listbox", { name: "Slash 命令菜单" });
+    expect(menu).toHaveTextContent("/diff");
+
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(useUiStore.getState().rightPanelOpen).toBe(true);
+    expect(useUiStore.getState().rightPanelTab).toBe("diff");
+    expect(textarea).toHaveValue("");
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    // 2. Selecting `/effort` transitions into argument picker; choosing `high` updates reasoning effort
+    fireEvent.change(textarea, {
+      target: { value: "/eff", selectionStart: 4 },
+    });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(textarea).toHaveValue("/effort ");
+    const argMenu = screen.getByRole("listbox", { name: "命令参数选项" });
+    expect(argMenu).toHaveTextContent("high");
+
+    fireEvent.change(textarea, {
+      target: { value: "/effort high", selectionStart: 12 },
+    });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(screen.getByTitle(/切换供应商、模型与推理强度/)).toHaveTextContent("高");
+    expect(textarea).toHaveValue("");
+
+    // 3. Running custom prompt command `/git-commit fix slash` expands $ARGUMENTS and dispatches turn
+    await waitFor(() => {
+      expect(ipc.slashCommandsList).toHaveBeenCalled();
+    });
+    fireEvent.change(textarea, {
+      target: { value: "/git-commit fix slash", selectionStart: 21 },
+    });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "sess-1",
+          prompt: "Generate commit message for: fix slash",
+        }),
+      );
+    });
+  });
+
+  it("supports @ file & skill mentions with keyboard navigation and attaches them on send", async () => {
+    vi.spyOn(ipc, "slashCommandsList").mockResolvedValue([
+      {
+        name: "code-audit",
+        description: "安全审计技能",
+        argumentHint: null,
+        kind: "skill",
+        source: "project_skill",
+        path: "/tmp/orbit/.codex/skills/code-audit/SKILL.md",
+        body: null,
+      },
+    ]);
+    vi.spyOn(ipc, "workspaceSearchFiles").mockResolvedValue([
+      {
+        relPath: "src/App.tsx",
+        fullPath: "/tmp/orbit/src/App.tsx",
+        name: "App.tsx",
+        kind: "file",
+      },
+      {
+        relPath: "src/features/chat/ChatPane.tsx",
+        fullPath: "/tmp/orbit/src/features/chat/ChatPane.tsx",
+        name: "ChatPane.tsx",
+        kind: "file",
+      },
+    ]);
+    const sendSpy = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({
+      taskId: "t-at",
+      runtimeId: "rt-1",
+      userMessage: {
+        id: "m-at",
+        sessionId: "sess-1",
+        taskId: "t-at",
+        nativeItemId: null,
+        seq: 1,
+        role: "user",
+        msgType: "text",
+        content: { text: "请检查 @src/features/chat/ChatPane.tsx 和 @code-audit" },
+        createdAt: Date.now(),
+      },
+    });
+
+    render(<ChatPane />);
+    const textarea = screen.getByPlaceholderText("和 Codex 一起工作");
+
+    // Type `@` after text to trigger file search
+    fireEvent.change(textarea, {
+      target: { value: "请检查 @", selectionStart: 5 },
+    });
+
+    const mentionMenu = await screen.findByRole("listbox", {
+      name: "@ 引用菜单",
+    });
+    await waitFor(() => {
+      expect(mentionMenu).toHaveTextContent("ChatPane.tsx");
+      expect(mentionMenu).toHaveTextContent("@code-audit");
+    });
+
+    // Navigate down to second item (ChatPane.tsx) and select with Enter
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    expect(textarea).toHaveValue("请检查 @src/features/chat/ChatPane.tsx ");
+    const chipBar = screen.getByLabelText("已选文件附件");
+    expect(chipBar).toHaveTextContent("src/features/chat/ChatPane.tsx");
+
+    // Also click the `@` toolbar button to insert another mention and pick the Skill
+    fireEvent.click(screen.getByRole("button", { name: "引用文件或 Skill" }));
+    const skillOption = await screen.findByRole("option", {
+      name: /@code-audit/,
+    });
+    fireEvent.click(skillOption);
+    expect(chipBar).toHaveTextContent("code-audit");
+
+    // Send turn and verify both file mention and skill attachment are passed
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "sess-1",
+          attachments: [
+            {
+              path: "/tmp/orbit/src/features/chat/ChatPane.tsx",
+              name: "src/features/chat/ChatPane.tsx",
+              kind: "file",
+            },
+            {
+              path: "/tmp/orbit/.codex/skills/code-audit/SKILL.md",
+              name: "code-audit",
+              kind: "skill",
+            },
+          ],
+        }),
+      );
+    });
+  });
+
+  it("dismisses slash/mention menu on Escape and ignores menu Enter during IME composition", async () => {
+    vi.spyOn(ipc, "workspaceSearchFiles").mockResolvedValue([
+      {
+        relPath: "README.md",
+        fullPath: "/tmp/orbit/README.md",
+        name: "README.md",
+        kind: "file",
+      },
+    ]);
+
+    render(<ChatPane />);
+    const textarea = screen.getByPlaceholderText("和 Codex 一起工作");
+
+    fireEvent.change(textarea, { target: { value: "/diff", selectionStart: 5 } });
+    expect(
+      screen.getByRole("listbox", { name: "Slash 命令菜单" }),
+    ).toBeInTheDocument();
+
+    // IME Enter must NOT execute command
+    fireEvent.compositionStart(textarea);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(useUiStore.getState().rightPanelOpen).toBe(false);
+    fireEvent.compositionEnd(textarea);
+
+    // Escape closes the menu without clearing draft
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(
+      screen.queryByRole("listbox", { name: "Slash 命令菜单" }),
+    ).not.toBeInTheDocument();
+    expect(textarea).toHaveValue("/diff");
   });
 });
