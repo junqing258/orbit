@@ -129,6 +129,8 @@ pub struct WeChatChannelSettings {
     pub include_preview_links: bool,
     #[serde(default = "default_true")]
     pub sync_desktop_turns: bool,
+    #[serde(default)]
+    pub notify_other_sessions: bool,
     #[serde(default = "default_true")]
     pub auto_connect: bool,
 }
@@ -152,6 +154,7 @@ impl Default for WeChatChannelSettings {
             forward_approvals: true,
             include_preview_links: true,
             sync_desktop_turns: true,
+            notify_other_sessions: false,
             auto_connect: true,
         }
     }

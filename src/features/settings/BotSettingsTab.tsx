@@ -42,6 +42,7 @@ const DEFAULT_WECHAT_SETTINGS: WeChatChannelSettings = {
   forwardApprovals: true,
   includePreviewLinks: true,
   syncDesktopTurns: true,
+  notifyOtherSessions: false,
   autoConnect: true,
 };
 
@@ -56,12 +57,10 @@ function formatTime(ts: number | null | undefined): string {
 
 export function BotSettingsTab() {
   const channels = useBotStore((s) => s.channels);
-  const logsByChannel = useBotStore((s) => s.logsByChannel);
   const qrLogin = useBotStore((s) => s.qrLogin);
   const qrStatus = useBotStore((s) => s.qrStatus);
   const error = useBotStore((s) => s.error);
   const loadChannels = useBotStore((s) => s.loadChannels);
-  const loadLogs = useBotStore((s) => s.loadLogs);
   const startWechatQr = useBotStore((s) => s.startWechatQr);
   const cancelWechatQr = useBotStore((s) => s.cancelWechatQr);
   const updateChannel = useBotStore((s) => s.updateChannel);
@@ -101,8 +100,7 @@ export function BotSettingsTab() {
       ...DEFAULT_WECHAT_SETTINGS,
       ...wechat.settings,
     });
-    void loadLogs(wechat.id);
-  }, [wechat, loadLogs]);
+  }, [wechat]);
 
   const effectiveProviderId =
     settingsDraft.providerId || defaultProviderId || null;
@@ -133,7 +131,6 @@ export function BotSettingsTab() {
     void fetchModelsForProvider(effectiveProviderId);
   }, [wechat, effectiveProviderId, fetchModelsForProvider]);
 
-  const logs = wechat ? (logsByChannel[wechat.id] ?? []) : [];
   const statusInfo = STATUS_META[wechat?.status ?? "unbound"];
   const isBound = Boolean(wechat?.hasCredential);
   const isConnected =
@@ -515,6 +512,19 @@ export function BotSettingsTab() {
             <label className="flex cursor-pointer items-center gap-2 rounded-[6px] bg-soft-cloud px-3 py-2 text-ink">
               <input
                 type="checkbox"
+                checked={settingsDraft.notifyOtherSessions ?? false}
+                onChange={(e) =>
+                  setSettingsDraft((prev) => ({
+                    ...prev,
+                    notifyOtherSessions: e.target.checked,
+                  }))
+                }
+              />
+              <span>其他桌面会话触发审批或结束时提醒微信</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 rounded-[6px] bg-soft-cloud px-3 py-2 text-ink">
+              <input
+                type="checkbox"
                 checked={settingsDraft.autoConnect}
                 onChange={(e) =>
                   setSettingsDraft((prev) => ({
@@ -546,7 +556,7 @@ export function BotSettingsTab() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <span className="text-[11px] text-graphite">
-              审批策略沿用「引擎与路径」全局设置；微信常用指令：/ws、/new、/model、/stop、允许、拒绝
+              审批策略沿用「引擎与路径」全局设置；微信常用指令：/status、/sessions all、/peek、/ws、/new、/model、/stop
             </span>
             <Button
               size="sm"
@@ -561,73 +571,6 @@ export function BotSettingsTab() {
             <p className="text-[11.5px] text-emerald-700 dark:text-emerald-300">
               {saveMessage}
             </p>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="pb-2">
-          <div className="flex items-center justify-between gap-2">
-            <CardTitle className="text-[13px]">最近 Bot 收发记录</CardTitle>
-            {wechat && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void loadLogs(wechat.id)}
-              >
-                <RefreshCw className="h-3 w-3" />
-                刷新日志
-              </Button>
-            )}
-          </div>
-        </CardHeader>
-        <CardContent className="text-xs">
-          {logs.length === 0 ? (
-            <p className="py-3 text-center text-steel">暂无收发记录</p>
-          ) : (
-            <div className="max-h-44 divide-y divide-hairline overflow-y-auto rounded-[6px] border border-hairline bg-card">
-              {logs.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="flex items-start justify-between gap-3 px-3 py-2 text-[11px]"
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-1.5">
-                      <Badge
-                        variant={
-                          entry.direction === "inbound" ? "secondary" : "outline"
-                        }
-                        className="text-[10px]"
-                      >
-                        {entry.direction === "inbound" ? "入站" : "出站"}
-                      </Badge>
-                      <Badge
-                        variant={
-                          entry.status === "failed"
-                            ? "destructive"
-                            : entry.status === "ignored"
-                              ? "outline"
-                              : "default"
-                        }
-                        className="text-[10px]"
-                      >
-                        {entry.status}
-                      </Badge>
-                      <span className="truncate font-mono text-steel">
-                        {entry.peerId}
-                      </span>
-                    </div>
-                    <p className="break-words text-ink">{entry.summary}</p>
-                    {entry.errorMessage && (
-                      <p className="text-destructive">{entry.errorMessage}</p>
-                    )}
-                  </div>
-                  <span className="shrink-0 text-[10px] text-steel">
-                    {formatTime(entry.createdAt)}
-                  </span>
-                </div>
-              ))}
-            </div>
           )}
         </CardContent>
       </Card>

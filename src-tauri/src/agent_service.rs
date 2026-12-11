@@ -70,6 +70,51 @@ pub struct InterruptTurnOutput {
     pub task_id: Option<String>,
 }
 
+/// Create a native Codex fork and atomically cache only the selected turn's history.
+pub async fn fork_session(
+    state: &Arc<AppState>, session_id: &str, message_id: &str,
+) -> ServiceResult<orbit_core::Session> {
+    let source = state.db.get_session(session_id).map_err(map_err)?.ok_or("未找到会话")?;
+    if matches!(source.status, SessionStatus::Running | SessionStatus::WaitingApproval) ||
+        state.active_tasks_by_session.read().await.contains_key(session_id) {
+        return Err("请等待当前任务结束后再创建分支".into());
+    }
+    let native_id = source.native_session_id.as_deref().ok_or("此会话还没有 Codex 上下文")?;
+    let (turn_id, end_seq) = state.db.message_fork_point(session_id, message_id).map_err(map_err)?;
+    let workspace = state.db.get_workspace(&source.workspace_id).map_err(map_err)?.ok_or("未找到项目")?;
+    let settings = state.db.load_settings().map_err(map_err)?;
+    let provider_id = source.provider_id.clone().unwrap_or_else(|| "default".into());
+    let provider = state.resolve_runtime_provider(&provider_id).await.map_err(map_err)?;
+    let key = RuntimePoolKey { agent_type: AgentType::Codex, provider_id: provider_id.clone(),
+        config_version: provider.config_version.clone() };
+    let runtime_id = if let Some(runtime) = state.runtime_pool.find_reusable(&key).await {
+        runtime.id
+    } else {
+        let binary = detect_codex_binary(settings.codex_path.as_deref()).await;
+        let executable_path = binary.path.filter(|_| binary.found).ok_or(binary.message)?;
+        let static_ctx = state.static_server.agent_context().await;
+        let handle = state.codex_adapter.start(RuntimeSpawnSpec {
+            runtime_id: format!("rt-{}", Uuid::new_v4()), agent_type: AgentType::Codex,
+            provider_id: provider_id.clone(), config_version: provider.config_version.clone(), executable_path,
+            base_url: provider.base_url, api_key: provider.api_key, models: provider.models,
+            env_overrides: static_ctx.map(|ctx| ctx.env_overrides).unwrap_or_default(),
+        }).await.map_err(map_err)?;
+        let now = Utc::now().timestamp_millis();
+        state.runtime_pool.register(RuntimeInfo {
+            id: handle.runtime_id.clone(), agent_type: AgentType::Codex, provider_id,
+            config_version: provider.config_version, process_id: handle.process_id,
+            status: RuntimeStatus::Ready, active_tasks: 0, created_at: now, last_active_at: now,
+        }).await;
+        handle.runtime_id
+    };
+    let fork_id = state.codex_adapter.fork_at_turn(&runtime_id, native_id, &turn_id,
+        &workspace.root_path, source.model.as_deref()).await.map_err(map_err)?;
+    let fork = state.db.fork_session_history(&source, &fork_id, end_seq).map_err(map_err)?;
+    state.native_to_orbit_session.write().await.insert(fork_id, fork.id.clone());
+    state.session_runtime_map.write().await.insert(fork.id.clone(), runtime_id);
+    Ok(fork)
+}
+
 /// Core turn orchestration shared by both Desktop UI Tauri commands and the external IM Bot gateway.
 pub async fn send_turn(
     app: &AppHandle,

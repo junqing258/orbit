@@ -51,6 +51,10 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 export const ipc = {
+  sessionFork: (sessionId: string, messageId: string) =>
+    call<Session>("session_fork", { sessionId, messageId }),
+  sessionSuggestNextStep: (sessionId: string, context: { role: string; text: string }[]) =>
+    call<string | null>("session_suggest_next_step", { sessionId, context }),
   fileOpen: (path: string, workspaceId: string | null) =>
     call<void>("file_open", { path, workspaceId }),
   fileAction: (path: string, workspaceId: string | null, action: "resolve_path" | "read_text" | "save_as" | "reveal" | "vscode" | "choose_app") =>
@@ -68,6 +72,9 @@ export const ipc = {
     }
     return typeof selected === "string" ? [selected] : [];
   },
+
+  workspaceGitBranch: (workspaceId: string) =>
+    call<string | null>("workspace_git_branch", { workspaceId }),
 
   // Workspaces
   workspaceList: () => call<Workspace[]>("workspace_list"),

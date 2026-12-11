@@ -2823,6 +2823,7 @@ dependencies = [
  "orbit-runtime-codex",
  "orbit-static-server",
  "orbit-storage",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tauri",

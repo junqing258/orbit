@@ -24,6 +24,7 @@ import type { MessageItem, TurnAttachment } from "@/lib/ipc/types";
 import { cn } from "@/lib/utils";
 import type { TurnTiming } from "@/stores/messageQueueStore";
 import { useSessionStore } from "@/stores/sessionStore";
+import { MessageActions } from "./MessageActions";
 import { AssistantTurn } from "./AssistantTurn";
 import {
   getMessageText,
@@ -79,10 +80,10 @@ export function estimateTimelineRowHeight(row: TimelineRow | undefined): number 
       Array.isArray(row.message.content.attachments) &&
       row.message.content.attachments.length > 0;
     const textHeight = estimateTextBlockHeight(text, 58);
-    return Math.min(960, Math.max(88, 72 + (hasAttachments ? 30 : 0) + textHeight));
+    return Math.min(960, Math.max(120, 104 + (hasAttachments ? 30 : 0) + textHeight));
   }
 
-  let height = 84;
+  let height = 116;
   let responseCount = 0;
   for (const msg of row.messages) {
     if (isResponse(msg)) {
@@ -128,31 +129,36 @@ const UserMessageRow = memo(function UserMessageRow({
 
   return (
     <div className="flex justify-end" aria-label="用户消息">
-      <div className="min-w-0 max-w-[90%] space-y-2 rounded-[24px] bg-surface-bubble px-4 py-2.5 text-message-human sm:max-w-[85%]">
-        {msgAttachments.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {msgAttachments.map((att) => (
-              <MessageLink key={att.path} href={att.path}>
-                <span
-                  title={att.path}
-                  className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full border border-hairline bg-canvas/80 px-2.5 py-0.5 text-[11.5px] text-charcoal"
-                >
-                  {att.kind === "image" ? (
-                    <ImageIcon className="h-3 w-3 shrink-0 text-steel" />
-                  ) : att.kind === "directory" ? (
-                    <Folder className="h-3 w-3 shrink-0 text-steel" />
-                  ) : att.kind === "skill" ? (
-                    <Sparkles className="h-3 w-3 shrink-0 text-steel" />
-                  ) : (
-                    <Paperclip className="h-3 w-3 shrink-0 text-steel" />
-                  )}
-                  <span className="truncate">{att.name}</span>
-                </span>
-              </MessageLink>
-            ))}
-          </div>
-        )}
-        {msgText && <MarkdownMessage text={msgText} variant="human" className="font-medium [&_strong]:text-inherit [&_h1]:text-inherit [&_h2]:text-inherit [&_h3]:text-inherit [&_h4]:text-inherit [&_h5]:text-inherit [&_h6]:text-inherit" />}
+      <div className="group/message min-w-0 max-w-[90%] sm:max-w-[85%]">
+        <div className="space-y-2 rounded-[24px] bg-surface-bubble px-4 py-2.5 text-message-human">
+          {msgAttachments.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {msgAttachments.map((att) => (
+                <MessageLink key={att.path} href={att.path}>
+                  <span
+                    title={att.path}
+                    className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full border border-hairline bg-canvas/80 px-2.5 py-0.5 text-[11.5px] text-charcoal"
+                  >
+                    {att.kind === "image" ? (
+                      <ImageIcon className="h-3 w-3 shrink-0 text-steel" />
+                    ) : att.kind === "directory" ? (
+                      <Folder className="h-3 w-3 shrink-0 text-steel" />
+                    ) : att.kind === "skill" ? (
+                      <Sparkles className="h-3 w-3 shrink-0 text-steel" />
+                    ) : (
+                      <Paperclip className="h-3 w-3 shrink-0 text-steel" />
+                    )}
+                    <span className="truncate">{att.name}</span>
+                  </span>
+                </MessageLink>
+              ))}
+            </div>
+          )}
+          {msgText && <MarkdownMessage text={msgText} variant="human" className="font-medium [&_strong]:text-inherit [&_h1]:text-inherit [&_h2]:text-inherit [&_h3]:text-inherit [&_h4]:text-inherit [&_h5]:text-inherit [&_h6]:text-inherit" />}
+        </div>
+        <div className="flex justify-end">
+          <MessageActions message={message} text={msgText} />
+        </div>
       </div>
     </div>
   );
@@ -359,6 +365,7 @@ export const ChatTimeline = memo(
     );
 
     const virtualItems = virtualizer.getVirtualItems();
+    const lastAssistantId = [...timeline].reverse().find((row) => row.kind === "assistant")?.id;
 
     return (
       <>
@@ -395,6 +402,7 @@ export const ChatTimeline = memo(
                       <UserMessageRow message={row.message} />
                     ) : (
                       <AssistantTurn
+                        isLastAssistant={row.id === lastAssistantId}
                         messages={row.messages}
                         running={isBusy && vItem.index === timeline.length - 1}
                         timing={

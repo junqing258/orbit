@@ -11,7 +11,8 @@ use orbit_bot::{
     DEFAULT_WECHAT_ILINK_BASE_URL,
 };
 use orbit_core::{
-    redact_secrets, AgentType, ApprovalDecisionKind, ProviderModel, Session, TaskStatus, Workspace,
+    redact_secrets, AgentType, ApprovalDecisionKind, ProviderModel, Session, SessionStatus,
+    TaskStatus, Workspace,
 };
 use orbit_git::list_git_status;
 use orbit_provider_ccswitch::{fetch_provider_models, load_default_env_codex_models};
@@ -356,6 +357,18 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                             )
                             .await;
                         }
+                    } else {
+                        notify_other_session_event(
+                            &app,
+                            &state,
+                            &req.session_id,
+                            Some(&req.task_id),
+                            &format!(
+                                "⚠️ [其他会话待审批]\n操作：{}\n内容：{}\n发送 /use <会话名> 切入后可回复「允许」或「拒绝」。",
+                                req.kind, req.summary
+                            ),
+                        )
+                        .await;
                     }
                 }
                 Ok(OrbitBridgeEvent::TaskStatusChanged {
@@ -412,6 +425,35 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                     };
 
                     let Some(active) = active else {
+                        if matches!(status, TaskStatus::Completed | TaskStatus::Failed) {
+                            let notice = match status {
+                                TaskStatus::Completed => {
+                                    let msgs = state
+                                        .db
+                                        .list_messages(&session_id, None, 200)
+                                        .unwrap_or_default();
+                                    let snippet = extract_task_reply_text(&msgs, &task_id)
+                                        .map(|t| truncate_chars(t.trim(), 220))
+                                        .unwrap_or_else(|| "任务已完成".into());
+                                    format!("✅ [其他会话已完成]\n{snippet}")
+                                }
+                                TaskStatus::Failed => {
+                                    let err = error_message.as_deref().unwrap_or("未知错误");
+                                    format!("❌ [其他会话执行失败]\n{}", redact_secrets(err))
+                                }
+                                _ => String::new(),
+                            };
+                            if !notice.is_empty() {
+                                notify_other_session_event(
+                                    &app,
+                                    &state,
+                                    &session_id,
+                                    Some(&task_id),
+                                    &notice,
+                                )
+                                .await;
+                            }
+                        }
                         continue;
                     };
 
@@ -805,8 +847,9 @@ async fn handle_inbound_message(
             )
             .await;
         }
-        BotCommand::Status => {
-            let status_msg = build_status_message(state, &channel, existing_binding.as_ref()).await;
+        BotCommand::Status { all } => {
+            let status_msg =
+                build_status_message(state, &channel, existing_binding.as_ref(), all).await;
             let _ = send_text_with_ctx(
                 app,
                 state,
@@ -922,30 +965,67 @@ async fn handle_inbound_message(
             )
             .await;
         }
-        BotCommand::ListSessions => {
-            let reply = match resolve_peer_workspace(state, &channel, existing_binding.as_ref()) {
-                Some(ws) => {
-                    let sessions = state.db.list_sessions(&ws.id, false).unwrap_or_default();
-                    if sessions.is_empty() {
-                        format!("项目「{}」下暂无会话，发送 /new 创建新会话。", ws.name)
-                    } else {
-                        let current_sid = existing_binding.as_ref().map(|b| b.session_id.as_str());
-                        let mut lines = vec![format!(
-                            "💬 项目「{}」最近会话（发送 /use <编号> 切换）：",
-                            ws.name
-                        )];
-                        for (i, s) in sessions.iter().take(8).enumerate() {
-                            let marker = if current_sid == Some(s.id.as_str()) {
-                                "（当前）"
-                            } else {
-                                ""
-                            };
-                            lines.push(format!("{}. {}{}", i + 1, s.title, marker));
-                        }
-                        lines.join("\n")
+        BotCommand::ListSessions { all } => {
+            let current_sid = existing_binding.as_ref().map(|b| b.session_id.as_str());
+            let snapshots = collect_all_session_snapshots(state).await;
+            let reply = if all {
+                if snapshots.is_empty() {
+                    "当前 Orbit 暂无任何会话。".to_string()
+                } else {
+                    let mut lines = vec![
+                        "💬 全部项目最近会话（/use <编号或名称> 切换，/peek <编号或名称> 查看详情）："
+                            .to_string(),
+                    ];
+                    for (i, snap) in snapshots.iter().take(12).enumerate() {
+                        let marker = if current_sid == Some(snap.session.id.as_str()) {
+                            "（当前）"
+                        } else {
+                            ""
+                        };
+                        lines.push(format!(
+                            "{}. {} [{}] {}{}",
+                            i + 1,
+                            status_badge(snap.live_status),
+                            snap.workspace_name,
+                            snap.session.title,
+                            marker
+                        ));
                     }
+                    lines.join("\n")
                 }
-                None => "当前尚未添加项目，请先在 Orbit 桌面端添加本地项目。".to_string(),
+            } else {
+                match resolve_peer_workspace(state, &channel, existing_binding.as_ref()) {
+                    Some(ws) => {
+                        let ws_snaps: Vec<_> = snapshots
+                            .iter()
+                            .filter(|s| s.workspace_id == ws.id)
+                            .collect();
+                        if ws_snaps.is_empty() {
+                            format!("项目「{}」下暂无会话，发送 /new 创建新会话。", ws.name)
+                        } else {
+                            let mut lines = vec![format!(
+                                "💬 项目「{}」最近会话（/use <编号> 切换，/peek <编号> 查看，/sessions all 看全部项目）：",
+                                ws.name
+                            )];
+                            for (i, snap) in ws_snaps.iter().take(8).enumerate() {
+                                let marker = if current_sid == Some(snap.session.id.as_str()) {
+                                    "（当前）"
+                                } else {
+                                    ""
+                                };
+                                lines.push(format!(
+                                    "{}. {} {}{}",
+                                    i + 1,
+                                    status_badge(snap.live_status),
+                                    snap.session.title,
+                                    marker
+                                ));
+                            }
+                            lines.join("\n")
+                        }
+                    }
+                    None => "当前尚未添加项目，请先在 Orbit 桌面端添加本地项目。".to_string(),
+                }
             };
             let _ = send_text_with_ctx(
                 app,
@@ -960,34 +1040,52 @@ async fn handle_inbound_message(
             .await;
         }
         BotCommand::UseSession(target) => {
-            let reply = match resolve_peer_workspace(state, &channel, existing_binding.as_ref()) {
-                Some(ws) => {
-                    let sessions = state.db.list_sessions(&ws.id, false).unwrap_or_default();
-                    let chosen = target
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|idx| idx.checked_sub(1))
-                        .and_then(|idx| sessions.get(idx))
-                        .or_else(|| {
-                            let q = target.to_lowercase();
-                            sessions.iter().find(|s| s.title.to_lowercase().contains(&q))
-                        });
-                    match chosen {
-                        Some(sess) => {
-                            let _ = state.db.upsert_bot_binding(
-                                &msg.channel_id,
-                                &msg.peer_id,
-                                &ws.id,
-                                &sess.id,
-                                msg.context_token.as_deref(),
-                            );
-                            let _ = app.emit("bot:bindings_changed", json!({}));
-                            format!("✅ 已切换到会话「{}」（项目：{}）", sess.title, ws.name)
-                        }
-                        None => format!("未找到编号或名称为「{target}」的会话，发送 /sessions 查看列表。"),
-                    }
+            let current_ws_id =
+                resolve_peer_workspace(state, &channel, existing_binding.as_ref()).map(|w| w.id);
+            let snapshots = collect_all_session_snapshots(state).await;
+            let chosen = resolve_session_target(&snapshots, current_ws_id.as_deref(), &target);
+            let reply = match chosen {
+                Some(snap) => {
+                    let _ = state.db.upsert_bot_binding(
+                        &msg.channel_id,
+                        &msg.peer_id,
+                        &snap.workspace_id,
+                        &snap.session.id,
+                        msg.context_token.as_deref(),
+                    );
+                    let _ = app.emit("bot:bindings_changed", json!({}));
+                    format!(
+                        "✅ 已切换到会话「{}」（项目：{} · {}）",
+                        snap.session.title,
+                        snap.workspace_name,
+                        status_label(snap.live_status)
+                    )
                 }
-                None => "当前尚未添加项目，请先在 Orbit 桌面端添加本地项目。".to_string(),
+                None => format!(
+                    "未找到编号或名称为「{target}」的会话，发送 /sessions 或 /sessions all 查看列表。"
+                ),
+            };
+            let _ = send_text_with_ctx(
+                app,
+                state,
+                &msg.channel_id,
+                &msg.peer_id,
+                msg.context_token.as_deref(),
+                None,
+                None,
+                &reply,
+            )
+            .await;
+        }
+        BotCommand::PeekSession(target) => {
+            let current_ws_id =
+                resolve_peer_workspace(state, &channel, existing_binding.as_ref()).map(|w| w.id);
+            let snapshots = collect_all_session_snapshots(state).await;
+            let reply = match resolve_session_target(&snapshots, current_ws_id.as_deref(), &target) {
+                Some(snap) => build_peek_message(state, snap),
+                None => format!(
+                    "未找到编号或名称为「{target}」的会话，发送 /sessions all 查看全部会话。"
+                ),
             };
             let _ = send_text_with_ctx(
                 app,
@@ -1686,49 +1784,339 @@ async fn ensure_peer_session_binding(
         .ok_or_else(|| format!("无法加载会话绑定: {}", sess.id))
 }
 
+#[derive(Debug, Clone)]
+struct SessionLiveSnapshot {
+    workspace_id: String,
+    workspace_name: String,
+    session: Session,
+    live_status: SessionStatus,
+    pending_approvals: Vec<String>,
+}
+
+fn status_badge(status: SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::Running => "🔄",
+        SessionStatus::WaitingApproval => "⚠️",
+        SessionStatus::Error => "❌",
+        SessionStatus::Idle => "⚪",
+        SessionStatus::Archived => "📦",
+    }
+}
+
+fn status_label(status: SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::Running => "运行中",
+        SessionStatus::WaitingApproval => "待审批",
+        SessionStatus::Error => "异常",
+        SessionStatus::Idle => "空闲",
+        SessionStatus::Archived => "已归档",
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        text.to_string()
+    } else {
+        let prefix: String = text.chars().take(max_chars).collect();
+        format!("{prefix}…")
+    }
+}
+
+async fn collect_all_session_snapshots(state: &AppState) -> Vec<SessionLiveSnapshot> {
+    let workspaces = state.db.list_workspaces().unwrap_or_default();
+    let active_tasks = state.active_tasks_by_session.read().await;
+    let pending_approvals = state.pending_approvals_by_session.read().await;
+
+    let mut out = Vec::new();
+    for ws in workspaces {
+        let sessions = state.db.list_sessions(&ws.id, false).unwrap_or_default();
+        for sess in sessions {
+            let pending = pending_approvals
+                .get(&sess.id)
+                .map(|list| list.iter().map(|r| r.summary.clone()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let live_status = if !pending.is_empty() {
+                SessionStatus::WaitingApproval
+            } else if active_tasks.contains_key(&sess.id) {
+                SessionStatus::Running
+            } else {
+                sess.status
+            };
+            out.push(SessionLiveSnapshot {
+                workspace_id: ws.id.clone(),
+                workspace_name: ws.name.clone(),
+                session: sess,
+                live_status,
+                pending_approvals: pending,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.session.updated_at.cmp(&a.session.updated_at));
+    out
+}
+
+fn resolve_session_target<'a>(
+    snapshots: &'a [SessionLiveSnapshot],
+    current_workspace_id: Option<&str>,
+    target: &str,
+) -> Option<&'a SessionLiveSnapshot> {
+    let trimmed = target.trim();
+    if let Ok(idx) = trimmed.parse::<usize>() {
+        if let Some(pos) = idx.checked_sub(1) {
+            if let Some(ws_id) = current_workspace_id {
+                let ws_snaps: Vec<_> = snapshots
+                    .iter()
+                    .filter(|s| s.workspace_id == ws_id)
+                    .collect();
+                if let Some(found) = ws_snaps.get(pos).copied() {
+                    return Some(found);
+                }
+            }
+            if let Some(found) = snapshots.get(pos) {
+                return Some(found);
+            }
+        }
+    }
+    let q = trimmed.to_lowercase();
+    snapshots
+        .iter()
+        .find(|s| s.session.title.to_lowercase() == q)
+        .or_else(|| {
+            snapshots
+                .iter()
+                .find(|s| s.session.title.to_lowercase().contains(&q))
+        })
+        .or_else(|| {
+            snapshots.iter().find(|s| {
+                format!("{} {}", s.workspace_name, s.session.title)
+                    .to_lowercase()
+                    .contains(&q)
+            })
+        })
+}
+
+fn build_peek_message(state: &AppState, snap: &SessionLiveSnapshot) -> String {
+    let mut lines = vec![
+        format!(
+            "👀 会话详情：{} {}",
+            status_badge(snap.live_status),
+            snap.session.title
+        ),
+        format!("• 项目：{}", snap.workspace_name),
+        format!("• 状态：{}", status_label(snap.live_status)),
+    ];
+    if let Some(model) = snap.session.model.as_deref() {
+        lines.push(format!("• 模型：{model}"));
+    }
+    if !snap.pending_approvals.is_empty() {
+        lines.push(format!(
+            "• 待审批：{}",
+            truncate_chars(&snap.pending_approvals[0], 140)
+        ));
+    }
+
+    let messages = state
+        .db
+        .list_messages(&snap.session.id, None, 200)
+        .unwrap_or_default();
+    let last_user = messages.iter().rev().find_map(|m| {
+        if m.role == "user" {
+            m.content
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_chars(s, 140))
+        } else {
+            None
+        }
+    });
+    let last_assistant = messages.iter().rev().find_map(|m| {
+        if m.role == "assistant" && matches!(m.msg_type.as_str(), "agentMessage" | "text") {
+            m.content
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_chars(s, 400))
+        } else {
+            None
+        }
+    });
+
+    if let Some(ref u) = last_user {
+        lines.push(format!("\n最近提问：{u}"));
+    }
+    if let Some(a) = last_assistant {
+        lines.push(format!("\n最近回复：\n{a}"));
+    } else if last_user.is_none() {
+        lines.push("\n暂无消息记录。".to_string());
+    }
+    lines.push(format!(
+        "\n提示：发送 /use {} 可切换到该会话继续对话。",
+        snap.session.title
+    ));
+    lines.join("\n")
+}
+
+async fn notify_other_session_event(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    session_id: &str,
+    task_id: Option<&str>,
+    body: &str,
+) {
+    let Ok(channels) = state.db.list_bot_channels() else {
+        return;
+    };
+    let Some(sess) = state.db.get_session(session_id).ok().flatten() else {
+        return;
+    };
+    let ws_name = state
+        .db
+        .get_workspace(&sess.workspace_id)
+        .ok()
+        .flatten()
+        .map(|w| w.name)
+        .unwrap_or_else(|| "未知项目".into());
+
+    let message = format!("项目「{ws_name}」· 会话「{}」\n{body}", sess.title);
+
+    for ch in channels {
+        let settings = parse_wechat_settings(&ch);
+        if !ch.enabled
+            || !settings.notify_other_sessions
+            || resolve_channel_token(state, &ch).is_none()
+        {
+            continue;
+        }
+        let Some(owner_peer) = ch
+            .owner_peer_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| ch.allowed_peers.first().map(String::as_str))
+        else {
+            continue;
+        };
+        let _ = send_text_to_peer(
+            app,
+            state,
+            &ch.id,
+            owner_peer,
+            Some(session_id),
+            task_id,
+            &message,
+        )
+        .await;
+    }
+}
+
 async fn build_status_message(
     state: &AppState,
     channel: &BotChannelRecord,
     binding: Option<&BotSessionBinding>,
+    show_all: bool,
 ) -> String {
     let ws = resolve_peer_workspace(state, channel, binding);
     let ws_name = ws.as_ref().map(|w| w.name.as_str()).unwrap_or("未选择");
     let sess = binding.and_then(|b| state.db.get_session(&b.session_id).ok().flatten());
     let sess_title = sess.as_ref().map(|s| s.title.as_str()).unwrap_or("尚未创建");
-    let running = binding.is_some_and(|b| {
-        state
-            .active_tasks_by_session
-            .try_read()
-            .map(|m| m.contains_key(&b.session_id))
-            .unwrap_or(false)
-    });
-    let pending_count = match binding {
-        Some(b) => state
-            .pending_approvals_by_session
-            .read()
-            .await
-            .get(&b.session_id)
-            .map(Vec::len)
-            .unwrap_or(0),
-        None => 0,
-    };
+    let current_sid = binding.map(|b| b.session_id.as_str());
+
+    let snapshots = collect_all_session_snapshots(state).await;
+    let current_snap = current_sid.and_then(|sid| snapshots.iter().find(|s| s.session.id == sid));
+    let current_status = current_snap
+        .map(|s| s.live_status)
+        .unwrap_or(SessionStatus::Idle);
+    let pending_count = current_snap
+        .map(|s| s.pending_approvals.len())
+        .unwrap_or(0);
+
     let settings = state.db.load_settings().unwrap_or_default();
     let route = resolve_bot_route(state, channel, false).await;
     let model = route.model.as_deref().unwrap_or("默认模型");
 
-    format!(
-        "📊 Orbit 运行状态\n\
-         • 当前项目：{ws_name}\n\
-         • 当前会话：{sess_title}\n\
-         • 供应商：{}\n\
-         • 模型：{model}\n\
-         • 审批策略：{}\n\
-         • 任务状态：{}\n\
-         • 待审批请求：{pending_count} 条",
-        route.provider_name,
-        settings.approval_policy,
-        if running { "运行中" } else { "空闲" }
-    )
+    let mut lines = vec![
+        "📊 Orbit 运行状态".to_string(),
+        format!("• 当前项目：{ws_name}"),
+        format!("• 当前会话：{sess_title}"),
+        format!("• 供应商：{}", route.provider_name),
+        format!("• 模型：{model}"),
+        format!("• 审批策略：{}", settings.approval_policy),
+        format!(
+            "• 任务状态：{} {}",
+            status_badge(current_status),
+            status_label(current_status)
+        ),
+        format!("• 待审批请求：{pending_count} 条"),
+    ];
+
+    let others: Vec<_> = snapshots
+        .iter()
+        .filter(|s| current_sid != Some(s.session.id.as_str()))
+        .collect();
+
+    if !others.is_empty() {
+        let active_others: Vec<_> = others
+            .iter()
+            .copied()
+            .filter(|s| {
+                matches!(
+                    s.live_status,
+                    SessionStatus::Running | SessionStatus::WaitingApproval | SessionStatus::Error
+                )
+            })
+            .collect();
+
+        if show_all {
+            lines.push(format!("\n📋 其他会话总览（共 {} 个，展示最近 12 个）：", others.len()));
+            for snap in others.iter().take(12) {
+                let extra = snap
+                    .pending_approvals
+                    .first()
+                    .map(|p| format!(" · 审批：{}", truncate_chars(p, 48)))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "• {} [{}] {}（{}）{}",
+                    status_badge(snap.live_status),
+                    snap.workspace_name,
+                    snap.session.title,
+                    status_label(snap.live_status),
+                    extra
+                ));
+            }
+        } else if !active_others.is_empty() {
+            lines.push(format!(
+                "\n🔔 其他活跃/异常会话（{} / {}）：",
+                active_others.len(),
+                others.len()
+            ));
+            for snap in active_others.iter().take(8) {
+                let extra = snap
+                    .pending_approvals
+                    .first()
+                    .map(|p| format!(" · 审批：{}", truncate_chars(p, 48)))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "• {} [{}] {}（{}）{}",
+                    status_badge(snap.live_status),
+                    snap.workspace_name,
+                    snap.session.title,
+                    status_label(snap.live_status),
+                    extra
+                ));
+            }
+            lines.push("提示：发送 /peek <会话名> 查看进展，/status all 查看全部会话。".to_string());
+        } else {
+            lines.push(format!(
+                "\n其他 {} 个会话均为空闲（发送 /sessions all 查看列表）。",
+                others.len()
+            ));
+        }
+    }
+
+    lines.join("\n")
 }
 
 async fn send_text_to_peer(
@@ -2313,5 +2701,104 @@ mod tests {
         assert_eq!(route.provider_id, "ccswitch:p1");
         assert_eq!(route.provider_name, "My Relay");
         assert_eq!(route.model.as_deref(), Some("gpt-5.4"));
+    }
+
+    #[tokio::test]
+    async fn status_reports_running_and_pending_approval_other_sessions_across_workspaces() {
+        use crate::state::ActiveTaskRef;
+        use orbit_core::ApprovalRequestPayload;
+        use orbit_provider_ccswitch::CcSwitchStatus;
+        use orbit_runtime_codex::CodexAppServerAdapter;
+        use orbit_static_server::StaticServerManager;
+        use tokio::sync::broadcast;
+
+        let db = OrbitDb::open_in_memory().unwrap();
+        let ws1 = db.add_workspace("Orbit", "/tmp/orbit-s1").unwrap();
+        let ws2 = db.add_workspace("Backend", "/tmp/backend-s2").unwrap();
+        let s1 = db
+            .create_session(&ws1.id, "微信主会话", AgentType::Codex, None, None, None)
+            .unwrap();
+        let s2 = db
+            .create_session(&ws2.id, "重构数据库", AgentType::Codex, None, None, None)
+            .unwrap();
+        let s3 = db
+            .create_session(&ws2.id, "跑集成测试", AgentType::Codex, None, None, None)
+            .unwrap();
+
+        let state = AppState {
+            db,
+            credentials: CredentialStore::new(),
+            runtime_pool: orbit_core::RuntimePool::new(),
+            codex_adapter: Arc::new(CodexAppServerAdapter::new()),
+            ccswitch_status: Arc::new(RwLock::new(CcSwitchStatus {
+                installed: false,
+                config_dir: None,
+                source_format: None,
+                provider_count: 0,
+                last_error: None,
+            })),
+            ccswitch_records: Arc::new(RwLock::new(vec![])),
+            session_runtime_map: Arc::new(RwLock::new(HashMap::new())),
+            native_to_orbit_session: Arc::new(RwLock::new(HashMap::new())),
+            active_tasks_by_session: Arc::new(RwLock::new(HashMap::from([(
+                s2.id.clone(),
+                ActiveTaskRef {
+                    task_id: "t2".into(),
+                    runtime_id: "rt".into(),
+                    native_turn_id: "nt2".into(),
+                },
+            )]))),
+            pending_approvals_by_session: Arc::new(RwLock::new(HashMap::from([(
+                s3.id.clone(),
+                vec![ApprovalRequestPayload {
+                    approval_id: "ap-1".into(),
+                    runtime_id: "rt".into(),
+                    session_id: s3.id.clone(),
+                    task_id: "t3".into(),
+                    kind: "command".into(),
+                    summary: "pnpm test:e2e".into(),
+                    detail: json!({}),
+                }],
+            )]))),
+            orbit_events_tx: broadcast::channel(16).0,
+            watcher_guard: std::sync::Mutex::new(None),
+            static_server: StaticServerManager::new(orbit_static_server::StaticServerConfig {
+                enabled: false,
+                ..orbit_static_server::StaticServerConfig::default()
+            }),
+            bot_gateway: BotGateway::new(),
+        };
+
+        let ch = BotChannelRecord {
+            id: "wechat-default".into(),
+            channel_type: "wechat_ilink".into(),
+            name: "微信".into(),
+            enabled: true,
+            credential_ref: None,
+            account_id: None,
+            owner_peer_id: None,
+            default_workspace_id: Some(ws1.id.clone()),
+            allowed_peers: vec![],
+            config: json!({}),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let binding = BotSessionBinding {
+            id: "b1".into(),
+            channel_id: "wechat-default".into(),
+            peer_id: "owner@im.wechat".into(),
+            workspace_id: ws1.id.clone(),
+            session_id: s1.id.clone(),
+            context_token: None,
+            context_updated_at: None,
+            last_reply_cache: None,
+            updated_at: 0,
+        };
+
+        let status = build_status_message(&state, &ch, Some(&binding), false).await;
+        assert!(status.contains("其他活跃/异常会话"));
+        assert!(status.contains("[Backend] 重构数据库（运行中）"));
+        assert!(status.contains("[Backend] 跑集成测试（待审批）"));
+        assert!(status.contains("pnpm test:e2e"));
     }
 }

@@ -26,6 +26,7 @@ orbit-provider-ccswitch.workspace = true
 orbit-runtime-codex.workspace = true
 orbit-static-server.workspace = true
 orbit-storage.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }

@@ -296,6 +296,57 @@ impl OrbitDb {
         Ok(session)
     }
 
+    /// Resolve either a cache ID or the native ID used by the frontend to a complete turn.
+    pub fn message_fork_point(&self, session_id: &str, message_id: &str) -> Result<(String, i64)> {
+        let conn = self.lock()?;
+        let turn_id: Option<String> = conn.query_row(
+            "SELECT COALESCE(t.native_turn_id, json_extract(m.content_json, '$.orbitNativeTurnId'))
+             FROM message_cache m LEFT JOIN tasks t ON t.id = m.task_id
+             WHERE m.session_id = ?1 AND (m.id = ?2 OR m.native_item_id = ?2)
+             ORDER BY m.seq LIMIT 1",
+            params![session_id, message_id], |row| row.get(0),
+        ).optional().map_err(map_sql_err)?.flatten();
+        let turn_id = turn_id.filter(|id| !id.is_empty())
+            .ok_or_else(|| OrbitError::Storage("此消息缺少 Codex 轮次信息，无法创建分支".into()))?;
+        let end_seq = conn.query_row(
+            "SELECT MAX(m.seq) FROM message_cache m LEFT JOIN tasks t ON t.id = m.task_id
+             WHERE m.session_id = ?1 AND COALESCE(t.native_turn_id,
+               json_extract(m.content_json, '$.orbitNativeTurnId')) = ?2",
+            params![session_id, turn_id], |row| row.get(0),
+        ).map_err(map_sql_err)?;
+        Ok((turn_id, end_seq))
+    }
+
+    /// Commit the new session and its history together; keep native turn IDs for future forks.
+    pub fn fork_session_history(&self, source: &Session, native_id: &str, end_seq: i64) -> Result<Session> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(map_sql_err)?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().timestamp_millis();
+        let title = format!("{} · 分支", source.title);
+        tx.execute(
+            "INSERT INTO sessions (id, workspace_id, native_session_id, agent_type, provider_id,
+             model, reasoning_effort, title, status, is_archived, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'idle', 0, ?9, ?9)",
+            params![id, source.workspace_id, native_id, source.agent_type.as_str(), source.provider_id,
+                source.model, source.reasoning_effort, title, now],
+        ).map_err(map_sql_err)?;
+        tx.execute("INSERT INTO session_title_sources(session_id, source) VALUES (?1, 'manual')", params![id])
+            .map_err(map_sql_err)?;
+        tx.execute(
+            "INSERT INTO message_cache (id, session_id, task_id, native_item_id, seq, role, msg_type, content_json, created_at)
+             SELECT lower(hex(randomblob(16))), ?1, NULL, m.native_item_id, m.seq, m.role, m.msg_type,
+               json_set(m.content_json, '$.orbitNativeTurnId', COALESCE(t.native_turn_id,
+                 json_extract(m.content_json, '$.orbitNativeTurnId'))), m.created_at
+             FROM message_cache m LEFT JOIN tasks t ON t.id = m.task_id
+             WHERE m.session_id = ?2 AND m.seq <= ?3 ORDER BY m.seq",
+            params![id, source.id, end_seq],
+        ).map_err(map_sql_err)?;
+        tx.commit().map_err(map_sql_err)?;
+        Ok(Session { id, native_session_id: Some(native_id.into()), title, status: SessionStatus::Idle,
+            is_archived: false, created_at: now, updated_at: now, ..source.clone() })
+    }
+
     pub fn update_session_native_id(&self, session_id: &str, native_id: &str) -> Result<()> {
         let conn = self.lock()?;
         let now = Utc::now().timestamp_millis();
@@ -811,6 +862,40 @@ pub(crate) fn map_sql_err(e: rusqlite::Error) -> OrbitError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fork_history_stops_at_turn_and_can_be_forked_again() {
+        let db = OrbitDb::open_in_memory().unwrap();
+        let ws = db.add_workspace("Orbit", "/tmp/orbit").unwrap();
+        let source = db.create_session(&ws.id, "原会话", AgentType::Codex,
+            Some("provider".into()), Some("model".into()), Some("high".into())).unwrap();
+        for index in 1..=2 {
+            let task = format!("task-{index}");
+            db.insert_task(&Task { id: task.clone(), session_id: source.id.clone(),
+                native_turn_id: Some(format!("turn-{index}")), runtime_id: None, provider_id: None,
+                config_version: None, status: TaskStatus::Completed, error_message: None,
+                started_at: index, completed_at: Some(index + 1) }).unwrap();
+            for role in ["user", "assistant"] {
+                db.append_message(&source.id, Some(task.clone()), Some(format!("{role}-{index}")),
+                    role, "text", json!({"text": format!("{role}-{index}")})).unwrap();
+            }
+        }
+        let (turn, end) = db.message_fork_point(&source.id, "assistant-1").unwrap();
+        assert_eq!(turn, "turn-1");
+        assert_eq!(end, 2);
+        let fork = db.fork_session_history(&source, "native-fork", end).unwrap();
+        assert_eq!(fork.model, source.model);
+        assert_eq!(fork.provider_id, source.provider_id);
+        assert_eq!(fork.reasoning_effort, source.reasoning_effort);
+        let messages = db.list_messages(&fork.id, None, 20).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].content["text"], "assistant-1");
+        assert_eq!(db.message_fork_point(&fork.id, &messages[1].id).unwrap(), (turn, end));
+        assert_eq!(db.list_messages(&source.id, None, 20).unwrap().len(), 4);
+        assert!(db.message_fork_point(&fork.id, "assistant-2").is_err());
+        db.delete_session(&source.id).unwrap();
+        assert_eq!(db.message_fork_point(&fork.id, "assistant-1").unwrap().0, "turn-1");
+    }
 
     #[test]
     fn workspace_session_and_message_crud() {

@@ -16,6 +16,7 @@ interface SessionState {
     workspaceId: string,
     opts?: { providerId?: string | null; model?: string | null },
   ) => Promise<Session>;
+  forkSession: (sessionId: string, messageId: string) => Promise<Session>;
   selectSession: (sessionId: string | null) => void;
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void;
   renameSession: (sessionId: string, title: string) => Promise<void>;
@@ -88,6 +89,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     set({ activeSessionId: created.id });
     return created;
+  },
+
+  forkSession: async (sessionId, messageId) => {
+    const fork = await ipc.sessionFork(sessionId, messageId);
+    set((state) => ({
+      sessionsByWorkspace: {
+        ...state.sessionsByWorkspace,
+        [fork.workspaceId]: [fork, ...(state.sessionsByWorkspace[fork.workspaceId] ?? []).filter((s) => s.id !== fork.id)],
+      },
+      activeSessionId: state.activeSessionId === sessionId ? fork.id : state.activeSessionId,
+    }));
+    return fork;
   },
 
   selectSession: (sessionId) => set({ activeSessionId: sessionId }),

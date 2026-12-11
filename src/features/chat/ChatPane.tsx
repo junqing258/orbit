@@ -1,4 +1,6 @@
 import type React from "react";
+import * as ContextMenu from "@radix-ui/react-context-menu";
+import { menuItemClass, menuSurfaceClass } from "@/components/ui/menu-styles";
 import {
   useCallback,
   useEffect,
@@ -15,6 +17,7 @@ import {
   FileText,
   Folder,
   FolderGit2,
+  GitBranch,
   Image as ImageIcon,
   Sparkles,
   Square,
@@ -61,7 +64,7 @@ import {
 import { ContextUsageRing } from "./ContextUsageRing";
 import { MessageQueue } from "./MessageQueue";
 import { ProviderModelPicker } from "./ProviderModelPicker";
-import { buildSessionTimeline } from "./messagePresentation";
+import { buildSessionTimeline, getMessageText, isResponse } from "./messagePresentation";
 import {
   buildBuiltinAgentPrompt,
   buildSlashArgOptions,
@@ -72,6 +75,18 @@ import {
   type SlashArgOption,
   type SlashMenuItem,
 } from "./slashCommands";
+
+// Share in-flight requests across remounts and keep a bounded per-turn cache.
+const nextStepRequests = new Map<string, Promise<string | null>>();
+function requestNextStep(key: string, sessionId: string, context: { role: string; text: string }[]) {
+  let request = nextStepRequests.get(key);
+  if (!request) {
+    request = ipc.sessionSuggestNextStep(sessionId, context).catch(() => null);
+    nextStepRequests.set(key, request);
+    if (nextStepRequests.size > 100) nextStepRequests.delete(nextStepRequests.keys().next().value!);
+  }
+  return request;
+}
 
 interface ChatPaneProps {
   headerActions?: React.ReactNode;
@@ -225,6 +240,29 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const noticeTimerRef = useRef<number | null>(null);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
+  const [workspaceBranch, setWorkspaceBranch] = useState<{ workspaceId: string; name: string } | null>(null);
+
+  useEffect(() => {
+    if (!activeWorkspaceId || !isTauriRuntime()) return;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const name = await ipc.workspaceGitBranch(activeWorkspaceId);
+        if (!cancelled) setWorkspaceBranch(name ? { workspaceId: activeWorkspaceId, name } : null);
+      } catch {
+        if (!cancelled) setWorkspaceBranch(null);
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 5000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [activeWorkspaceId]);
+
   const activeProvider = providers.find((p) => p.id === defaultProviderId);
   const providerKey = getProviderModelsKey(defaultProviderId);
   const isLoadingModels = loadingModelsKey === providerKey;
@@ -540,6 +578,40 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
       isBusy,
     ],
   );
+
+  const lastTurn = timeline.at(-1);
+  const response = lastTurn?.kind === "assistant"
+    ? lastTurn.messages.filter(isResponse).at(-1) : undefined;
+  const nextStepKey = `${activeSessionId}:${response?.id}:${activeSession?.providerId}:${activeSession?.model}`;
+  const [generatedNextStep, setGeneratedNextStep] = useState<{ key: string; text: string | null } | null>(null);
+  const [dismissedNextStep, setDismissedNextStep] = useState<string | null>(null);
+  const canGenerateNextStep = Boolean(activeSessionId && response && getMessageText(response).trim() &&
+    activeSession?.status === "idle" && !activeSession.isArchived && !isBusy && !errorBanner);
+  const nextStepContext = useMemo(() => sessionMessages
+    .filter((item) => item.role === "user" || isResponse(item) || item.msgType === "fileChange")
+    .slice(-12)
+    .map((item) => ({ role: item.role, text: (getMessageText(item) || JSON.stringify(item.content)).slice(-3000) })),
+    [sessionMessages]);
+  useEffect(() => {
+    if (!canGenerateNextStep || !activeSessionId) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void requestNextStep(nextStepKey, activeSessionId, nextStepContext).then((text) => {
+        if (!cancelled) setGeneratedNextStep({ key: nextStepKey, text });
+      });
+    }, 500);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [canGenerateNextStep, nextStepKey, activeSessionId, nextStepContext]);
+  const nextStep = generatedNextStep?.key === nextStepKey ? generatedNextStep.text : null;
+  const showNextStep = Boolean(nextStep && activeSession?.status === "idle" &&
+    !isBusy && !activeSession.isArchived && !errorBanner &&
+    !prompt && attachments.length === 0 && dismissedNextStep !== nextStepKey);
+  const acceptNextStep = () => {
+    if (!nextStep) return;
+    setPrompt(nextStep);
+    setCaretPos(nextStep.length);
+    textareaRef.current?.focus();
+  };
 
   // ---- Slash Command & @ Mention Trigger Detection ----
   const activeTrigger = useMemo(() => {
@@ -1392,11 +1464,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                 </Badge>
               )}
             </div>
-            <p className="mt-0.5 truncate text-[11px] leading-tight text-steel">
-              {activeWorkspace
-                ? `${activeWorkspace.name} · ${activeWorkspace.rootPath}`
-                : "在左侧添加项目目录后即可开始与 Codex 对话"}
-            </p>
           </div>
         </div>
 
@@ -1597,6 +1664,23 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                 </div>
               )}
 
+              {showNextStep && (
+                <div className="mb-2 flex items-start gap-2 text-[12px] text-mute">
+                  <button
+                    type="button"
+                    onClick={acceptNextStep}
+                    className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                    title="填入输入框，编辑后发送"
+                  >
+                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span><span className="mr-1.5 font-medium">下一步</span>{nextStep}</span>
+                    <kbd className="shrink-0 rounded border border-hairline px-1 text-[10px]">Tab</kbd>
+                  </button>
+                  <button type="button" aria-label="关闭下一步建议" onClick={() => setDismissedNextStep(nextStepKey)} className="rounded p-1 hover:bg-soft-cloud focus-visible:ring-2 focus-visible:ring-focus-ring">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               <Textarea
                 ref={textareaRef}
                 rows={1}
@@ -1636,6 +1720,17 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                 onKeyDown={(e) => {
                   const imeActive = isComposing || e.nativeEvent.isComposing;
                   if (imeActive) return;
+
+                  if (showNextStep && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
+                    e.preventDefault();
+                    acceptNextStep();
+                    return;
+                  }
+                  if (showNextStep && e.key === "Escape") {
+                    e.preventDefault();
+                    setDismissedNextStep(nextStepKey);
+                    return;
+                  }
 
                   if (composerMenu) {
                     if (e.key === "Escape") {
@@ -1814,6 +1909,82 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                 </div>
               </div>
             </div>
+            {activeWorkspace && (
+              <div className="pointer-events-auto mt-2 flex min-w-0 items-center px-2 text-[12px] text-steel">
+                <ContextMenu.Root>
+                  <ContextMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      aria-label={`项目：${activeWorkspace.name}`}
+                      title={activeWorkspace.rootPath}
+                      className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                    >
+                      <Folder className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{activeWorkspace.name}</span>
+                    </button>
+                  </ContextMenu.Trigger>
+                  <ContextMenu.Portal>
+                    <ContextMenu.Content
+                      className={`${menuSurfaceClass} z-[60] min-w-44 p-1`}
+                      collisionPadding={8}
+                    >
+                      <ContextMenu.Item
+                        className={menuItemClass}
+                        onSelect={() => {
+                          void navigator.clipboard.writeText(activeWorkspace.rootPath)
+                            .then(() => showNotice("已复制项目路径"))
+                            .catch((err) => setError(`复制路径失败：${String(err)}`));
+                        }}
+                      >
+                        复制路径
+                      </ContextMenu.Item>
+                      <ContextMenu.Item
+                        className={menuItemClass}
+                        disabled={!isTauriRuntime()}
+                        onSelect={() => {
+                          void ipc.fileOpen(activeWorkspace.rootPath, activeWorkspace.id)
+                            .catch((err) => setError(`打开项目失败：${String(err)}`));
+                        }}
+                      >
+                        {/Mac/i.test(navigator.userAgent) ? "在 Finder 中打开" : "在文件管理器中打开"}
+                      </ContextMenu.Item>
+                    </ContextMenu.Content>
+                  </ContextMenu.Portal>
+                </ContextMenu.Root>
+                {workspaceBranch?.workspaceId === activeWorkspaceId && (
+                  <ContextMenu.Root>
+                    <ContextMenu.Trigger asChild>
+                      <button
+                        type="button"
+                        aria-label={`分支：${workspaceBranch.name}`}
+                        title={workspaceBranch.name}
+                        className="ml-3 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                      >
+                        <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{workspaceBranch.name}</span>
+                      </button>
+                    </ContextMenu.Trigger>
+                    <ContextMenu.Portal>
+                      <ContextMenu.Content
+                        className={`${menuSurfaceClass} z-[60] min-w-44 p-1`}
+                        collisionPadding={8}
+                      >
+                        <ContextMenu.Item
+                          className={menuItemClass}
+                          onSelect={() => {
+                            void navigator.clipboard.writeText(workspaceBranch.name)
+                              .then(() => showNotice("已复制分支名"))
+                              .catch((err) => setError(`复制分支名失败：${String(err)}`));
+                          }}
+                        >
+                          复制分支名
+                        </ContextMenu.Item>
+                      </ContextMenu.Content>
+                    </ContextMenu.Portal>
+                  </ContextMenu.Root>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

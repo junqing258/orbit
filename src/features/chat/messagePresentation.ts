@@ -288,3 +288,139 @@ export function formatElapsed(milliseconds: number): string {
     ? `${Math.floor(seconds / 60)}m ${seconds % 60}s`
     : `${seconds}s`;
 }
+
+export interface ThinkingSection {
+  title: string;
+  preview: string;
+  body: string;
+  hasExplicitTitle: boolean;
+}
+
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/_([^_]+)_/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/^\s*(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractExplicitTitle(line: string): string | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  const headingMatch = trimmed.match(/^#{1,6}\s+(.+?)\s*#*$/);
+  if (headingMatch) {
+    const clean = stripInlineMarkdown(headingMatch[1]);
+    return clean || null;
+  }
+  const boldMatch =
+    trimmed.match(/^\*\*([^*\s](?:[^*]*[^*\s])?)\*\*\s*$/) ??
+    trimmed.match(/^__([^_\s](?:[^_]*[^_\s])?)__\s*$/);
+  if (boldMatch) {
+    const clean = stripInlineMarkdown(boldMatch[1]);
+    return clean && clean.length <= 120 ? clean : null;
+  }
+  return null;
+}
+
+function previewFromBlock(block: string): string {
+  const firstLine =
+    block
+      .split("\n")
+      .map((line) => line.trim())
+      .find(Boolean) ?? "";
+  const fenceMatch = firstLine.match(/^(`{3,}|~{3,})\s*([\w#+.-]*)/);
+  if (fenceMatch) {
+    return fenceMatch[2] ? `代码块 (${fenceMatch[2]})` : "代码块";
+  }
+  return stripInlineMarkdown(firstLine) || "思考段落";
+}
+
+export function splitThinkingSections(text: string): ThinkingSection[] {
+  const normalized = text.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return [];
+
+  const blocks: Array<{ text: string; explicitTitle: string | null }> = [];
+  let currentLines: string[] = [];
+  let fence: { char: "`" | "~"; length: number } | null = null;
+
+  const flushCurrent = () => {
+    const joined = currentLines.join("\n").trim();
+    if (joined) {
+      blocks.push({ text: joined, explicitTitle: null });
+    }
+    currentLines = [];
+  };
+
+  for (const line of normalized.split("\n")) {
+    const trimmed = line.trim();
+    if (fence) {
+      currentLines.push(line);
+      if (
+        trimmed.startsWith(fence.char.repeat(fence.length)) &&
+        trimmed.replace(new RegExp(fence.char, "g"), "").trim() === ""
+      ) {
+        fence = null;
+      }
+      continue;
+    }
+
+    const fenceOpen = trimmed.match(/^(`{3,}|~{3,})/);
+    if (fenceOpen) {
+      currentLines.push(line);
+      fence = {
+        char: fenceOpen[1][0] as "`" | "~",
+        length: fenceOpen[1].length,
+      };
+      continue;
+    }
+
+    if (!trimmed) {
+      flushCurrent();
+      continue;
+    }
+
+    const explicitTitle = extractExplicitTitle(line);
+    if (explicitTitle) {
+      flushCurrent();
+      blocks.push({ text: trimmed, explicitTitle });
+      continue;
+    }
+
+    currentLines.push(line);
+  }
+  flushCurrent();
+
+  const sections: ThinkingSection[] = [];
+  for (const block of blocks) {
+    if (block.explicitTitle) {
+      sections.push({
+        title: block.explicitTitle,
+        preview: block.explicitTitle,
+        body: "",
+        hasExplicitTitle: true,
+      });
+      continue;
+    }
+    const last = sections.at(-1);
+    if (last?.hasExplicitTitle) {
+      last.body = last.body ? `${last.body}\n\n${block.text}` : block.text;
+    } else {
+      const preview = previewFromBlock(block.text);
+      sections.push({
+        title: preview,
+        preview,
+        body: block.text,
+        hasExplicitTitle: false,
+      });
+    }
+  }
+
+  return sections;
+}

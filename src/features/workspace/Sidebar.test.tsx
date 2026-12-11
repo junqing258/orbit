@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useBotStore } from "@/stores/botStore";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
@@ -410,5 +411,53 @@ describe("Sidebar session list virtualization", () => {
     expect(removeWs).toHaveBeenCalledWith("ws-2");
     expect(screen.queryByRole("button", { name: "dove-app" })).not.toBeInTheDocument();
     expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("ws-1");
+  });
+
+  it("pins WeChat bot-bound sessions to the top of their project's session list", () => {
+    const sessions = Array.from({ length: 7 }, (_, idx) => ({
+      id: `s-${idx + 1}`,
+      workspaceId: "ws-1",
+      nativeSessionId: null,
+      agentType: "codex" as const,
+      providerId: null,
+      model: null,
+      reasoningEffort: "medium",
+      title: `会话 #${idx + 1}`,
+      status: "idle" as const,
+      isArchived: false,
+      createdAt: 100 - idx,
+      updatedAt: 100 - idx,
+    }));
+    useSessionStore.setState({
+      sessionsByWorkspace: { "ws-1": sessions },
+      activeSessionId: "s-1",
+    });
+    useBotStore.setState({
+      bindings: [
+        {
+          id: "bind-1",
+          channelId: "wechat-default",
+          peerId: "owner@im.wechat",
+          workspaceId: "ws-1",
+          sessionId: "s-7",
+          contextToken: "ctx-1",
+          contextUpdatedAt: 1,
+          lastReplyCache: null,
+          updatedAt: 1,
+        },
+      ],
+    });
+
+    render(<Sidebar />);
+
+    const sessionRows = Array.from(
+      document.querySelectorAll("[data-session-index] button"),
+    ).map((el) => el.textContent?.trim());
+
+    expect(sessionRows[0]).toBe("会话 #7");
+    expect(sessionRows).toHaveLength(5);
+    expect(sessionRows).not.toContain("会话 #5");
+
+    useBotStore.setState({ bindings: [] });
   });
 });

@@ -137,4 +137,19 @@ describe("MarkdownMessage mermaid support", () => {
     expect(getMarkdownCacheSizeForTests()).toBe(1);
     expect(screen.getByRole("heading", { name: "缓存验证" })).toBeInTheDocument();
   });
+
+  it("renders process variant with smaller font size and muted typography", () => {
+    render(
+      <MarkdownMessage
+        variant="process"
+        text={"**重点步骤**\n\n检查 `AssistantTurn.tsx` 样式。"}
+      />,
+    );
+
+    const wrapper = screen.getByText("重点步骤").closest(".orbit-markdown");
+    expect(wrapper?.className).toContain("text-[12px]");
+    expect(wrapper?.className).toContain("text-mute/90");
+    expect(screen.getByText("重点步骤").className).toContain("text-steel");
+    expect(screen.getByText("AssistantTurn.tsx").className).toContain("text-steel");
+  });
 });

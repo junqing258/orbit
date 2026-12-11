@@ -2,12 +2,13 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotCommand {
     Help,
-    Status,
+    Status { all: bool },
     ListWorkspaces,
     SwitchWorkspace(String),
     NewSession(Option<String>),
-    ListSessions,
+    ListSessions { all: bool },
     UseSession(String),
+    PeekSession(String),
     ListModels,
     SwitchModel(String),
     Stop,
@@ -55,16 +56,30 @@ pub fn parse_bot_command(raw: &str, has_pending_approval: bool) -> BotCommand {
 
     match head.as_str() {
         "/help" | "/h" | "/?" => BotCommand::Help,
-        "/status" | "/st" => BotCommand::Status,
+        "/status" | "/st" => {
+            let all = arg
+                .map(|a| matches!(a.to_lowercase().as_str(), "all" | "全部" | "-a"))
+                .unwrap_or(false);
+            BotCommand::Status { all }
+        }
         "/ws" | "/workspace" | "/workspaces" => match arg {
             Some(target) => BotCommand::SwitchWorkspace(target.to_string()),
             None => BotCommand::ListWorkspaces,
         },
         "/new" | "/reset" => BotCommand::NewSession(arg.map(ToString::to_string)),
-        "/sessions" | "/ls" => BotCommand::ListSessions,
+        "/sessions" | "/ls" => {
+            let all = arg
+                .map(|a| matches!(a.to_lowercase().as_str(), "all" | "全部" | "-a"))
+                .unwrap_or(false);
+            BotCommand::ListSessions { all }
+        }
         "/use" | "/session" => match arg {
             Some(target) => BotCommand::UseSession(target.to_string()),
-            None => BotCommand::ListSessions,
+            None => BotCommand::ListSessions { all: false },
+        },
+        "/peek" | "/view" => match arg {
+            Some(target) => BotCommand::PeekSession(target.to_string()),
+            None => BotCommand::ListSessions { all: true },
         },
         "/model" | "/models" => match arg {
             Some(target) => BotCommand::SwitchModel(target.to_string()),
@@ -91,9 +106,11 @@ pub fn help_text() -> &'static str {
      • 直接发消息：向当前绑定项目发送编码任务\n\
      • /ws：查看项目列表；/ws <编号或名称> 切换项目\n\
      • /new [标题]：在当前项目新建会话\n\
-     • /sessions：查看最近会话；/use <编号> 切换会话\n\
+     • /sessions（或 /sessions all）：查看当前/全部项目会话及实时状态\n\
+     • /use <编号或名称>：切换绑定到指定会话\n\
+     • /peek <编号或名称>：不切换会话，直接查看其他会话状态与最新回复\n\
      • /model：查看可用模型；/model <编号或名称> 切换模型\n\
-     • /status：查看当前项目、会话与任务状态\n\
+     • /status（或 /status all）：查看当前会话及全应用其他会话运行状态\n\
      • /stop：中断正在执行的任务\n\
      • /approve（或直接回复「允许」）：批准当前待审批请求\n\
      • /approve session：本会话自动允许同类请求\n\
@@ -108,6 +125,22 @@ mod tests {
     #[test]
     fn parses_slash_commands_and_prompts() {
         assert_eq!(parse_bot_command("/help", false), BotCommand::Help);
+        assert_eq!(
+            parse_bot_command("/status", false),
+            BotCommand::Status { all: false }
+        );
+        assert_eq!(
+            parse_bot_command("/status all", false),
+            BotCommand::Status { all: true }
+        );
+        assert_eq!(
+            parse_bot_command("/sessions all", false),
+            BotCommand::ListSessions { all: true }
+        );
+        assert_eq!(
+            parse_bot_command("/peek 2", false),
+            BotCommand::PeekSession("2".into())
+        );
         assert_eq!(parse_bot_command("/ws", false), BotCommand::ListWorkspaces);
         assert_eq!(
             parse_bot_command("/ws 2", false),

@@ -178,6 +178,8 @@ test("活动记录、消息排队和输入框等宽", async ({ page }) => {
   await expect(page.getByText("先检查构建配置，再核对测试结果。")).toBeHidden();
   const process = page.getByRole("button", { name: /用时/ }).last();
   await process.click();
+  await expect(page.getByText("先检查构建配置，再核对测试结果。")).toBeHidden();
+  await page.getByRole("button", { name: /思考摘要/ }).click();
   await expect(
     page.getByText("先检查构建配置，再核对测试结果。"),
   ).toBeVisible();

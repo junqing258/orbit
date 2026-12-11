@@ -179,6 +179,41 @@ impl CodexAppServerAdapter {
         }
     }
 
+    /// Fork through a completed native turn. Validate the boundary to reject older servers
+    /// that silently ignore lastTurnId rather than leaking later history into the branch.
+    pub async fn fork_at_turn(
+        &self, runtime_id: &str, native_session_id: &str, last_turn_id: &str,
+        cwd: &str, model: Option<&str>,
+    ) -> Result<String> {
+        let rt = self.get_runtime(runtime_id).await?;
+        let (provider, definition) = if has_provider_override(&rt.spec) {
+            (ORBIT_MODEL_PROVIDER.to_string(), provider_config(&rt.spec))
+        } else {
+            self.default_provider_config(&rt, Some(cwd)).await?
+        };
+        let mut config = serde_json::Map::new();
+        if provider != "openai" {
+            config.insert(format!("model_providers.{provider}"), definition.clone());
+        }
+        if let Some(catalog) = &rt.model_catalog {
+            config.insert("model_catalog_json".into(), json!(catalog.path_str()));
+        }
+        let response = self.rpc_call(&rt, "thread/fork", json!({
+            "threadId": native_session_id, "lastTurnId": last_turn_id,
+            "cwd": cwd, "model": model, "modelProvider": provider,
+            "config": config, "excludeTurns": false,
+        })).await?;
+        let native_id = response.pointer("/thread/id").and_then(Value::as_str)
+            .ok_or_else(|| OrbitError::Protocol("分支响应缺少会话 ID".into()))?.to_string();
+        if let Err(error) = validate_fork_boundary(&response, last_turn_id) {
+            let _ = self.rpc_call(&rt, "thread/archive", json!({"threadId": native_id})).await;
+            return Err(error);
+        }
+        rt.thread_routes.lock().await.insert(native_id.clone(),
+            ThreadRoute::from_definition(provider, &definition, "thread_override"));
+        Ok(native_id)
+    }
+
     pub async fn request_diagnostics(
         &self,
         session_id: Option<&str>,
@@ -1173,5 +1208,26 @@ async fn handle_incoming_rpc(
         other => {
             debug!(target: "codex_protocol", "ignored codex notification: {other}");
         }
+    }
+}
+
+fn validate_fork_boundary(response: &Value, expected_turn: &str) -> Result<()> {
+    let last = response.pointer("/thread/turns").and_then(Value::as_array).and_then(|turns| turns.last());
+    if last.and_then(|turn| turn["id"].as_str()) != Some(expected_turn) ||
+        last.and_then(|turn| turn["status"].as_str()) == Some("inProgress") {
+        return Err(OrbitError::Protocol("当前 Codex 未返回指定轮次的分支，请升级 Codex 后重试".into()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod fork_boundary_tests {
+    use super::*;
+    #[test]
+    fn rejects_later_history_and_incomplete_turns() {
+        assert!(validate_fork_boundary(&json!({"thread":{"turns":[{"id":"one","status":"completed"}]}}), "one").is_ok());
+        assert!(validate_fork_boundary(&json!({"thread":{"turns":[{"id":"one"},{"id":"two"}]}}), "one").is_err());
+        assert!(validate_fork_boundary(&json!({"thread":{"turns":[{"id":"one","status":"inProgress"}]}}), "one").is_err());
+        assert!(validate_fork_boundary(&json!({"thread":{"turns":[]}}), "one").is_err());
     }
 }

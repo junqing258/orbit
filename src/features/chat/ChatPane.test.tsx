@@ -506,6 +506,31 @@ describe("ChatPane integration", () => {
     }
   });
 
+  it("generates a contextual suggestion and fills it with Tab without sending", async () => {
+    const suggest = vi.spyOn(ipc, "sessionSuggestNextStep").mockResolvedValue("为分支菜单增加键盘操作");
+    const send = vi.spyOn(ipc, "agentSendTurn");
+    useChatStore.setState({
+      ids: ["suggest-user", "suggest-answer"],
+      entities: {
+        "suggest-user": { id: "suggest-user", sessionId: "sess-1", taskId: null, nativeItemId: null,
+          seq: 1, role: "user", msgType: "text", content: { text: "增加分支右键菜单" }, createdAt: 1 },
+        "suggest-answer": { id: "suggest-answer", sessionId: "sess-1", taskId: null, nativeItemId: null,
+          seq: 2, role: "assistant", msgType: "agentMessage", content: { text: "已支持复制分支名" }, createdAt: 2 },
+      },
+    });
+    render(<ChatPane />);
+    await screen.findByText("为分支菜单增加键盘操作");
+    expect(suggest).toHaveBeenCalledWith("sess-1", [
+      { role: "user", text: "增加分支右键菜单" },
+      { role: "assistant", text: "已支持复制分支名" },
+    ]);
+    const input = screen.getByPlaceholderText("和 Codex 一起工作");
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(input).toHaveValue("为分支菜单增加键盘操作");
+    expect(send).not.toHaveBeenCalled();
+    expect(screen.queryByText("下一步")).not.toBeInTheDocument();
+  });
+
   it("estimates larger initial heights for long code-heavy assistant rows than short user rows", () => {
     const shortUser = estimateTimelineRowHeight({
       kind: "user",

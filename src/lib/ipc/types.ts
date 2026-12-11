@@ -311,6 +311,7 @@ export interface WeChatChannelSettings {
   forwardApprovals: boolean;
   includePreviewLinks: boolean;
   syncDesktopTurns?: boolean;
+  notifyOtherSessions?: boolean;
   autoConnect: boolean;
 }
 

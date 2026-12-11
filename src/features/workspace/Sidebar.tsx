@@ -363,7 +363,15 @@ export const Sidebar = memo(function Sidebar() {
 
       archivedTotal += archivedSessions.length;
 
-      const list = showArchived ? archivedSessions : activeSessions;
+      const prioritizedActiveSessions =
+        botBoundSessionIds.size > 0
+          ? [
+              ...activeSessions.filter((s) => botBoundSessionIds.has(s.id)),
+              ...activeSessions.filter((s) => !botBoundSessionIds.has(s.id)),
+            ]
+          : activeSessions;
+
+      const list = showArchived ? archivedSessions : prioritizedActiveSessions;
       if (showArchived && list.length === 0) {
         continue;
       }
@@ -431,6 +439,7 @@ export const Sidebar = memo(function Sidebar() {
     collapsedSet,
     pinnedSet,
     expandedMoreByWorkspace,
+    botBoundSessionIds,
   ]);
 
   const handleToggleWorkspace = useCallback(

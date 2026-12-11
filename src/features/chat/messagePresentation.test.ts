@@ -6,6 +6,7 @@ import {
   getMessageText,
   describeActivity,
   splitAssistantTurn,
+  splitThinkingSections,
 } from "./messagePresentation";
 
 function item(
@@ -212,5 +213,62 @@ describe("message presentation", () => {
       ["user", "queue-2"],
       ["assistant", "queue-2:reply"],
     ]);
+  });
+
+  it("splits thinking text into collapsible titled sections and plain paragraphs without breaking code fences", () => {
+    const titled = splitThinkingSections(
+      [
+        "**检查样式定义**",
+        "",
+        "先查看 globals.css。",
+        "",
+        "补充确认暗色模式。",
+        "",
+        "### 修改组件",
+        "更新 AssistantTurn 样式。",
+      ].join("\n"),
+    );
+    expect(titled).toEqual([
+      {
+        title: "检查样式定义",
+        preview: "检查样式定义",
+        body: "先查看 globals.css。\n\n补充确认暗色模式。",
+        hasExplicitTitle: true,
+      },
+      {
+        title: "修改组件",
+        preview: "修改组件",
+        body: "更新 AssistantTurn 样式。",
+        hasExplicitTitle: true,
+      },
+    ]);
+
+    const plainWithCode = splitThinkingSections(
+      [
+        "先核对 `package.json` 中的依赖。",
+        "",
+        "```ts",
+        "const a = 1;",
+        "",
+        "**not a title**",
+        "```",
+        "",
+        "最后运行测试。",
+      ].join("\n"),
+    );
+    expect(plainWithCode).toHaveLength(3);
+    expect(plainWithCode[0]).toMatchObject({
+      preview: "先核对 package.json 中的依赖。",
+      hasExplicitTitle: false,
+    });
+    expect(plainWithCode[1]).toMatchObject({
+      preview: "代码块 (ts)",
+      hasExplicitTitle: false,
+    });
+    expect(plainWithCode[1].body).toContain("**not a title**");
+    expect(plainWithCode[2]).toMatchObject({
+      preview: "最后运行测试。",
+      hasExplicitTitle: false,
+    });
   });
 });
