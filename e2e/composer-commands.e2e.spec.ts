@@ -144,7 +144,7 @@ test.describe("Composer Slash Command & @ Mention E2E", () => {
     // Send a first turn so the session has active conversation history
     await input.fill("[REPLY]先检查当前代码结构");
     await input.press("Enter");
-    await expect(page.getByText("先检查当前代码结构")).toBeVisible();
+    await expect(page.getByText("先检查当前代码结构", { exact: true })).toBeVisible();
 
     // Opening model picker during an ongoing session shows preventive reminder
     const picker = page.getByTitle(/切换供应商、模型与推理强度/);

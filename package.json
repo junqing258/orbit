@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:daemon": "ORBIT_DAEMON_PORT=43917 ORBIT_DAEMON_TOKEN=orbit-dev-token ORBIT_DAEMON_ORIGINS=http://localhost:1420,http://127.0.0.1:1420 cargo run -p orbit-daemon",
+    "dev:daemon": "ORBIT_DAEMON_PORT=43917 ORBIT_DAEMON_TOKEN=orbit-dev-token ORBIT_DAEMON_ORIGINS=http://localhost:1420,http://127.0.0.1:1420 cargo watch -w crates -w src-tauri/src -x 'run -p orbit-daemon'",
+    "dev:daemon:once": "ORBIT_DAEMON_PORT=43917 ORBIT_DAEMON_TOKEN=orbit-dev-token ORBIT_DAEMON_ORIGINS=http://localhost:1420,http://127.0.0.1:1420 cargo run -p orbit-daemon",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",

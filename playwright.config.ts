@@ -20,6 +20,10 @@ export default defineConfig({
     screenshot: "only-on-failure",
     viewport: { width: 1360, height: 860 },
   },
+  expect: {
+    // 每个用例都会启动独立 daemon 和 mock Codex，并行满载时首轮响应可能超过 5 秒。
+    timeout: 10_000,
+  },
   projects: [
     {
       name: "desktop-chromium",

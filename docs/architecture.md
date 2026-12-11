@@ -7,6 +7,8 @@
 | 技术栈 | Tauri v2 + Rust Workspace + React 19 + TypeScript |
 | 关联文档 | `docs/prd.md` |
 
+> **2026-12-12 更新**：已按 `docs/daemon-split-plan.md` 完成本地服务拆分。界面业务调用改为 `POST http://127.0.0.1:<port>/rpc`，事件改为单条 WebSocket `/events`；Tauri IPC 只保留 dialog、opener 等原生能力。下文涉及 `invoke` / `listen` 和 `src-tauri` 承载业务代码的描述属于拆分前的历史架构；命令名、参数和返回值约定仍然适用。
+
 ---
 
 ## 1. 架构总览与设计目标
