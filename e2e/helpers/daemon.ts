@@ -37,6 +37,8 @@ export interface E2EDaemon extends DaemonConnection {
   emit(event: string, payload: unknown): Promise<void>;
   commands(): Promise<Array<{ cmd: string; args?: Record<string, unknown> }>>;
   makeDirectory(name: string): string;
+  /** 用相同的端口、令牌和数据目录重启后端，模拟“只重启 orbit-daemon”。 */
+  restart(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -121,37 +123,41 @@ export async function startDaemon(): Promise<E2EDaemon> {
   const token = crypto.randomUUID();
   const url = `http://127.0.0.1:${port}`;
 
-  const child = spawn(
-    daemonBin,
-    [
-      "--port",
-      String(port),
-      "--token",
-      token,
-      "--data-dir",
-      dataDir,
-      "--allow-origin",
-      "http://127.0.0.1:1420",
-      "--allow-origin",
-      "http://localhost:1420",
-      "--test-api",
-    ],
-    {
-      cwd: REPO_ROOT,
-      env: {
-        ...process.env,
-        HOME: homeDir,
-        CODEX_HOME: path.join(homeDir, ".codex"),
-        RUST_LOG: "warn",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-
   let stderr = "";
-  child.stderr?.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString();
-  });
+  const spawnDaemon = () => {
+    const proc = spawn(
+      daemonBin,
+      [
+        "--port",
+        String(port),
+        "--token",
+        token,
+        "--data-dir",
+        dataDir,
+        "--allow-origin",
+        "http://127.0.0.1:1420",
+        "--allow-origin",
+        "http://localhost:1420",
+        "--test-api",
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: {
+          ...process.env,
+          HOME: homeDir,
+          CODEX_HOME: path.join(homeDir, ".codex"),
+          RUST_LOG: "warn",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    return proc;
+  };
+
+  let child = spawnDaemon();
 
   try {
     await waitForReady(child, url);
@@ -159,6 +165,21 @@ export async function startDaemon(): Promise<E2EDaemon> {
     child.kill("SIGKILL");
     throw new Error(`${String(error)}\n${stderr}`);
   }
+
+  const stopChild = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        resolve();
+      }, 5_000);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.kill("SIGTERM");
+    });
+  };
 
   const httpJson = async <T>(route: string, init?: RequestInit): Promise<T> => {
     const response = await fetch(`${url}${route}`, {
@@ -242,20 +263,14 @@ export async function startDaemon(): Promise<E2EDaemon> {
       fs.mkdirSync(directory, { recursive: true });
       return directory;
     },
+    restart: async () => {
+      await stopChild();
+      stderr = "";
+      child = spawnDaemon();
+      await waitForReady(child, url);
+    },
     stop: async () => {
-      if (child.exitCode === null && child.signalCode === null) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            child.kill("SIGKILL");
-            resolve();
-          }, 5_000);
-          child.once("exit", () => {
-            clearTimeout(timer);
-            resolve();
-          });
-          child.kill("SIGTERM");
-        });
-      }
+      await stopChild();
       fs.rmSync(rootDir, { recursive: true, force: true });
     },
   };

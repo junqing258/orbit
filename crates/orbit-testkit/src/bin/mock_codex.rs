@@ -119,6 +119,22 @@ fn main() {
             "thread/read" => {
                 write_json(&stdout, &json!({"id": id, "result": {"thread": {"id": params["threadId"], "modelProvider": "orbit_session", "cwd": "/tmp"}}}));
             }
+            "config/read" => {
+                // 后端重启后用 thread/resume 恢复会话时会先读取配置。
+                write_json(
+                    &stdout,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "config": {
+                                "model_provider": "openai",
+                                "openai_base_url": "https://api.openai.com/v1"
+                            }
+                        }
+                    }),
+                );
+            }
             "thread/start" => {
                 assert_eq!(params["config"]["features.multi_agent"], true);
                 assert_eq!(params["config"]["agents.enabled"], true);
@@ -201,7 +217,7 @@ fn main() {
                     .and_then(Value::as_str)
                     .unwrap_or("thread-mock-1")
                     .to_string();
-                let turn_id = format!("turn-mock-{turn_counter}");
+                let turn_id = format!("turn-mock-{}-{turn_counter}", std::process::id());
                 let prompt = params
                     .pointer("/input/0/text")
                     .and_then(Value::as_str)
