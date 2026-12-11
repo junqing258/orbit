@@ -21,6 +21,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 chrono.workspace = true
 dirs.workspace = true
 notify.workspace = true
+orbit-app.workspace = true
 orbit-bot.workspace = true
 orbit-core.workspace = true
 orbit-git.workspace = true

@@ -27,7 +27,7 @@ fn map_err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-pub(crate) fn resolve_message_file(path: &str, root: Option<&Path>, home: &Path) -> CmdResult<PathBuf> {
+pub fn resolve_message_file(path: &str, root: Option<&Path>, home: &Path) -> CmdResult<PathBuf> {
     if path.trim().is_empty() || path.chars().any(char::is_control) {
         return Err("文件路径无效".into());
     }

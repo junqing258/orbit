@@ -1,24 +1,10 @@
-mod agent_service;
-mod bot;
-mod ccswitch;
-mod commands;
-mod composer_catalog;
-mod events;
-mod file_actions;
 mod native_commands;
-mod state;
-mod static_server;
 
 use std::sync::Arc;
 
-use orbit_provider_ccswitch::spawn_ccswitch_watcher;
-use serde_json::json;
+use orbit_app::{bot, commands, composer_catalog, state::AppState, static_server, EventSink};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::runtime::Handle;
 use tracing_subscriber::EnvFilter;
-
-use crate::events::spawn_event_bridge;
-use crate::state::{AppState, EventSink};
 
 /// 把后端事件转成 Tauri 事件，供桌面壳的页面接收。
 struct TauriEventSink(AppHandle);
@@ -27,50 +13,6 @@ impl EventSink for TauriEventSink {
     fn emit(&self, event: &str, payload: serde_json::Value) {
         let _ = self.0.emit(event, payload);
     }
-}
-
-/// 启动全部后台服务：事件桥、Bot 监听与自动连接、任务结果回报、CC Switch 监听和静态服务。
-/// 只能在 tokio 运行时内调用。
-pub async fn start_background_services(state: Arc<AppState>) {
-    let runtime = Handle::current();
-    spawn_event_bridge(state.clone());
-    bot::spawn_bot_event_listener(state.clone());
-    bot::spawn_task_report_dispatcher(state.clone());
-    bot::spawn_auto_connect_bots(state.clone());
-
-    // 文件监听器的回调运行在通知线程上，需要显式回到 tokio 运行时。
-    let state_for_watch = state.clone();
-    let runtime_for_watch = runtime.clone();
-    let watcher = spawn_ccswitch_watcher(move |loaded| {
-        let state_inner = state_for_watch.clone();
-        runtime_for_watch.spawn(async move {
-            *state_inner.ccswitch_status.write().await = loaded.status.clone();
-            *state_inner.ccswitch_records.write().await = loaded.records;
-            if let Ok(providers) = state_inner.all_providers().await {
-                state_inner.emit(
-                    "provider:config_refreshed",
-                    json!({
-                        "providers": providers,
-                        "ccswitchDetected": loaded.status.installed,
-                    }),
-                );
-            }
-        });
-    });
-
-    if let Ok(mut guard) = state.watcher_guard.lock() {
-        *guard = watcher;
-    }
-
-    let state_for_static = state.clone();
-    runtime.spawn(async move {
-        let settings = state_for_static.db.load_settings().unwrap_or_default();
-        let status = state_for_static
-            .static_server
-            .apply_config(static_server::to_server_config(&settings.static_server))
-            .await;
-        state_for_static.emit("static_server:status_changed", &status);
-    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -89,7 +31,7 @@ pub fn run() {
                 AppState::initialize(Arc::new(TauriEventSink(app.handle().clone())))
                     .expect("failed to initialize Orbit state"),
             );
-            tauri::async_runtime::block_on(start_background_services(state.clone()));
+            tauri::async_runtime::block_on(orbit_app::start_background_services(state.clone()));
             app.manage(state);
 
             if let Some(win) = app.get_webview_window("main") {

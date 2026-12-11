@@ -1,0 +1,29 @@
+[package]
+name = "orbit-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+chrono.workspace = true
+dirs.workspace = true
+notify.workspace = true
+orbit-bot.workspace = true
+orbit-core.workspace = true
+orbit-git.workspace = true
+orbit-provider-ccswitch.workspace = true
+orbit-runtime-codex.workspace = true
+orbit-static-server.workspace = true
+orbit-storage.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# TEMP-STEP2: 命令标注和 State 包装移除后删除这三项依赖。
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true

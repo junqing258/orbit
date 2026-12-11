@@ -6,9 +6,9 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::commands::resolve_message_file;
-use crate::file_actions::{copy_file_to, read_file_text, resolve_input, vscode_application_path, FileAction};
-use crate::state::AppState;
+use orbit_app::commands::resolve_message_file;
+use orbit_app::file_actions::{copy_file_to, read_file_text, resolve_input, vscode_application_path, FileAction};
+use orbit_app::state::AppState;
 
 type CmdResult<T> = std::result::Result<T, String>;
 

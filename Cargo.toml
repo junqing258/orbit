@@ -9,6 +9,7 @@ members = [
     "crates/orbit-static-server",
     "crates/orbit-bot",
     "crates/orbit-testkit",
+    "crates/orbit-app",
     "src-tauri",
 ]
 

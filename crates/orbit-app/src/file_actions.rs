@@ -16,7 +16,7 @@ pub enum FileAction {
     ChooseApp,
 }
 
-pub(crate) fn read_file_text(path: &Path) -> Result<String, String> {
+pub fn read_file_text(path: &Path) -> Result<String, String> {
     const MAX_BYTES: u64 = 10 * 1024 * 1024;
     let file = std::fs::File::open(path).map_err(|err| err.to_string())?;
     if !file.metadata().map_err(|err| err.to_string())?.is_file() {
@@ -35,7 +35,7 @@ pub(crate) fn read_file_text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "仅支持复制 UTF-8 文本文件内容".into())
 }
 
-pub(crate) fn copy_file_to(source: &Path, destination: &Path) -> Result<(), String> {
+pub fn copy_file_to(source: &Path, destination: &Path) -> Result<(), String> {
     if !source.is_file() {
         return Err("仅支持将文件另存为".into());
     }
@@ -59,7 +59,7 @@ pub(crate) fn copy_file_to(source: &Path, destination: &Path) -> Result<(), Stri
 }
 
 /// 解析消息里的文件路径：`~/` 相对主目录，绝对路径原样使用，其余相对项目根目录。
-pub(crate) fn resolve_input(
+pub fn resolve_input(
     state: &AppState,
     path: &str,
     workspace_id: Option<&str>,
@@ -77,7 +77,7 @@ pub(crate) fn resolve_input(
 }
 
 /// VS Code 的应用路径：macOS 上查找标准安装位置，其他平台交给系统 PATH 上的 `code`。
-pub(crate) fn vscode_application_path(home: &Path) -> Result<String, String> {
+pub fn vscode_application_path(home: &Path) -> Result<String, String> {
     if cfg!(target_os = "macos") {
         let global = PathBuf::from("/Applications/Visual Studio Code.app");
         let personal = home.join("Applications/Visual Studio Code.app");
