@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, ChevronDown, ShieldAlert, ShieldCheck, ShieldOff } from "lucide-react";
+import { Check, ShieldAlert, ShieldCheck, ShieldOff } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -80,16 +80,13 @@ export function ApprovalPolicyPicker({
           aria-label={`审批权限设置：${activePolicy.label}`}
           title={`审批权限：${activePolicy.label} · 沙箱：${activeSandbox.label}`}
           className={cn(
-            "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-transparent px-2.5 text-[12px] font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-            policy === "never"
-              ? "border-danger-border/60 bg-danger-soft/50 text-destructive hover:bg-danger-soft"
-              : open
-                ? "border-hairline bg-soft-cloud text-ink"
-                : "text-graphite hover:bg-soft-cloud hover:text-ink",
+            "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+            open
+              ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
+              : "text-steel hover:bg-soft-cloud hover:text-ink",
           )}
         >
-          <TriggerIcon className="h-[15px] w-[15px] shrink-0 stroke-[1.85]" />
-          <ChevronDown aria-hidden="true" className={cn("h-3 w-3 text-steel transition-transform", open && "rotate-180")} />
+          <TriggerIcon className="h-[18px] w-[18px] shrink-0 stroke-[1.85]" />
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className="w-[min(320px,calc(100vw-24px))] space-y-3 rounded-xl border border-hairline p-2 shadow-modal">
@@ -117,7 +114,7 @@ export function ApprovalPolicyPicker({
                     className={cn(
                       "mt-0.5 h-4 w-4 shrink-0",
                       opt.value === "never"
-                        ? "text-destructive"
+                        ? "text-caution"
                         : selected
                           ? "text-ink"
                           : "text-graphite",

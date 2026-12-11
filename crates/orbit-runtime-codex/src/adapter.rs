@@ -614,6 +614,11 @@ impl AgentAdapter for CodexAppServerAdapter {
         if let Some(config) = rt.session_tool_configs.lock().await.get(&req.session_id).and_then(Value::as_object) {
             config_map.extend(config.clone());
         }
+        // Enable delegation for new Orbit threads without changing the user's
+        // global config. Older Codex uses the feature flag; newer releases use
+        // agents.enabled. Keep model, concurrency and permission inheritance.
+        config_map.insert("features.multi_agent".into(), json!(true));
+        config_map.insert("agents.enabled".into(), json!(true));
         let mut start_params = json!({
             "cwd": req.cwd,
             "model": req.model,

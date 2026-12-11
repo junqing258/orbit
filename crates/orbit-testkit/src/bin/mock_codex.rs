@@ -98,6 +98,8 @@ fn main() {
                 write_json(&stdout, &json!({"id": id, "result": {"thread": {"id": params["threadId"], "modelProvider": "orbit_session", "cwd": "/tmp"}}}));
             }
             "thread/start" => {
+                assert_eq!(params["config"]["features.multi_agent"], true);
+                assert_eq!(params["config"]["agents.enabled"], true);
                 if let Ok(expected) = std::env::var("MOCK_MCP_URL") {
                     assert_eq!(params["config"]["mcp_servers.orbit_sessions"]["url"], expected);
                     assert!(params.get("dynamicTools").is_none());

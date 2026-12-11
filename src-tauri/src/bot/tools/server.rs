@@ -25,6 +25,9 @@ struct Scope {
     provider_id: String,
     model: Option<String>,
     bot: Option<BotTarget>,
+    bot_coordinator: bool,
+    task_session: bool,
+    attachments: Vec<orbit_core::TurnAttachment>,
 }
 
 #[derive(Clone)]
@@ -114,7 +117,7 @@ async fn handle_http(
             "capabilities": {"tools": {}}, "serverInfo": {"name": "orbit_sessions", "version": env!("CARGO_PKG_VERSION")}}),
         ),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": mcp_tools()})),
+        "tools/list" => Ok(json!({"tools": mcp_tools(&scope)})),
         "tools/call" => {
             let name = request["params"]["name"]
                 .as_str()
@@ -148,8 +151,11 @@ async fn handle_http(
     .into_response()
 }
 
-fn mcp_tools() -> Value {
+fn mcp_tools(scope: &Scope) -> Value {
     let mut tools = tool_specs();
+    tools.as_array_mut().unwrap().retain(|tool| {
+        tool["name"] != "orbit_delegate_task" || (scope.bot_coordinator && !scope.task_session)
+    });
     for tool in tools.as_array_mut().unwrap() {
         tool.as_object_mut().unwrap().remove("type");
         let name = tool["name"].as_str().unwrap();
@@ -174,12 +180,14 @@ pub(crate) fn configure(
     from_bot: bool,
     provider_id: &str,
     model: Option<&str>,
+    attachments: &[orbit_core::TurnAttachment],
 ) -> BoxFuture<CmdResult<Value>> {
     let app = app.clone();
     let state = state.clone();
     let session_id = session_id.to_string();
     let provider_id = provider_id.to_string();
     let model = model.map(str::to_string);
+    let attachments = attachments.to_vec();
     Box::pin(async move {
         let server = state
             .bot_gateway
@@ -209,15 +217,32 @@ pub(crate) fn configure(
         } else {
             None
         };
+        let task_session = state.db.is_bot_task_session(&session_id).map_err(map_err)?;
+        let bot_coordinator = from_bot
+            || !state
+                .db
+                .list_bot_bindings_for_session(&session_id)
+                .map_err(map_err)?
+                .is_empty();
         let mut scopes = server.scopes.write().await;
-        let token = scopes
+        let old = scopes
             .iter()
             .find(|(_, scope)| scope.session_id == session_id)
-            .map(|(token, _)| token.clone())
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
+            .map(|(token, scope)| (token.clone(), (scope.bot_coordinator, scope.task_session)));
+        let token = match old {
+            Some((token, role)) if role == (bot_coordinator, task_session) => token,
+            Some((token, _)) => {
+                scopes.remove(&token);
+                Uuid::new_v4().to_string()
+            }
+            None => Uuid::new_v4().to_string(),
+        };
         scopes.insert(
             token.clone(),
             Scope {
+                bot_coordinator,
+                task_session,
+                attachments,
                 session_id,
                 provider_id,
                 model,
@@ -273,6 +298,54 @@ async fn execute_tool(
             return Ok(
                 json!({"provider": scope.provider_id, "configuredModel": origin.model, "currentTurnModel": scope.model, "models": models}),
             );
+        }
+        "orbit_delegate_task" => {
+            if !scope.bot_coordinator
+                || scope.task_session
+                || state.db.is_bot_task_session(&origin.id).map_err(map_err)?
+            {
+                return Err("仅 Bot 主会话可派发任务，任务会话应直接执行".into());
+            }
+            let workspace_id = args.workspace_id.as_deref().unwrap_or(&origin.workspace_id);
+            state
+                .db
+                .get_workspace(workspace_id)
+                .map_err(map_err)?
+                .ok_or("未找到项目")?;
+            let session = create_task_session(
+                &state.db,
+                &origin.id,
+                workspace_id,
+                required(&args.title, "title")?,
+                &scope.provider_id,
+                scope.model.as_deref(),
+            )?;
+            let _ = app.emit("session:created", &session);
+            let prompt = format!("这是主会话派发的任务，请在本会话直接完成，不要再次派发。\n来源主会话 ID：{}\n项目 ID：{}\n\n{}", origin.id, workspace_id, required(&args.prompt, "prompt")?);
+            let input = SendTurnInput {
+                session_id: session.id.clone(),
+                prompt,
+                provider_id: Some(scope.provider_id.clone()),
+                model: scope.model.clone(),
+                reasoning_effort: origin.reasoning_effort.clone(),
+                approval_policy: None,
+                attachments: scope.attachments.clone(),
+            };
+            // Deliberately do not select_session: the main conversation keeps
+            // its Bot binding while the independent task runs in the child.
+            let dispatch = send_or_queue(
+                app,
+                state,
+                QueuedMessage {
+                    source: scope.clone(),
+                    input,
+                },
+            )
+            .await;
+            return match dispatch {
+                Ok(dispatch) => Ok(json!({"session": session, "dispatch": dispatch, "mainSessionId": origin.id, "selectionChanged": false})),
+                Err(error) => Err(format!("已创建任务会话「{}」（{}），但启动失败：{}。可修复后向该会话重试，无需重复新建。", session.title, session.id, map_err(error))),
+            };
         }
         "orbit_create_session" => {
             let workspace_id = args.workspace_id.as_deref().unwrap_or(&origin.workspace_id);
@@ -382,7 +455,7 @@ async fn execute_tool(
                 model: session.model.clone(),
                 reasoning_effort: session.reasoning_effort.clone(),
                 approval_policy: None,
-                attachments: vec![],
+                attachments: scope.attachments.clone(),
             };
             send_or_queue(
                 app,
@@ -434,6 +507,31 @@ async fn execute_tool(
         }
         _ => Err("未知的 Orbit 工具".into()),
     }
+}
+
+fn create_task_session(
+    db: &OrbitDb,
+    parent_id: &str,
+    workspace_id: &str,
+    title: &str,
+    provider_id: &str,
+    model: Option<&str>,
+) -> CmdResult<Session> {
+    let session = db
+        .create_session(
+            workspace_id,
+            title,
+            AgentType::Codex,
+            Some(provider_id.to_string()),
+            model.map(str::to_string),
+            None,
+        )
+        .map_err(map_err)?;
+    if let Err(error) = db.mark_bot_task_session(&session.id, parent_id) {
+        let _ = db.delete_session(&session.id);
+        return Err(map_err(error));
+    }
+    Ok(session)
 }
 
 fn select_session(
@@ -747,6 +845,77 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    fn delegation_creates_an_independent_worker_without_switching_the_main_binding() {
+        let db = OrbitDb::open_in_memory().unwrap();
+        let ws = db.add_workspace("delegation", "/tmp/delegation").unwrap();
+        let parent = db
+            .create_session(&ws.id, "main", AgentType::Codex, None, None, None)
+            .unwrap();
+        ensure_default_wechat_channel(&db).unwrap();
+        db.upsert_bot_binding(DEFAULT_WECHAT_CHANNEL_ID, "peer", &ws.id, &parent.id, None)
+            .unwrap();
+        let worker = create_task_session(
+            &db,
+            &parent.id,
+            &ws.id,
+            "implement feature",
+            "default",
+            Some("model-a"),
+        )
+        .unwrap();
+        assert_ne!(worker.id, parent.id);
+        assert_eq!(worker.model.as_deref(), Some("model-a"));
+        assert!(db.is_bot_task_session(&worker.id).unwrap());
+        assert_eq!(
+            db.get_bot_binding(DEFAULT_WECHAT_CHANNEL_ID, "peer")
+                .unwrap()
+                .unwrap()
+                .session_id,
+            parent.id
+        );
+        assert!(
+            create_task_session(&db, &worker.id, &ws.id, "recursive", "default", None).is_err()
+        );
+        assert_eq!(
+            db.list_sessions(&ws.id, false).unwrap().len(),
+            2,
+            "failed nested delegation must not leave an orphan session"
+        );
+    }
+
+    #[test]
+    fn only_bot_coordinators_receive_the_delegation_capability() {
+        let mut scope = Scope {
+            session_id: "main".into(),
+            provider_id: "default".into(),
+            model: None,
+            bot: None,
+            bot_coordinator: true,
+            task_session: false,
+            attachments: vec![],
+        };
+        let has_delegate = |scope: &Scope| {
+            mcp_tools(scope)
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "orbit_delegate_task")
+        };
+        assert!(has_delegate(&scope));
+        scope.task_session = true;
+        assert!(!has_delegate(&scope));
+        scope.task_session = false;
+        scope.bot_coordinator = false;
+        assert!(!has_delegate(&scope));
+        assert!(validate_arguments("orbit_delegate_task", json!({"title":"task"})).is_err());
+        assert!(validate_arguments(
+            "orbit_delegate_task",
+            json!({"title":"task", "prompt":"goal, context, acceptance"})
+        )
+        .is_ok());
+    }
+
     #[tokio::test]
     async fn native_mcp_tools_use_internal_storage_and_reject_generic_sql_and_unscoped_requests() {
         let db = OrbitDb::open_in_memory().unwrap();
@@ -789,6 +958,9 @@ mod tests {
                 provider_id: "default".into(),
                 model: None,
                 bot: None,
+                bot_coordinator: false,
+                task_session: false,
+                attachments: vec![],
             },
         )])));
         let server = start_transport(scopes, execute).await.unwrap();

@@ -117,7 +117,7 @@ pub fn session_list(
 }
 
 #[tauri::command]
-pub fn session_create(
+pub async fn session_create(
     state: State<'_, Arc<AppState>>,
     workspace_id: String,
     title: Option<String>,
@@ -127,7 +127,15 @@ pub fn session_create(
 ) -> CmdResult<Session> {
     let settings = state.db.load_settings().map_err(map_err)?;
     let chosen_provider = provider_id.or(settings.default_provider_id);
-    let chosen_model = model.or(settings.default_model);
+    let provider = match chosen_provider.as_deref() {
+        Some(id) if id != "default" => Some(
+            state.all_providers().await.map_err(map_err)?
+                .into_iter().find(|p| p.id == id)
+                .ok_or_else(|| format!("未找到所选供应商: {id}，请重新选择供应商"))?,
+        ),
+        _ => None,
+    };
+    let chosen_model = new_session_model(model, provider.as_ref(), settings.default_model);
     let chosen_effort = reasoning_effort.or(Some(settings.default_reasoning_effort));
     let session_title = title
         .filter(|t| !t.trim().is_empty())
@@ -144,6 +152,20 @@ pub fn session_create(
             chosen_effort,
         )
         .map_err(map_err)
+}
+
+fn new_session_model(
+    explicit: Option<String>,
+    provider: Option<&Provider>,
+    global_default: Option<String>,
+) -> Option<String> {
+    explicit.or_else(|| match provider {
+        Some(provider) => provider.default_model.as_deref()
+            .map(str::trim).filter(|model| !model.is_empty())
+            .map(str::to_owned)
+            .or_else(|| provider.models.first().map(|model| model.id.clone())),
+        None => global_default,
+    })
 }
 
 #[tauri::command]
@@ -578,6 +600,28 @@ mod routing_tests {
     use crate::agent_service::is_missing_thread_error;
     use orbit_core::OrbitError;
     use uuid::Uuid;
+
+    #[test]
+    fn new_sessions_use_the_selected_providers_models() {
+        let mut provider: Provider = serde_json::from_value(json!({
+            "id": "deepseek", "name": "DeepSeek", "source": "custom",
+            "agentType": "codex", "baseUrl": "https://example.com/v1",
+            "credentialRef": null, "hasCredential": false,
+            "defaultModel": "deepseek-flash", "models": [],
+            "configVersion": "1", "enabled": true, "updatedAt": 0,
+        })).unwrap();
+        let global = || Some("gpt-5.3-codex".to_string());
+        assert_eq!(new_session_model(None, Some(&provider), global()).as_deref(), Some("deepseek-flash"));
+        assert_eq!(new_session_model(Some("explicit-model".into()), Some(&provider), global()).as_deref(), Some("explicit-model"));
+        provider.default_model = None;
+        provider.models = serde_json::from_value(json!([
+            { "id": "deepseek-chat", "displayName": null, "reasoningLevels": [] }
+        ])).unwrap();
+        assert_eq!(new_session_model(None, Some(&provider), global()).as_deref(), Some("deepseek-chat"));
+        provider.models.clear();
+        assert_eq!(new_session_model(None, Some(&provider), global()), None);
+        assert_eq!(new_session_model(None, None, global()), global());
+    }
 
     #[test]
     fn message_files_resolve_relative_absolute_and_home_paths() {

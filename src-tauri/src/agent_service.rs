@@ -178,7 +178,9 @@ pub async fn send_turn(
         .as_ref()
         .map(|ctx| ctx.env_overrides.clone())
         .unwrap_or_default();
-    let tool_instructions = crate::bot::session_tool_instructions(&session.id, &workspace.id);
+    let task_session = state.db.is_bot_task_session(&session.id).map_err(map_err)?;
+    let bot_coordinator = from_bot || !state.db.list_bot_bindings_for_session(&session.id).map_err(map_err)?.is_empty();
+    let tool_instructions = crate::bot::session_tool_instructions(&session.id, &workspace.id, bot_coordinator, task_session);
     let static_instructions = Some(static_ctx.as_ref().map(|ctx| format!("{}\n\n{tool_instructions}", ctx.developer_instructions)).unwrap_or(tool_instructions));
     let writable_roots = static_ctx
         .as_ref()
@@ -250,19 +252,21 @@ pub async fn send_turn(
         "resolved turn route",
     );
 
-    let tool_config = crate::bot::configure_session_tools(app, state, &session.id, from_bot, &chosen_provider_id, chosen_model.as_deref()).await?;
+    let tool_config = crate::bot::configure_session_tools(app, state, &session.id, from_bot, &chosen_provider_id, chosen_model.as_deref(), &input.attachments).await?;
     state.codex_adapter.configure_session_tools(&runtime_id, &session.id, tool_config.clone()).await.map_err(map_err)?;
     if let Some(native_id) = session.native_session_id.as_deref() {
         state.codex_adapter.configure_session_tools(&runtime_id, native_id, tool_config).await.map_err(map_err)?;
     }
 
+    let instruction_role = (bot_coordinator, task_session);
+    let role_changed = state.bot_gateway.instruction_role_changed(&session.id, instruction_role).await;
     let already_attached = state
         .session_runtime_map
         .read()
         .await
         .get(&session.id)
         .map(|rid| rid == &runtime_id)
-        .unwrap_or(false);
+        .unwrap_or(false) && !role_changed;
 
     let mut native_session_id = if let Some(native_id) = session.native_session_id.clone() {
         if already_attached {
@@ -351,6 +355,8 @@ pub async fn send_turn(
         .write()
         .await
         .insert(session.id.clone(), runtime_id.clone());
+
+    state.bot_gateway.remember_instruction_role(&session.id, instruction_role).await;
 
     let task_id = Uuid::new_v4().to_string();
     state

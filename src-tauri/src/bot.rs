@@ -64,6 +64,7 @@ pub struct BotGateway {
     queued_prompts: Arc<RwLock<HashMap<String, Vec<QueuedBotPrompt>>>>,
     tool_server: tokio::sync::OnceCell<tools::SessionToolServer>,
     send_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    instruction_roles: RwLock<HashMap<String, (bool, bool)>>,
 }
 
 impl Default for BotGateway {
@@ -83,7 +84,16 @@ impl BotGateway {
             queued_prompts: Arc::new(RwLock::new(HashMap::new())),
             tool_server: tokio::sync::OnceCell::new(),
             send_locks: Mutex::new(HashMap::new()),
+            instruction_roles: RwLock::new(HashMap::new()),
         }
+    }
+
+    pub(crate) async fn instruction_role_changed(&self, session_id: &str, role: (bool, bool)) -> bool {
+        self.instruction_roles.read().await.get(session_id) != Some(&role)
+    }
+
+    pub(crate) async fn remember_instruction_role(&self, session_id: &str, role: (bool, bool)) {
+        self.instruction_roles.write().await.insert(session_id.to_string(), role);
     }
 
     pub(crate) async fn send_lock(&self, session_id: &str) -> Arc<Mutex<()>> {
@@ -527,6 +537,10 @@ pub fn spawn_bot_event_listener(app: AppHandle, state: Arc<AppState>) {
                         TaskStatus::Running => continue,
                     };
 
+                    let reply_text = if state.db.is_bot_task_session(&session_id).unwrap_or(false) {
+                        let title = state.db.get_session(&session_id).ok().flatten().map(|s| s.title).unwrap_or_else(|| "任务会话".into());
+                        format!("📋 [任务会话：{title}]\n{reply_text}")
+                    } else { reply_text };
                     let _ = state.db.update_bot_binding_last_reply(
                         &active.channel_id,
                         &active.peer_id,

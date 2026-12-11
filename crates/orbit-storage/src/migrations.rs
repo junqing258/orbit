@@ -157,3 +157,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_msg_dedup
 CREATE INDEX IF NOT EXISTS idx_bot_logs_channel_created
     ON bot_message_logs(channel_id, created_at DESC);
 "#;
+
+pub const MIGRATION_004_BOT_TASK_SESSIONS: &str = r#"
+CREATE TABLE IF NOT EXISTS bot_task_sessions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL
+);
+"#;

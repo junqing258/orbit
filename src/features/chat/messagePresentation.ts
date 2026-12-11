@@ -254,6 +254,40 @@ export function describeActivity(item: MessageItem): ActivityDescription {
         .join("\n\n"),
     };
   }
+  if (item.msgType === "collabAgentToolCall") {
+    const labels: Record<string, string> = {
+      spawnAgent: "创建子 agent", sendInput: "向子 agent 发送指令",
+      resumeAgent: "恢复子 agent", wait: "等待子 agent",
+      closeAgent: "关闭子 agent", sendMessage: "向子 agent 发送消息",
+      followupTask: "追加子 agent 任务", interruptAgent: "停止子 agent",
+      listAgents: "查看子 agent",
+    };
+    const states = content.agentsStates && typeof content.agentsStates === "object"
+      ? content.agentsStates as Record<string, { status?: string; message?: string }>
+      : {};
+    return {
+      kind: "tool", label: labels[String(content.tool)] ?? "子 agent 活动", status,
+      detail: [
+        content.prompt,
+        content.model ? `模型：${content.model}` : "",
+        ...(Array.isArray(content.receiverThreadIds) ? content.receiverThreadIds : []),
+        ...Object.entries(states).map(([id, agent]) =>
+          `${id} · ${agent.status ?? ""}${agent.message ? `\n${agent.message}` : ""}`),
+      ].filter(Boolean).join("\n\n"),
+    };
+  }
+  if (item.msgType === "subAgentActivity") {
+    const labels: Record<string, string> = {
+      started: "子 agent 已启动", interacted: "子 agent 交互",
+      interrupted: "子 agent 已停止", completed: "子 agent 已完成",
+    };
+    return {
+      kind: "tool",
+      label: [labels[String(content.kind)] ?? "子 agent 活动", content.agentPath].filter(Boolean).join(" · "),
+      status: content.kind === "started" ? "running" : "completed",
+      detail: [content.agentThreadId, content.model ? `模型：${content.model}` : ""].filter(Boolean).join("\n"),
+    };
+  }
   if (item.msgType === "mcpToolCall" || item.msgType === "dynamicToolCall") {
     const label =
       [content.server, content.tool ?? content.toolName]

@@ -11,7 +11,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::migrations::{
-    MIGRATION_001_INIT, MIGRATION_002_SESSION_TITLES, MIGRATION_003_BOT_CHANNELS,
+    MIGRATION_001_INIT, MIGRATION_002_SESSION_TITLES, MIGRATION_003_BOT_CHANNELS, MIGRATION_004_BOT_TASK_SESSIONS,
 };
 
 #[derive(Clone)]
@@ -70,6 +70,8 @@ impl OrbitDb {
         conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?1)", params![now]).map_err(map_sql_err)?;
         conn.execute_batch(MIGRATION_003_BOT_CHANNELS).map_err(map_sql_err)?;
         conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, ?1)", params![now]).map_err(map_sql_err)?;
+        conn.execute_batch(MIGRATION_004_BOT_TASK_SESSIONS).map_err(map_sql_err)?;
+        conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (4, ?1)", params![now]).map_err(map_sql_err)?;
         Ok(())
     }
 
@@ -355,6 +357,20 @@ impl OrbitDb {
             params![native_id, now, session_id],
         )
         .map_err(map_sql_err)?;
+        Ok(())
+    }
+
+    pub fn is_bot_task_session(&self, session_id: &str) -> Result<bool> {
+        self.lock()?.query_row("SELECT EXISTS(SELECT 1 FROM bot_task_sessions WHERE session_id = ?1)", params![session_id], |row| row.get(0)).map_err(map_sql_err)
+    }
+
+    pub fn mark_bot_task_session(&self, session_id: &str, parent_session_id: &str) -> Result<()> {
+        let changed = self.lock()?.execute(
+            "INSERT INTO bot_task_sessions (session_id, parent_session_id)
+             SELECT ?1, ?2 WHERE ?1 <> ?2 AND NOT EXISTS(SELECT 1 FROM bot_task_sessions WHERE session_id = ?2)",
+            params![session_id, parent_session_id],
+        ).map_err(map_sql_err)?;
+        if changed == 0 { return Err(OrbitError::InvalidArgument("任务会话不能继续派发子任务".into())); }
         Ok(())
     }
 
@@ -939,6 +955,30 @@ mod tests {
         let page = db.list_messages(&sess.id, Some(1), 50).unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].id, m2.id);
+    }
+
+    #[test]
+    fn task_session_roles_survive_reopening_and_parent_deletion_without_recursive_delegation() {
+        let dir = std::env::temp_dir().join(format!("orbit-task-role-{}", Uuid::new_v4()));
+        let path = dir.join("state.db");
+        let db = OrbitDb::open(&path).unwrap();
+        let ws = db.add_workspace("tasks", "/tmp/tasks").unwrap();
+        let parent = db.create_session(&ws.id, "main", AgentType::Codex, None, None, None).unwrap();
+        let worker = db.create_session(&ws.id, "worker", AgentType::Codex, None, None, None).unwrap();
+        db.mark_bot_task_session(&worker.id, &parent.id).unwrap();
+        drop(db);
+        let db = OrbitDb::open(&path).unwrap();
+        assert!(db.is_bot_task_session(&worker.id).unwrap());
+        assert!(!db.is_bot_task_session(&parent.id).unwrap());
+        let nested = db.create_session(&ws.id, "nested", AgentType::Codex, None, None, None).unwrap();
+        assert!(db.mark_bot_task_session(&nested.id, &worker.id).is_err());
+        assert!(!db.is_bot_task_session(&nested.id).unwrap());
+        db.delete_session(&parent.id).unwrap();
+        assert!(db.is_bot_task_session(&worker.id).unwrap());
+        db.delete_session(&worker.id).unwrap();
+        assert!(!db.is_bot_task_session(&worker.id).unwrap());
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
