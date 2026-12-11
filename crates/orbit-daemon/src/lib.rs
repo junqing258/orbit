@@ -42,6 +42,9 @@ pub struct DaemonConfig {
     pub allowed_origins: Vec<String>,
     /// 测试和 E2E 可指定隔离的数据目录；桌面壳使用系统默认目录。
     pub data_dir: Option<PathBuf>,
+    /// 仅 E2E 使用：开启 `/test/*` 辅助接口（注入展示用事件、记录 RPC 调用、写入种子数据）。
+    /// 生产环境的桌面壳和 `orbit-daemon` 都不会开启它。
+    pub test_api: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -92,6 +95,28 @@ struct HttpContext {
     port: u16,
     allowed_origins: Arc<HashSet<String>>,
     shutdown: watch::Receiver<bool>,
+    test_api: Option<TestApi>,
+}
+
+/// E2E 专用：记录 RPC 调用，供用例断言“界面确实调了某个命令”。
+#[derive(Clone, Default)]
+struct TestApi {
+    commands: Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+impl TestApi {
+    fn record(&self, cmd: &str, args: &Value) {
+        if let Ok(mut commands) = self.commands.lock() {
+            commands.push(json!({ "cmd": cmd, "args": args }));
+        }
+    }
+
+    fn snapshot(&self) -> Vec<Value> {
+        self.commands
+            .lock()
+            .map(|commands| commands.clone())
+            .unwrap_or_default()
+    }
 }
 
 impl FromRef<HttpContext> for Arc<AppState> {
@@ -99,6 +124,7 @@ impl FromRef<HttpContext> for Arc<AppState> {
         context.state.clone()
     }
 }
+
 
 struct DataDirLock {
     file: std::fs::File,
@@ -207,10 +233,19 @@ impl DaemonHandle {
             port,
             allowed_origins: Arc::new(allowed_origins),
             shutdown: shutdown_rx_events,
+            test_api: config.test_api.then(TestApi::default),
         };
-        let router = Router::new()
+        let mut router = Router::new()
             .route("/rpc", post(rpc).options(preflight))
-            .route("/events", get(event_socket))
+            .route("/events", get(event_socket));
+        if context.test_api.is_some() {
+            router = router
+                .route("/test/emit", post(test_emit))
+                .route("/test/commands", get(test_commands))
+                .route("/test/seed-messages", post(test_seed_messages))
+                .route("/test/session-status", post(test_session_status));
+        }
+        let router = router
             .with_state(context.clone())
             .layer(middleware::from_fn_with_state(context, guard));
 
@@ -279,7 +314,7 @@ struct RpcRequest {
 }
 
 async fn rpc(
-    AxumState(state): AxumState<Arc<AppState>>,
+    AxumState(context): AxumState<HttpContext>,
     request: Result<Json<RpcRequest>, JsonRejection>,
 ) -> Response {
     let Json(request) = match request {
@@ -292,12 +327,108 @@ async fn rpc(
                 .into_response();
         }
     };
-    let response = match orbit_app::dispatch(&state, &request.cmd, request.args).await {
+    if let Some(api) = &context.test_api {
+        api.record(&request.cmd, &request.args);
+    }
+    let response = match orbit_app::dispatch(&context.state, &request.cmd, request.args).await {
         Some(Ok(data)) => json!({ "ok": true, "data": data }),
         Some(Err(error)) => json!({ "ok": false, "error": error }),
         None => json!({ "ok": false, "error": format!("未知命令: {}", request.cmd) }),
     };
     Json(response).into_response()
+}
+
+#[derive(Deserialize)]
+struct TestEmitRequest {
+    event: String,
+    payload: Value,
+}
+
+/// 仅 E2E：把一条展示用事件推给当前界面（例如审批队列和 Bot 状态）。
+async fn test_emit(
+    AxumState(context): AxumState<HttpContext>,
+    Json(request): Json<TestEmitRequest>,
+) -> Response {
+    if context.test_api.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    context.state.emit(&request.event, request.payload);
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// 仅 E2E：返回已记录的 RPC 调用，便于断言界面调用了哪些命令。
+async fn test_commands(AxumState(context): AxumState<HttpContext>) -> Response {
+    let Some(api) = context.test_api.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    Json(api.snapshot()).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TestSeedMessagesRequest {
+    session_id: String,
+    count: usize,
+    prefix: String,
+}
+
+/// 仅 E2E：直接写入历史消息，用于虚拟列表等需要大量数据的场景。
+async fn test_seed_messages(
+    AxumState(context): AxumState<HttpContext>,
+    Json(request): Json<TestSeedMessagesRequest>,
+) -> Response {
+    if context.test_api.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    for index in 1..=request.count {
+        let role = if index % 2 == 0 { "assistant" } else { "user" };
+        let content = json!({ "text": format!("{} #{index}", request.prefix) });
+        if let Err(error) = context.state.db.append_message(
+            &request.session_id,
+            None,
+            Some(format!("seed-{index}")),
+            role,
+            "text",
+            content,
+        ) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": error.to_string() })),
+            )
+                .into_response();
+        }
+    }
+    Json(json!({ "ok": true, "count": request.count })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TestSessionStatusRequest {
+    session_id: String,
+    status: String,
+}
+
+/// 仅 E2E：预设会话状态（例如消息排队测试需要“执行中”）。
+async fn test_session_status(
+    AxumState(context): AxumState<HttpContext>,
+    Json(request): Json<TestSessionStatusRequest>,
+) -> Response {
+    if context.test_api.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let status = orbit_core::SessionStatus::from_str_lossy(&request.status);
+    match context
+        .state
+        .db
+        .update_session_status(&request.session_id, status)
+    {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": error.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn preflight() -> StatusCode {
@@ -414,7 +545,7 @@ async fn guard(
         }
     }
 
-    if request.method() != axum::http::Method::OPTIONS && request.uri().path() == "/rpc" {
+    if request.method() != axum::http::Method::OPTIONS && request.uri().path() != "/events" {
         let expected = format!("Bearer {}", context.token);
         let authorized = request
             .headers()

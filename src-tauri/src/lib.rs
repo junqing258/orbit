@@ -31,6 +31,7 @@ fn start_embedded_daemon() -> Result<DaemonHandle, String> {
         token: String::new(),
         allowed_origins,
         data_dir: None,
+        test_api: false,
     }))
 }
 

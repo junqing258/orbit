@@ -205,7 +205,9 @@ function onEvent<T>(event: string, callback: (payload: T) => void): Promise<Unli
     listeners = new Set();
     eventListeners.set(event, listeners);
   }
-  const listener = callback as EventCallback;
+  // 每个订阅使用独立的包装函数：同一个回调被订阅两次时（例如 StrictMode 的双次挂载），
+  // 一次退订不应把另一次订阅一起移除。
+  const listener: EventCallback = (payload) => callback(payload as T);
   listeners.add(listener);
   connectEventStream();
   return Promise.resolve(() => {

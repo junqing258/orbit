@@ -53,6 +53,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<DaemonConfig, String
             })
             .unwrap_or_default(),
         data_dir: std::env::var_os("ORBIT_DAEMON_DATA_DIR").map(PathBuf::from),
+        test_api: std::env::var("ORBIT_DAEMON_TEST_API")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true")),
     };
 
     let mut args = args.peekable();
@@ -78,9 +80,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<DaemonConfig, String
             "--token" => config.token = value()?,
             "--allow-origin" => config.allowed_origins.push(value()?),
             "--data-dir" => config.data_dir = Some(PathBuf::from(value()?)),
+            "--test-api" => config.test_api = true,
             "--help" | "-h" => {
                 println!(
-                    "orbit-daemon [--port <端口>] [--token <令牌>] \\\n                     [--allow-origin <页面来源>]... [--data-dir <目录>]"
+                    "orbit-daemon [--port <端口>] [--token <令牌>] \\\n                     [--allow-origin <页面来源>]... [--data-dir <目录>] [--test-api]"
                 );
                 std::process::exit(0);
             }

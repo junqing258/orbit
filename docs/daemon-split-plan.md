@@ -283,6 +283,8 @@ E2E 测的是独立进程模式。第 3 步的 Rust 集成测试会覆盖同一�
   - E2E 不覆盖需要 Keychain 的自定义供应商凭据。
 - **原生弹窗的测试入口**：浏览器里没有 dialog 插件，`pickDirectory`、`pickFiles` 现在直接返回空。E2E 中通过 Playwright 在页面里提前注入一个测试用的选择结果（例如 `window.__ORBIT_TEST_PICK__`），仅在存在该变量时被 `client.ts` 读取。
 
+> **实施备注（2026-12-12）**：E2E 已改为由 `e2e/helpers/fixtures.ts` 为每个用例启动独立的 `orbit-daemon`（临时 HOME、数据目录、随机端口和令牌），页面通过 `addInitScript` 注入 `window.__ORBIT_DAEMON__`。只验证界面展示的用例（审批队列布局、Bot 扫码状态、任务回报）通过 `orbit-daemon --test-api` 的 `/test/*` 接口注入事件或写入种子数据；该开关默认关闭，桌面壳和独立服务的正常启动都不会开启，RPC 调用断言则读取同一接口记录的命令日志。`e2e/helpers/tauriBridge.ts` 已删除。
+
 ---
 
 ## 9. 开发流程的变化

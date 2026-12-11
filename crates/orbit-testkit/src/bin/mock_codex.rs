@@ -22,6 +22,28 @@ fn write_json(stdout: &Arc<Mutex<io::Stdout>>, val: &Value) {
     let _ = out.flush();
 }
 
+/// Codex 只在 `item/completed` 时把助手消息交给 Orbit 落库，增量本身不落库。
+fn write_message_completed(
+    stdout: &Arc<Mutex<io::Stdout>>,
+    thread_id: &str,
+    turn_id: &str,
+    item_id: &str,
+    text: &str,
+) {
+    write_json(
+        stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "item/completed",
+            "params": {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "item": { "id": item_id, "type": "agentMessage", "text": text }
+            }
+        }),
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
@@ -224,6 +246,7 @@ fn main() {
                         let key_len = std::env::var("OPENAI_API_KEY")
                             .map(|k| k.len())
                             .unwrap_or(0);
+                        let text = format!("base={base};key_len={key_len}");
                         write_json(
                             &out_ref,
                             &json!({
@@ -233,10 +256,11 @@ fn main() {
                                     "threadId": thread_id,
                                     "turnId": turn_id,
                                     "itemId": item_id,
-                                    "delta": format!("base={base};key_len={key_len}")
+                                    "delta": text
                                 }
                             }),
                         );
+                        write_message_completed(&out_ref, &thread_id, &turn_id, &item_id, &text);
                         write_json(
                             &out_ref,
                             &json!({
@@ -253,6 +277,13 @@ fn main() {
                     }
 
                     if prompt.contains("[APPROVAL]") {
+                        let command = prompt
+                            .split("[APPROVAL]")
+                            .nth(1)
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .unwrap_or("rm -rf ./tmp-cache")
+                            .to_string();
                         let (tx, rx) = std::sync::mpsc::channel::<String>();
                         *waiter_ref.lock().unwrap() = Some(tx);
                         write_json(
@@ -264,14 +295,38 @@ fn main() {
                                 "params": {
                                     "threadId": thread_id,
                                     "turnId": turn_id,
-                                    "command": "rm -rf ./tmp-cache",
+                                    "command": command,
                                     "reason": "Need permission to run cleanup command"
                                 }
                             }),
                         );
-                        let decision = rx
-                            .recv_timeout(Duration::from_secs(5))
-                            .unwrap_or_else(|_| "timeout".into());
+                        let mut decision = "timeout".to_string();
+                        loop {
+                            if interrupted_ref.load(Ordering::SeqCst) {
+                                write_json(
+                                    &out_ref,
+                                    &json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "turn/completed",
+                                        "params": {
+                                            "threadId": thread_id,
+                                            "turnId": turn_id,
+                                            "turn": { "status": "interrupted" }
+                                        }
+                                    }),
+                                );
+                                return;
+                            }
+                            match rx.recv_timeout(Duration::from_millis(100)) {
+                                Ok(value) => {
+                                    decision = value;
+                                    break;
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                        let text = format!("approval={decision}");
                         write_json(
                             &out_ref,
                             &json!({
@@ -281,10 +336,11 @@ fn main() {
                                     "threadId": thread_id,
                                     "turnId": turn_id,
                                     "itemId": item_id,
-                                    "delta": format!("approval={decision}")
+                                    "delta": text
                                 }
                             }),
                         );
+                        write_message_completed(&out_ref, &thread_id, &turn_id, &item_id, &text);
                         write_json(
                             &out_ref,
                             &json!({
@@ -300,6 +356,7 @@ fn main() {
                         return;
                     }
 
+                    let mut full_text = String::new();
                     if prompt.contains("[SLOW]") {
                         for i in 0..40 {
                             if interrupted_ref.load(Ordering::SeqCst) {
@@ -317,6 +374,8 @@ fn main() {
                                 );
                                 return;
                             }
+                            let chunk = format!("chunk-{i} ");
+                            full_text.push_str(&chunk);
                             write_json(
                                 &out_ref,
                                 &json!({
@@ -326,14 +385,62 @@ fn main() {
                                         "threadId": thread_id,
                                         "turnId": turn_id,
                                         "itemId": item_id,
-                                        "delta": format!("chunk-{i} ")
+                                        "delta": chunk
                                     }
                                 }),
                             );
                             std::thread::sleep(Duration::from_millis(25));
                         }
+                    } else if prompt.contains("[REPLY]") {
+                        full_text = prompt
+                            .split("[REPLY]")
+                            .nth(1)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        write_json(
+                            &out_ref,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": thread_id,
+                                    "turnId": turn_id,
+                                    "itemId": item_id,
+                                    "delta": full_text
+                                }
+                            }),
+                        );
+                    } else if prompt.contains("[MARKDOWN]") {
+                        for chunk in [
+                            "## 诊断结果\n\n",
+                            "Orbit 架构运行正常。\n\n",
+                            "```ts\n",
+                            "const orbit_ready = true;\n",
+                            "```\n",
+                        ] {
+                            full_text.push_str(chunk);
+                            write_json(
+                                &out_ref,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "item/agentMessage/delta",
+                                    "params": {
+                                        "threadId": thread_id,
+                                        "turnId": turn_id,
+                                        "itemId": item_id,
+                                        "delta": chunk
+                                    }
+                                }),
+                            );
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
                     } else {
+                        if prompt.contains("[DELAY]") {
+                            std::thread::sleep(Duration::from_millis(1500));
+                        }
                         for chunk in ["Hello ", "from ", "mock Codex!"] {
+                            full_text.push_str(chunk);
                             write_json(
                                 &out_ref,
                                 &json!({
@@ -350,6 +457,7 @@ fn main() {
                         }
                     }
 
+                    write_message_completed(&out_ref, &thread_id, &turn_id, &item_id, &full_text);
                     write_json(
                         &out_ref,
                         &json!({

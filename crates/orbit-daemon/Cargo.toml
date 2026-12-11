@@ -9,6 +9,7 @@ publish = false
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"] }
 fs2 = "0.4"
 orbit-app.workspace = true
+orbit-core.workspace = true
 orbit-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
