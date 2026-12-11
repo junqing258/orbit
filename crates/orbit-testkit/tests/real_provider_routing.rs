@@ -74,7 +74,10 @@ async fn assert_routing_with_inherited_provider(inherited_provider: &str) {
                     return;
                 }
                 // A terminal error keeps the test independent of inference and SSE formats.
-                let body = r#"{"error":{"message":"local routing fixture","type":"invalid_request_error"}}"#;
+                let body = serde_json::json!({"error": {
+                    "message": format!("local routing fixture, url: http://{}{path}?api_key=must-not-leak", stream.get_ref().local_addr().unwrap()),
+                    "type": "invalid_request_error"
+                }}).to_string();
                 let reply = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
             });
@@ -220,6 +223,26 @@ env_key = "OPENAI_API_KEY"
         })
         .await
         .expect("local terminal error should finish the turn");
+        let diagnostics = adapter.request_diagnostics(Some("session")).await;
+        let route = diagnostics
+            .first()
+            .expect("each sent turn must have a diagnostic route");
+        assert_eq!(route.task_id, id);
+        assert_eq!(route.runtime_id, id);
+        assert_eq!(
+            route.endpoint.as_deref(),
+            Some(format!("{origin}{path}").as_str())
+        );
+        assert_eq!(route.model.as_deref(), Some("deepseek-flash"));
+        assert_eq!(route.status, "failed");
+        assert_eq!(
+            route.observed_endpoint.as_deref(),
+            Some(format!("{origin}{path}").as_str())
+        );
+        let exported = serde_json::to_string(&diagnostics).unwrap();
+        assert!(!exported.contains("must-not-leak"));
+        assert!(!exported.contains("local-key-"));
+        assert!(!exported.contains("Reply hello"));
         native_id = Some(session);
         adapter.stop(id).await.unwrap();
     }

@@ -13,6 +13,7 @@ import type {
   ProviderModel,
   ProviderTestResult,
   RuntimeInfo,
+  RequestRouteDiagnostic,
   Session,
   SessionTitleUpdate,
   StreamDelta,
@@ -99,6 +100,8 @@ export const ipc = {
     decision: ApprovalDecisionKind,
   ) => call<void>("agent_respond_approval", { runtimeId, approvalId, decision }),
   runtimeList: () => call<RuntimeInfo[]>("runtime_list"),
+  requestRouteList: (sessionId: string | null) =>
+    call<RequestRouteDiagnostic[]>("request_route_list", { sessionId }),
   runtimeStop: (runtimeId: string) => call<void>("runtime_stop", { runtimeId }),
 
   // Git & Diff

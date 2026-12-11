@@ -726,6 +726,14 @@ pub async fn runtime_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<Runt
 }
 
 #[tauri::command]
+pub async fn request_route_list(
+    state: State<'_, Arc<AppState>>,
+    session_id: Option<String>,
+) -> CmdResult<Vec<orbit_runtime_codex::RequestRouteDiagnostic>> {
+    Ok(state.codex_adapter.request_diagnostics(session_id.as_deref()).await)
+}
+
+#[tauri::command]
 pub async fn runtime_stop(state: State<'_, Arc<AppState>>, runtime_id: String) -> CmdResult<()> {
     state.codex_adapter.stop(&runtime_id).await.map_err(map_err)?;
     state.runtime_pool.remove(&runtime_id).await;

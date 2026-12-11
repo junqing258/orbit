@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Moon, PanelRight, Settings, Sun } from "lucide-react";
+import { Bug, Moon, PanelRight, Settings, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { ChatPane } from "@/features/chat/ChatPane";
 import { RightPanel } from "@/features/diff/RightPanel";
@@ -34,7 +34,7 @@ export function App() {
     setError,
   } = useChatStore();
   const { loadProviders, applyRefreshed } = useProviderStore();
-  const { theme, setTheme, rightPanelOpen, toggleRightPanel, setSettingsOpen } =
+  const { theme, setTheme, rightPanelOpen, toggleRightPanel, setSettingsOpen, setRightPanelOpen, setRightPanelTab } =
     useUiStore();
 
   const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(theme));
@@ -148,6 +148,16 @@ export function App() {
         className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-graphite transition-colors hover:bg-soft-cloud hover:text-ink"
       >
         <Settings className="h-3.5 w-3.5" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => { setRightPanelTab("runtime"); setRightPanelOpen(true); }}
+        title="请求路由调试"
+        aria-label="请求路由调试"
+        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-graphite transition-colors hover:bg-soft-cloud hover:text-ink"
+      >
+        <Bug className="h-3.5 w-3.5" />
       </button>
 
       <button

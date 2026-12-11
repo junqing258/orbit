@@ -1,6 +1,8 @@
 import type { Page } from "@playwright/test";
+import type { RequestRouteDiagnostic } from "../../src/lib/ipc/types";
 
 export interface E2ESeedOptions {
+  requestRoutes?: RequestRouteDiagnostic[];
   initialSessionStatus?: "idle" | "running" | "waiting_approval";
   /** Number of historical messages to pre-populate into the initial session (for virtual list testing). */
   seedMessageCount?: number;
@@ -426,6 +428,8 @@ export async function installOrbitTauriE2E(
           });
           return { outcome: "requested", taskId };
         }
+        case "request_route_list":
+          return (opts.requestRoutes ?? []).filter((route) => !args.sessionId || route.sessionId === args.sessionId);
         case "runtime_list":
           return [...runtimes];
         case "diff_workspace_status":

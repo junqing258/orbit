@@ -81,6 +81,7 @@ pub fn run() {
             commands::agent_interrupt_turn,
             commands::agent_respond_approval,
             commands::runtime_list,
+            commands::request_route_list,
             commands::runtime_stop,
             commands::diff_workspace_status,
             commands::diff_get_file_hunks,

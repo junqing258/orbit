@@ -14,6 +14,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { type RightPanelTab, useUiStore } from "@/stores/uiStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { RequestDiagnostics } from "./RequestDiagnostics";
 
 interface RightPanelProps {
   headerActions?: React.ReactNode;
@@ -242,6 +243,7 @@ export function RightPanel({ headerActions }: RightPanelProps) {
           </TabsContent>
 
           <TabsContent value="runtime" className="space-y-3">
+            <RequestDiagnostics />
             {runtimes.length === 0 ? (
               <div className="rounded-[6px] border border-hairline bg-soft-cloud px-4 py-10 text-center text-xs text-steel">
                 当前暂无活跃 Agent Runtime（发送任务后自动按供应商快照拉起）

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -18,6 +18,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
 use tracing::{debug, error, warn};
 use uuid::Uuid;
+use crate::diagnostics::{observe_notification, safe_url, RequestRouteDiagnostic, ThreadRoute};
 
 struct RuntimeProcess {
     spec: RuntimeSpawnSpec,
@@ -27,6 +28,7 @@ struct RuntimeProcess {
     turn_threads: Arc<Mutex<HashMap<String, String>>>,
     next_rpc_id: AtomicI64,
     child: Arc<Mutex<Child>>,
+    thread_routes: Mutex<HashMap<String, ThreadRoute>>,
 }
 
 const ORBIT_MODEL_PROVIDER: &str = "orbit_session";
@@ -156,6 +158,7 @@ mod activity_tests {
 pub struct CodexAppServerAdapter {
     runtimes: Arc<RwLock<HashMap<String, Arc<RuntimeProcess>>>>,
     events_tx: broadcast::Sender<AgentEvent>,
+    request_history: Arc<RwLock<VecDeque<RequestRouteDiagnostic>>>,
 }
 
 impl Default for CodexAppServerAdapter {
@@ -170,7 +173,23 @@ impl CodexAppServerAdapter {
         Self {
             runtimes: Arc::new(RwLock::new(HashMap::new())),
             events_tx,
+            request_history: Arc::new(RwLock::new(VecDeque::new())),
         }
+    }
+
+    pub async fn request_diagnostics(
+        &self,
+        session_id: Option<&str>,
+    ) -> Vec<RequestRouteDiagnostic> {
+        self.request_history
+            .read()
+            .await
+            .iter()
+            .rev()
+            .filter(|route| session_id.is_none_or(|id| route.session_id == id))
+            .take(20)
+            .cloned()
+            .collect()
     }
 
     async fn get_runtime(&self, runtime_id: &str) -> Result<Arc<RuntimeProcess>> {
@@ -361,6 +380,7 @@ impl AgentAdapter for CodexAppServerAdapter {
             turn_threads: turn_threads.clone(),
             next_rpc_id: AtomicI64::new(1),
             child: Arc::new(Mutex::new(child)),
+            thread_routes: Mutex::new(HashMap::new()),
         });
 
         // Writer task
@@ -394,6 +414,7 @@ impl AgentAdapter for CodexAppServerAdapter {
         let runtime_id_r = spec.runtime_id.clone();
         let provider_id_r = spec.provider_id.clone();
         let config_version_r = spec.config_version.clone();
+        let request_history = self.request_history.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             let mut reasoning = HashMap::new();
@@ -403,6 +424,7 @@ impl AgentAdapter for CodexAppServerAdapter {
                 }
                 match serde_json::from_str::<Value>(&line) {
                     Ok(msg) => {
+                        observe_notification(&mut *request_history.write().await, &runtime_id_r, &msg);
                         handle_incoming_rpc(
                             &runtime_id_r,
                             msg,
@@ -424,6 +446,11 @@ impl AgentAdapter for CodexAppServerAdapter {
             }
 
             // Process stdout EOF => fail pending calls and emit runtime crash/stop event.
+            for route in request_history.write().await.iter_mut()
+                .filter(|route| route.runtime_id == runtime_id_r && route.finished_at.is_none()) {
+                route.status = "failed".into();
+                route.finished_at = Some(Utc::now().timestamp_millis());
+            }
             let mut waiters = pending.lock().await;
             for (_, tx) in waiters.drain() {
                 let _ = tx.send(Err(OrbitError::Runtime(
@@ -531,6 +558,20 @@ impl AgentAdapter for CodexAppServerAdapter {
             .ok_or_else(|| OrbitError::Protocol(format!("missing thread id in response: {resp}")))?
             .to_string();
 
+        // Read the child process's effective config; never infer a default
+        // environment's URL from the Orbit provider picker.
+        if let Ok(Ok((provider, definition))) = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.default_provider_config(&rt, Some(&req.cwd)),
+        )
+        .await
+        {
+            rt.thread_routes.lock().await.insert(
+                native_id.clone(),
+                ThreadRoute::from_definition(provider, &definition, "codex_config"),
+            );
+        }
+
         Ok(NativeSessionInfo {
             native_session_id: native_id,
         })
@@ -612,6 +653,14 @@ impl AgentAdapter for CodexAppServerAdapter {
                 .and_then(Value::as_str)
                 .ok_or_else(|| OrbitError::Protocol("missing thread id in fork response".into()))?
                 .to_string();
+            rt.thread_routes.lock().await.insert(
+                native_session_id.clone(),
+                ThreadRoute::from_definition(
+                    ORBIT_MODEL_PROVIDER.into(),
+                    &definition,
+                    "thread_override",
+                ),
+            );
             return Ok(NativeSessionSnapshot {
                 native_session_id,
                 messages: Vec::new(),
@@ -622,6 +671,10 @@ impl AgentAdapter for CodexAppServerAdapter {
             params["config"] = json!({ format!("model_providers.{provider}"): definition });
         }
         let _resp = self.rpc_call(&rt, "thread/resume", params).await?;
+        rt.thread_routes.lock().await.insert(
+            native_session_id.to_string(),
+            ThreadRoute::from_definition(provider, &definition, "thread_override"),
+        );
 
         Ok(NativeSessionSnapshot {
             native_session_id: native_session_id.to_string(),
@@ -631,6 +684,41 @@ impl AgentAdapter for CodexAppServerAdapter {
 
     async fn send_turn(&self, runtime_id: &str, req: SendTurnReq) -> Result<TurnStarted> {
         let rt = self.get_runtime(runtime_id).await?;
+        let route = rt
+            .thread_routes
+            .lock()
+            .await
+            .get(&req.native_session_id)
+            .cloned();
+        {
+            let mut history = self.request_history.write().await;
+            history.retain(|entry| entry.task_id != req.task_id || entry.runtime_id != runtime_id);
+            history.push_back(RequestRouteDiagnostic {
+                runtime_id: runtime_id.into(),
+                session_id: req.session_id.clone(),
+                task_id: req.task_id.clone(),
+                native_session_id: req.native_session_id.clone(),
+                native_turn_id: None,
+                provider_id: rt.spec.provider_id.clone(),
+                config_version: rt.spec.config_version.clone(),
+                model: req.model.clone(),
+                selected_base_url: rt.spec.base_url.as_deref().and_then(safe_url),
+                model_provider: route.as_ref().map(|route| route.model_provider.clone()),
+                effective_base_url: route.as_ref().and_then(|route| route.base_url.clone()),
+                endpoint: route.as_ref().and_then(|route| route.endpoint.clone()),
+                config_source: route
+                    .as_ref()
+                    .map(|route| route.source.clone())
+                    .unwrap_or_else(|| "unavailable".into()),
+                observed_endpoint: None,
+                status: "dispatching".into(),
+                started_at: Utc::now().timestamp_millis(),
+                finished_at: None,
+            });
+            while history.len() > 100 {
+                history.pop_front();
+            }
+        }
         let resp = self
             .rpc_call(
                 &rt,
@@ -643,7 +731,25 @@ impl AgentAdapter for CodexAppServerAdapter {
                     "summary": "auto",
                 }),
             )
-            .await?;
+            .await;
+        let resp = match resp {
+            Ok(response) => response,
+            Err(error) => {
+                if let Some(route) = self
+                    .request_history
+                    .write()
+                    .await
+                    .iter_mut()
+                    .rev()
+                    .find(|route| route.task_id == req.task_id && route.runtime_id == runtime_id)
+                {
+                    route.status = "failed".into();
+                    route.finished_at = Some(Utc::now().timestamp_millis());
+                    route.observed_endpoint = crate::diagnostics::observed_url(&error.to_string());
+                }
+                return Err(error);
+            }
+        };
 
         let turn_id = resp
             .pointer("/turn/id")
@@ -651,6 +757,20 @@ impl AgentAdapter for CodexAppServerAdapter {
             .and_then(Value::as_str)
             .unwrap_or(&req.task_id)
             .to_string();
+
+        if let Some(route) = self
+            .request_history
+            .write()
+            .await
+            .iter_mut()
+            .rev()
+            .find(|route| route.task_id == req.task_id && route.runtime_id == runtime_id)
+        {
+            route.native_turn_id = Some(turn_id.clone());
+            if route.finished_at.is_none() {
+                route.status = "running".into();
+            }
+        }
 
         rt.turn_threads
             .lock()

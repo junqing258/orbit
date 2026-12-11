@@ -136,6 +136,26 @@ export interface RuntimeInfo {
   lastActiveAt: number;
 }
 
+export interface RequestRouteDiagnostic {
+  runtimeId: string;
+  sessionId: string;
+  taskId: string;
+  nativeSessionId: string;
+  nativeTurnId: string | null;
+  providerId: string;
+  configVersion: string;
+  model: string | null;
+  selectedBaseUrl: string | null;
+  modelProvider: string | null;
+  effectiveBaseUrl: string | null;
+  endpoint: string | null;
+  configSource: "codex_config" | "thread_override" | "unavailable";
+  observedEndpoint: string | null;
+  status: string;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
 export interface WorkingTreeEntry {
   relPath: string;
   statusCode: string;
