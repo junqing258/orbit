@@ -223,6 +223,11 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     fromProviderId: string | null;
     toModel: string;
   } | null>(null);
+  // 会话内手动切换的供应商只作用于当前会话；默认供应商仍用于新建会话。
+  const [sessionProviderOverride, setSessionProviderOverride] = useState<{
+    sessionId: string;
+    providerId: string | null;
+  } | null>(null);
 
   const mainRef = useRef<HTMLElement | null>(null);
   const headerActionsRef = useRef<HTMLDivElement | null>(null);
@@ -269,8 +274,36 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     };
   }, [activeWorkspaceId]);
 
-  const activeProvider = providers.find((p) => p.id === defaultProviderId);
-  const providerKey = getProviderModelsKey(defaultProviderId);
+  const activeSession = activeWorkspaceId
+    ? (sessionsByWorkspace[activeWorkspaceId] ?? []).find(
+        (s) => s.id === activeSessionId,
+      )
+    : undefined;
+  const sessionProviderOverrideId =
+    sessionProviderOverride?.sessionId === activeSessionId
+      ? sessionProviderOverride.providerId
+      : undefined;
+  // 已有会话优先使用它自己的供应商（保证模型与供应商始终成对）；
+  // 只有新建会话才跟随全局默认供应商（CC Switch 当前项）。
+  const effectiveProviderId =
+    sessionProviderOverrideId !== undefined
+      ? sessionProviderOverrideId
+      : activeSession
+        ? (activeSession.providerId ?? null)
+        : defaultProviderId;
+
+  useEffect(() => {
+    setSessionProviderOverride(null);
+  }, [activeSessionId]);
+
+  const activeProvider = providers.find((p) => p.id === effectiveProviderId);
+  const defaultProvider = providers.find((p) => p.id === defaultProviderId);
+  const defaultProviderModel =
+    defaultProvider?.defaultModel ??
+    modelsByProvider[getProviderModelsKey(defaultProviderId)]?.[0]?.id ??
+    defaultProvider?.models?.[0]?.id ??
+    DEFAULT_MODEL_PRESETS[0].id;
+  const providerKey = getProviderModelsKey(effectiveProviderId);
   const isLoadingModels = loadingModelsKey === providerKey;
 
   const showNotice = useCallback((message: string) => {
@@ -377,7 +410,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     }
 
     let cancelled = false;
-    void fetchModelsForProvider(defaultProviderId).then((fetched) => {
+    void fetchModelsForProvider(effectiveProviderId).then((fetched) => {
       if (cancelled || !fetched.length || !providerChanged) return;
       if (!usedManualOverride && !activeProvider?.defaultModel) {
         const nextDefault = fetched[0].id;
@@ -389,7 +422,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     };
   }, [
     providerKey,
-    defaultProviderId,
+    effectiveProviderId,
     activeProvider?.configVersion,
     activeProvider?.defaultModel,
     fetchModelsForProvider,
@@ -428,18 +461,28 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     };
   }, [activeWorkspaceId]);
 
-  const activeSession = activeWorkspaceId
-    ? (sessionsByWorkspace[activeWorkspaceId] ?? []).find(
-        (s) => s.id === activeSessionId,
-      )
-    : undefined;
   useEffect(() => {
     if (!activeSession) return;
-    const next = activeSession.model ?? activeProvider?.defaultModel ?? availableModels[0]?.id ?? DEFAULT_MODEL_PRESETS[0].id;
+    // 会话内手动切换供应商后由供应商同步逻辑决定模型；
+    // 否则始终恢复该会话自己保存的模型，不受默认供应商变化影响。
+    if (sessionProviderOverrideId !== undefined) return;
+    const next =
+      activeSession.model ??
+      activeProvider?.defaultModel ??
+      availableModels[0]?.id ??
+      DEFAULT_MODEL_PRESETS[0].id;
     setModel(next);
     setModelSwitchWarning(null);
-    sessionBaselineByIdRef.current[activeSession.id] = { model: next, providerId: activeSession.providerId };
-  }, [activeSessionId, activeSession?.model]);
+    sessionBaselineByIdRef.current[activeSession.id] = {
+      model: next,
+      providerId: activeSession.providerId,
+    };
+  }, [
+    activeSessionId,
+    activeSession?.model,
+    sessionProviderOverrideId,
+    activeProvider?.defaultModel,
+  ]);
 
   const isRunning = activeSession?.status === "running";
   const isBusy =
@@ -475,7 +518,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     if (recorded) return recorded;
     const baseline = {
       model: activeSession?.model?.trim() || model,
-      providerId: activeSession?.providerId ?? defaultProviderId,
+      providerId: activeSession?.providerId ?? null,
     };
     sessionBaselineByIdRef.current[activeSessionId] = baseline;
     return baseline;
@@ -484,7 +527,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     activeSession?.model,
     activeSession?.providerId,
     model,
-    defaultProviderId,
   ]);
 
   const handleSelectModel = useCallback(
@@ -521,17 +563,27 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         pendingModelOverrideRef.current = preferredModelId;
       }
 
-      if (hasConversation && activeSessionId) {
-        const baseline = getActiveSessionBaseline();
-        if (baseline) {
-          userProviderSwitchBaselineRef.current = {
-            sessionId: activeSessionId,
-            model: baseline.model,
-            providerId: baseline.providerId,
-          };
+      if (activeSessionId) {
+        if (hasConversation) {
+          const baseline = getActiveSessionBaseline();
+          if (baseline) {
+            userProviderSwitchBaselineRef.current = {
+              sessionId: activeSessionId,
+              model: baseline.model,
+              providerId: baseline.providerId,
+            };
+          }
+        } else {
+          userProviderSwitchBaselineRef.current = null;
         }
+        // 只覆盖当前会话的供应商；全局默认供应商仍由下方 setDefaultProvider 更新。
+        setSessionProviderOverride({
+          sessionId: activeSessionId,
+          providerId: nextProviderId,
+        });
       } else {
         userProviderSwitchBaselineRef.current = null;
+        setSessionProviderOverride(null);
       }
 
       void setDefaultProvider(nextProviderId);
@@ -543,14 +595,25 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     if (!modelSwitchWarning) return;
     const { fromModel, fromProviderId } = modelSwitchWarning;
     setModelSwitchWarning(null);
-    if (fromProviderId !== defaultProviderId) {
+    if (fromProviderId !== effectiveProviderId) {
       pendingModelOverrideRef.current = fromModel;
       userProviderSwitchBaselineRef.current = null;
+      if (activeSessionId) {
+        setSessionProviderOverride({
+          sessionId: activeSessionId,
+          providerId: fromProviderId,
+        });
+      }
       void setDefaultProvider(fromProviderId);
     } else {
       setModel(fromModel);
     }
-  }, [modelSwitchWarning, defaultProviderId, setDefaultProvider]);
+  }, [
+    modelSwitchWarning,
+    effectiveProviderId,
+    activeSessionId,
+    setDefaultProvider,
+  ]);
 
   const handleCreateSessionWithCurrentModel = useCallback(async () => {
     if (!activeWorkspaceId) {
@@ -561,7 +624,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     setError(null);
     try {
       const created = await createSession(activeWorkspaceId, {
-        providerId: defaultProviderId,
+        providerId: effectiveProviderId,
         model,
       });
       void useChatStore.getState().loadSessionMessages(created.id);
@@ -572,7 +635,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   }, [
     activeWorkspaceId,
     createSession,
-    defaultProviderId,
+    effectiveProviderId,
     model,
     setError,
     showNotice,
@@ -953,16 +1016,16 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     try {
       let sid = activeSessionId;
       if (!sid) {
-        const created = await createSession(activeWorkspaceId, { providerId: defaultProviderId, model });
+        const created = await createSession(activeWorkspaceId, { providerId: effectiveProviderId, model });
         sid = created.id;
         void useChatStore.getState().loadSessionMessages(sid);
       }
       // One normal turn: the session model decides whether to invoke an Orbit
       // management tool. No classifier request or second model is involved.
-      enqueue(sid, { prompt: textToSend, providerId: defaultProviderId, model,
+      enqueue(sid, { prompt: textToSend, providerId: effectiveProviderId, model,
         reasoningEffort: effort, approvalPolicy,
         ...(turnAttachments.length ? { attachments: turnAttachments } : {}) }, requestId);
-      sessionBaselineByIdRef.current[sid] = { model, providerId: defaultProviderId };
+      sessionBaselineByIdRef.current[sid] = { model, providerId: effectiveProviderId };
       setModelSwitchWarning(curr => curr?.sessionId === sid ? null : curr);
     } catch (error) {
       if (!textareaRef.current?.value) {
@@ -1018,7 +1081,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         try {
           const created = await createSession(activeWorkspaceId, {
             providerId: defaultProviderId,
-            model,
+            model: defaultProviderModel,
           });
           void useChatStore.getState().loadSessionMessages(created.id);
           showNotice("已创建新会话");
@@ -1880,7 +1943,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                 <div className="flex shrink-0 items-center gap-1.5">
                   <ProviderModelPicker
                     providers={providers}
-                    defaultProviderId={defaultProviderId}
+                    defaultProviderId={effectiveProviderId}
                     modelsByProvider={modelsByProvider}
                     defaultModelPresets={DEFAULT_MODEL_PRESETS}
                     isLoadingModels={isLoadingModels}

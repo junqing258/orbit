@@ -321,9 +321,49 @@ describe("ChatPane integration", () => {
   });
 
   it("shows an unavailable selected provider instead of labelling it as the default environment", () => {
+    useSessionStore.setState({ activeSessionId: null });
     useProviderStore.setState({ defaultProviderId: "deleted-provider" });
     render(<ChatPane />);
     expect(screen.getByTitle(/切换供应商、模型与推理强度/)).toHaveTextContent("供应商不可用");
+  });
+
+  it("keeps a session's own provider and model when the default provider differs", async () => {
+    useSessionStore.setState((state) => ({
+      sessionsByWorkspace: {
+        ...state.sessionsByWorkspace,
+        "ws-1": (state.sessionsByWorkspace["ws-1"] ?? []).map((session) =>
+          session.id === "sess-1"
+            ? {
+                ...session,
+                providerId: "ccswitch:p2",
+                model: "deepseek-flash",
+              }
+            : session,
+        ),
+      },
+    }));
+
+    render(<ChatPane />);
+
+    const pickerTrigger = screen.getByTitle(/切换供应商、模型与推理强度/);
+    expect(pickerTrigger).toHaveTextContent("DeepSeek V4 Flash");
+    expect(pickerTrigger.getAttribute("title")).toContain("DeepSeek");
+    expect(pickerTrigger).not.toHaveTextContent("gpt-5.3-codex");
+
+    const send = vi.spyOn(ipc, "agentSendTurn").mockReturnValue(
+      new Promise(() => {}),
+    );
+    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), {
+      target: { value: "继续" },
+    });
+    fireEvent.keyDown(screen.getByPlaceholderText("和 Codex 一起工作"), {
+      key: "Enter",
+    });
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    expect(send.mock.calls[0][0]).toMatchObject({
+      providerId: "ccswitch:p2",
+      model: "deepseek-flash",
+    });
   });
 
   it("switches provider, model, and reasoning effort via unified split picker", async () => {
