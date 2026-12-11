@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { memo, useEffect, useId, useMemo, useState } from "react";
 import {
   Brain,
   Check,
@@ -185,17 +185,39 @@ function ProcessDetails({
   );
 }
 
-export function AssistantTurn({
-  messages,
-  running,
-  timing,
-}: {
+interface AssistantTurnProps {
   messages: MessageItem[];
   running: boolean;
   timing?: TurnTiming;
-}) {
+}
+
+function areAssistantTurnPropsEqual(
+  prev: AssistantTurnProps,
+  next: AssistantTurnProps,
+): boolean {
+  if (prev.running !== next.running) return false;
+  if (
+    prev.timing?.startedAt !== next.timing?.startedAt ||
+    prev.timing?.completedAt !== next.timing?.completedAt ||
+    prev.timing?.status !== next.timing?.status
+  ) {
+    return false;
+  }
+  if (prev.messages === next.messages) return true;
+  if (prev.messages.length !== next.messages.length) return false;
+  for (let i = 0; i < prev.messages.length; i++) {
+    if (prev.messages[i] !== next.messages[i]) return false;
+  }
+  return true;
+}
+
+export const AssistantTurn = memo(function AssistantTurn({
+  messages,
+  running,
+  timing,
+}: AssistantTurnProps) {
   const [open, setOpen] = useState(false);
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(Date.now);
   const id = useId();
   useEffect(() => {
     if (!running) return;
@@ -203,23 +225,35 @@ export function AssistantTurn({
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [running]);
-  const { process, responses } = splitAssistantTurn(messages, running);
-  const visibleProcess = process.filter(message => !isReasoning(message) || getMessageText(message).trim());
-  const starts = messages
-    .map((message) => message.content.orbitStartedAt)
-    .filter((time): time is number => typeof time === "number");
-  const ends = messages
-    .map((message) => message.content.orbitCompletedAt)
-    .filter((time): time is number => typeof time === "number");
-  const startedAt =
-    timing?.startedAt ??
-    (starts.length
-      ? Math.min(...starts)
-      : ends.length
-        ? messages[0]?.createdAt
-        : undefined);
-  const completedAt =
-    timing?.completedAt ?? (ends.length ? Math.max(...ends) : undefined);
+  const { process, responses, visibleProcess, startedAt, completedAt } =
+    useMemo(() => {
+      const split = splitAssistantTurn(messages, running);
+      const visible = split.process.filter(
+        (message) => !isReasoning(message) || getMessageText(message).trim(),
+      );
+      const starts = messages
+        .map((message) => message.content.orbitStartedAt)
+        .filter((time): time is number => typeof time === "number");
+      const ends = messages
+        .map((message) => message.content.orbitCompletedAt)
+        .filter((time): time is number => typeof time === "number");
+      const start =
+        timing?.startedAt ??
+        (starts.length
+          ? Math.min(...starts)
+          : ends.length
+            ? messages[0]?.createdAt
+            : undefined);
+      const end =
+        timing?.completedAt ?? (ends.length ? Math.max(...ends) : undefined);
+      return {
+        process: split.process,
+        responses: split.responses,
+        visibleProcess: visible,
+        startedAt: start,
+        completedAt: end,
+      };
+    }, [messages, running, timing?.startedAt, timing?.completedAt]);
   const elapsed =
     startedAt != null && (running || completedAt != null)
       ? formatElapsed((running ? now : completedAt!) - startedAt)
@@ -274,4 +308,4 @@ export function AssistantTurn({
       </div>
     </div>
   );
-}
+}, areAssistantTurnPropsEqual);

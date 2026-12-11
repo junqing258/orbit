@@ -1,4 +1,4 @@
-import React, { memo, useMemo, useState } from "react";
+import React, { memo, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkBreaks from "remark-breaks";
@@ -325,15 +325,85 @@ function createMarkdownComponents(variant: "default" | "human"): Components {
   };
 }
 
+const MARKDOWN_COMPONENTS_BY_VARIANT: Record<"default" | "human", Components> =
+  {
+    default: createMarkdownComponents("default"),
+    human: createMarkdownComponents("human"),
+  };
+
+const MAX_MARKDOWN_CACHE_ENTRIES = 200;
+const MAX_MARKDOWN_CACHE_CHARS = 2_000_000;
+const MAX_SINGLE_CACHED_TEXT_CHARS = 100_000;
+const markdownElementCache = new Map<
+  string,
+  { element: React.ReactElement; length: number }
+>();
+let markdownCacheChars = 0;
+
+function renderCachedMarkdown(
+  text: string,
+  variant: "default" | "human",
+): React.ReactElement {
+  const components = MARKDOWN_COMPONENTS_BY_VARIANT[variant];
+  if (text.length > MAX_SINGLE_CACHED_TEXT_CHARS) {
+    return ReactMarkdown({
+      remarkPlugins: REMARK_PLUGINS,
+      rehypePlugins: REHYPE_PLUGINS,
+      components,
+      children: text,
+    }) as React.ReactElement;
+  }
+
+  const cacheKey = `${variant}\0${text}`;
+  const cached = markdownElementCache.get(cacheKey);
+  if (cached) {
+    // Refresh LRU order
+    markdownElementCache.delete(cacheKey);
+    markdownElementCache.set(cacheKey, cached);
+    return cached.element;
+  }
+
+  const element = ReactMarkdown({
+    remarkPlugins: REMARK_PLUGINS,
+    rehypePlugins: REHYPE_PLUGINS,
+    components,
+    children: text,
+  }) as React.ReactElement;
+
+  markdownElementCache.set(cacheKey, { element, length: text.length });
+  markdownCacheChars += text.length;
+
+  while (
+    markdownElementCache.size > MAX_MARKDOWN_CACHE_ENTRIES ||
+    markdownCacheChars > MAX_MARKDOWN_CACHE_CHARS
+  ) {
+    const oldestKey = markdownElementCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = markdownElementCache.get(oldestKey);
+    markdownElementCache.delete(oldestKey);
+    if (oldest) {
+      markdownCacheChars -= oldest.length;
+    }
+  }
+
+  return element;
+}
+
+export function clearMarkdownCacheForTests() {
+  markdownElementCache.clear();
+  markdownCacheChars = 0;
+}
+
+export function getMarkdownCacheSizeForTests() {
+  return markdownElementCache.size;
+}
+
 export const MarkdownMessage = memo(function MarkdownMessage({
   text,
   className,
   variant = "default",
 }: MarkdownMessageProps) {
-  const components = useMemo(
-    () => createMarkdownComponents(variant),
-    [variant],
-  );
+  const rendered = renderCachedMarkdown(text, variant);
 
   return (
     <div
@@ -342,13 +412,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
         className,
       )}
     >
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
-        components={components}
-      >
-        {text}
-      </ReactMarkdown>
+      {rendered}
     </div>
   );
 });

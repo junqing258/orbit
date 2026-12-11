@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ipc } from "@/lib/ipc/client";
 import { useChatStore } from "@/stores/chatStore";
@@ -8,6 +8,7 @@ import { DEFAULT_APP_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import { ChatPane } from "./ChatPane";
+import { estimateTimelineRowHeight } from "./ChatTimeline";
 
 describe("ChatPane integration", () => {
   beforeEach(() => {
@@ -455,5 +456,85 @@ describe("ChatPane integration", () => {
       "aria-expanded",
       "true",
     );
+  });
+
+  it("debounces scroll offset persistence during rapid scrolling and flushes on settle", () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+      const saveSpy = vi.spyOn(useSessionStore.getState(), "saveScrollOffset");
+
+      const { container, unmount } = render(<ChatPane />);
+      const scroller = container.querySelector("main .overflow-y-auto") as HTMLElement;
+      expect(scroller).not.toBeNull();
+      Object.defineProperty(scroller, "scrollHeight", {
+        value: 5000,
+        configurable: true,
+      });
+
+      for (let offset = 100; offset <= 500; offset += 100) {
+        scroller.scrollTop = offset;
+        fireEvent.scroll(scroller);
+      }
+
+      // Should not spam store writes synchronously on every scroll frame
+      expect(saveSpy).not.toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(160);
+      });
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(saveSpy).toHaveBeenCalledWith("sess-1", 500);
+
+      // Pending scroll offset flushes immediately on unmount
+      scroller.scrollTop = 720;
+      fireEvent.scroll(scroller);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(saveSpy).toHaveBeenCalledTimes(2);
+      expect(saveSpy).toHaveBeenLastCalledWith("sess-1", 720);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("estimates larger initial heights for long code-heavy assistant rows than short user rows", () => {
+    const shortUser = estimateTimelineRowHeight({
+      kind: "user",
+      id: "u-1",
+      message: {
+        id: "u-1",
+        sessionId: "sess-1",
+        taskId: null,
+        nativeItemId: null,
+        seq: 1,
+        role: "user",
+        msgType: "text",
+        content: { text: "你好" },
+        createdAt: 1,
+      },
+    });
+    const longAssistant = estimateTimelineRowHeight({
+      kind: "assistant",
+      id: "u-1:reply",
+      messages: [
+        {
+          id: "a-1",
+          sessionId: "sess-1",
+          taskId: null,
+          nativeItemId: null,
+          seq: 2,
+          role: "assistant",
+          msgType: "agentMessage",
+          content: {
+            text: Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n") +
+              "\n```ts\nconst x = 1;\n```",
+          },
+          createdAt: 2,
+        },
+      ],
+    });
+    expect(longAssistant).toBeGreaterThan(shortUser * 4);
   });
 });

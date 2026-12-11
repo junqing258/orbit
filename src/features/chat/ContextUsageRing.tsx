@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import {
   Popover,
@@ -51,12 +51,22 @@ export function formatTokenCount(count: number): string {
   return String(count);
 }
 
-export function ContextUsageRing({
+export const ContextUsageRing = memo(function ContextUsageRing({
   model,
   messages,
   draftText,
   usage,
 }: ContextUsageRingProps) {
+  const hasRealUsage = Boolean(usage && usage.usedTokens > 0);
+  const messagesEstimatedTokens = useMemo(() => {
+    if (hasRealUsage) return 0;
+    let total = 0;
+    for (const msg of messages) {
+      total += estimateTextTokens(getMessageText(msg));
+    }
+    return total;
+  }, [hasRealUsage, messages]);
+
   const stats = useMemo(() => {
     const inferredWindow = inferModelContextWindow(model);
     if (usage && usage.usedTokens > 0) {
@@ -73,10 +83,7 @@ export function ContextUsageRing({
       };
     }
 
-    let estimated = estimateTextTokens(draftText);
-    for (const msg of messages) {
-      estimated += estimateTextTokens(getMessageText(msg));
-    }
+    const estimated = messagesEstimatedTokens + estimateTextTokens(draftText);
     const ratio =
       inferredWindow > 0
         ? Math.min(1, Math.max(0, estimated / inferredWindow))
@@ -87,7 +94,7 @@ export function ContextUsageRing({
       ratio,
       isEstimated: true,
     };
-  }, [model, messages, draftText, usage]);
+  }, [model, messagesEstimatedTokens, draftText, usage]);
 
   const rawPercent = stats.ratio * 100;
   const percentLabel =
@@ -228,4 +235,4 @@ export function ContextUsageRing({
       </PopoverContent>
     </Popover>
   );
-}
+});

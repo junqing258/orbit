@@ -1,3 +1,5 @@
+import { memo, useCallback, useRef } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Folder,
   FolderPlus,
@@ -9,34 +11,108 @@ import {
 } from "lucide-react";
 import { OrbitLogo } from "@/components/OrbitLogo";
 import { Badge } from "@/components/ui/badge";
+import type { Session } from "@/lib/ipc/types";
 import { cn } from "@/lib/utils";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
-export function Sidebar() {
-  const {
-    workspaces,
-    activeWorkspaceId,
-    addWorkspaceFromDialog,
-    selectWorkspace,
-    removeWorkspace,
-  } = useWorkspaceStore();
-  const {
-    sessionsByWorkspace,
-    activeSessionId,
-    createSession,
-    selectSession,
-  } = useSessionStore();
-  const { defaultProviderId, providers, refreshProviders, refreshing } =
-    useProviderStore();
-  const { setSettingsOpen } = useUiStore();
+const EMPTY_SESSIONS: Session[] = [];
+const SESSION_ROW_HEIGHT = 38;
+const SESSION_VIRTUALIZE_THRESHOLD = 40;
+
+const SessionRow = memo(function SessionRow({
+  session,
+  active,
+  onSelect,
+}: {
+  session: Session;
+  active: boolean;
+  onSelect: (sessionId: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(session.id)}
+      className={cn(
+        "flex w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-left text-[13px] transition-colors duration-150",
+        active
+          ? "bg-canvas font-medium text-ink shadow-lift"
+          : "text-charcoal hover:bg-canvas/60 hover:text-ink",
+      )}
+    >
+      <MessageSquare
+        className={cn(
+          "h-3.5 w-3.5 shrink-0",
+          active ? "text-ink" : "text-steel",
+        )}
+      />
+      <span className="min-w-0 flex-1 truncate">{session.title}</span>
+      <span
+        className={cn(
+          "h-1.5 w-1.5 shrink-0 rounded-full",
+          session.status === "running"
+            ? "animate-pulse bg-ink"
+            : session.status === "waiting_approval"
+              ? "bg-accent-ember"
+              : session.status === "error"
+                ? "bg-destructive"
+                : "bg-steel/50",
+        )}
+      />
+    </button>
+  );
+});
+
+export const Sidebar = memo(function Sidebar() {
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const addWorkspaceFromDialog = useWorkspaceStore(
+    (s) => s.addWorkspaceFromDialog,
+  );
+  const selectWorkspace = useWorkspaceStore((s) => s.selectWorkspace);
+  const removeWorkspace = useWorkspaceStore((s) => s.removeWorkspace);
+
+  const currentSessions = useSessionStore((s) =>
+    activeWorkspaceId
+      ? (s.sessionsByWorkspace[activeWorkspaceId] ?? EMPTY_SESSIONS)
+      : EMPTY_SESSIONS,
+  );
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const createSession = useSessionStore((s) => s.createSession);
+  const selectSession = useSessionStore((s) => s.selectSession);
+
+  const defaultProviderId = useProviderStore((s) => s.defaultProviderId);
+  const providers = useProviderStore((s) => s.providers);
+  const refreshProviders = useProviderStore((s) => s.refreshProviders);
+  const refreshing = useProviderStore((s) => s.refreshing);
+  const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
+
+  const sessionsScrollRef = useRef<HTMLElement | null>(null);
+  const currentSessionsRef = useRef(currentSessions);
+  currentSessionsRef.current = currentSessions;
+
+  const getSessionKey = useCallback(
+    (index: number) => currentSessionsRef.current[index]?.id ?? index,
+    [],
+  );
+  const getScrollElement = useCallback(() => sessionsScrollRef.current, []);
+  const estimateSize = useCallback(() => SESSION_ROW_HEIGHT, []);
+
+  const shouldVirtualizeSessions =
+    currentSessions.length > SESSION_VIRTUALIZE_THRESHOLD;
+
+  const sessionVirtualizer = useVirtualizer({
+    count: shouldVirtualizeSessions ? currentSessions.length : 0,
+    getItemKey: getSessionKey,
+    getScrollElement,
+    estimateSize,
+    overscan: 6,
+    initialRect: { width: 224, height: 600 },
+  });
 
   const activeProvider = providers.find((p) => p.id === defaultProviderId);
-  const currentSessions = activeWorkspaceId
-    ? (sessionsByWorkspace[activeWorkspaceId] ?? [])
-    : [];
 
   return (
     <aside className="flex h-full w-[248px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar">
@@ -159,50 +235,52 @@ export function Sidebar() {
         </span>
       </div>
 
-      <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-0.5">
+      <nav
+        ref={sessionsScrollRef}
+        aria-label="会话列表"
+        className="flex-1 overflow-y-auto px-3 py-0.5 [overflow-anchor:none]"
+      >
         {currentSessions.length === 0 ? (
           <div className="rounded-2xl border border-hairline bg-canvas/50 px-3.5 py-4 text-center text-[11.5px] leading-relaxed text-steel">
             {activeWorkspaceId
               ? "点击上方「新建会话」开始 Codex 协作"
               : "请先选择或添加本地项目"}
           </div>
+        ) : shouldVirtualizeSessions ? (
+          <div
+            className="relative w-full"
+            style={{ height: `${sessionVirtualizer.getTotalSize()}px` }}
+          >
+            {sessionVirtualizer.getVirtualItems().map((vItem) => {
+              const sess = currentSessions[vItem.index];
+              if (!sess) return null;
+              return (
+                <div
+                  key={sess.id}
+                  data-session-index={vItem.index}
+                  className="absolute top-0 left-0 w-full pb-0.5 [contain:layout_style]"
+                  style={{ transform: `translateY(${vItem.start}px)` }}
+                >
+                  <SessionRow
+                    session={sess}
+                    active={sess.id === activeSessionId}
+                    onSelect={selectSession}
+                  />
+                </div>
+              );
+            })}
+          </div>
         ) : (
-          currentSessions.map((sess) => {
-            const active = sess.id === activeSessionId;
-            return (
-              <button
+          <div className="space-y-0.5">
+            {currentSessions.map((sess) => (
+              <SessionRow
                 key={sess.id}
-                type="button"
-                onClick={() => selectSession(sess.id)}
-                className={cn(
-                  "flex w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-left text-[13px] transition-colors duration-150",
-                  active
-                    ? "bg-canvas font-medium text-ink shadow-lift"
-                    : "text-charcoal hover:bg-canvas/60 hover:text-ink",
-                )}
-              >
-                <MessageSquare
-                  className={cn(
-                    "h-3.5 w-3.5 shrink-0",
-                    active ? "text-ink" : "text-steel",
-                  )}
-                />
-                <span className="min-w-0 flex-1 truncate">{sess.title}</span>
-                <span
-                  className={cn(
-                    "h-1.5 w-1.5 shrink-0 rounded-full",
-                    sess.status === "running"
-                      ? "animate-pulse bg-ink"
-                      : sess.status === "waiting_approval"
-                        ? "bg-accent-ember"
-                        : sess.status === "error"
-                          ? "bg-destructive"
-                          : "bg-steel/50",
-                  )}
-                />
-              </button>
-            );
-          })
+                session={sess}
+                active={sess.id === activeSessionId}
+                onSelect={selectSession}
+              />
+            ))}
+          </div>
         )}
       </nav>
 
@@ -260,4 +338,4 @@ export function Sidebar() {
       </div>
     </aside>
   );
-}
+});

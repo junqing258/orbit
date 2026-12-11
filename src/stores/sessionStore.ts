@@ -84,7 +84,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   saveScrollOffset: (sessionId, offset) =>
-    set((state) => ({
-      scrollOffsets: { ...state.scrollOffsets, [sessionId]: offset },
-    })),
+    set((state) => {
+      if (state.scrollOffsets[sessionId] === offset) return state;
+      return {
+        scrollOffsets: { ...state.scrollOffsets, [sessionId]: offset },
+      };
+    }),
 }));

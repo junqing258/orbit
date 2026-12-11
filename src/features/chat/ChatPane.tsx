@@ -1,22 +1,15 @@
 import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
-  ArrowDown,
   ArrowUp,
   FileText,
   FolderGit2,
-  GitBranch,
   Image as ImageIcon,
-  Layers,
-  Paperclip,
   Plus,
   Square,
-  Terminal,
   X,
 } from "lucide-react";
-import { MarkdownMessage } from "@/components/markdown/MarkdownMessage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
@@ -31,14 +24,11 @@ import { useChatStore } from "@/stores/chatStore";
 import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import { ApprovalPanel } from "./ApprovalPanel";
 import { ApprovalPolicyPicker } from "./ApprovalPolicyPicker";
-import { AssistantTurn } from "./AssistantTurn";
+import { ChatTimeline, type ChatTimelineHandle } from "./ChatTimeline";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { MessageQueue } from "./MessageQueue";
 import { ProviderModelPicker } from "./ProviderModelPicker";
-import {
-  buildSessionTimeline,
-  getMessageText,
-} from "./messagePresentation";
+import { buildSessionTimeline } from "./messagePresentation";
 import {
   getProviderModelsKey,
   useProviderStore,
@@ -50,30 +40,6 @@ import { useWorkspaceStore } from "@/stores/workspaceStore";
 interface ChatPaneProps {
   headerActions?: React.ReactNode;
 }
-
-const CAPABILITY_CARDS = [
-  {
-    eyebrow: "Codex Runtime",
-    title: "本地 App Server",
-    desc: "直连本地 Codex 引擎，多会话并行与实时流式输出",
-    meshClass: "oai-mesh-sunrise",
-    icon: Terminal,
-  },
-  {
-    eyebrow: "CC Switch",
-    title: "零重启热切换",
-    desc: "只读同步供应商快照，按会话即时切换模型与线路",
-    meshClass: "oai-mesh-dusk",
-    icon: Layers,
-  },
-  {
-    eyebrow: "Git Inspector",
-    title: "结构化 Diff",
-    desc: "右侧抽屉实时浏览工作区文件变更与逐行 Hunk",
-    meshClass: "oai-mesh-amber",
-    icon: GitBranch,
-  },
-] as const;
 
 const EFFORT_OPTIONS = [
   { value: "low", short: "低", label: "低 · Low" },
@@ -102,64 +68,47 @@ function toTurnAttachment(path: string, fallbackName?: string): TurnAttachment {
   };
 }
 
-function readMessageAttachments(
-  content: Record<string, unknown>,
-): TurnAttachment[] {
-  if (!Array.isArray(content.attachments)) return [];
-  return content.attachments.filter(
-    (item): item is TurnAttachment =>
-      Boolean(item) &&
-      typeof item === "object" &&
-      typeof (item as TurnAttachment).path === "string" &&
-      typeof (item as TurnAttachment).name === "string",
-  );
-}
-
 export function ChatPane({ headerActions }: ChatPaneProps) {
-  const { workspaces, activeWorkspaceId } = useWorkspaceStore();
-  const {
-    sessionsByWorkspace,
-    activeSessionId,
-    createSession,
-    scrollOffsets,
-    saveScrollOffset,
-  } = useSessionStore();
-  const {
-    ids,
-    entities,
-    pendingApprovals,
-    tokenUsageBySession,
-    errorBanner,
-    removeApproval,
-    setError,
-  } = useChatStore();
-  const {
-    providers,
-    defaultProviderId,
-    modelsByProvider,
-    loadingModelsKey,
-    setDefaultProvider,
-    fetchModelsForProvider,
-  } = useProviderStore();
-  const { settings } = useSettingsStore();
-  const {
-    dispatching,
-    timings,
-    messageRowKeys,
-    enqueue,
-    pause: pauseQueue,
-  } = useMessageQueueStore();
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const sessionsByWorkspace = useSessionStore((s) => s.sessionsByWorkspace);
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const createSession = useSessionStore((s) => s.createSession);
+  const ids = useChatStore((s) => s.ids);
+  const entities = useChatStore((s) => s.entities);
+  const pendingApprovals = useChatStore((s) => s.pendingApprovals);
+  const activeSessionTokenUsage = useChatStore((s) =>
+    activeSessionId ? s.tokenUsageBySession[activeSessionId] : undefined,
+  );
+  const errorBanner = useChatStore((s) => s.errorBanner);
+  const removeApproval = useChatStore((s) => s.removeApproval);
+  const setError = useChatStore((s) => s.setError);
+  const providers = useProviderStore((s) => s.providers);
+  const defaultProviderId = useProviderStore((s) => s.defaultProviderId);
+  const modelsByProvider = useProviderStore((s) => s.modelsByProvider);
+  const loadingModelsKey = useProviderStore((s) => s.loadingModelsKey);
+  const setDefaultProvider = useProviderStore((s) => s.setDefaultProvider);
+  const fetchModelsForProvider = useProviderStore(
+    (s) => s.fetchModelsForProvider,
+  );
+  const approvalPolicy = useSettingsStore((s) => s.settings.approvalPolicy);
+  const activeDispatch = useMessageQueueStore((s) =>
+    activeSessionId ? s.dispatching[activeSessionId] : undefined,
+  );
+  const timings = useMessageQueueStore((s) => s.timings);
+  const messageRowKeys = useMessageQueueStore((s) => s.messageRowKeys);
+  const enqueue = useMessageQueueStore((s) => s.enqueue);
+  const pauseQueue = useMessageQueueStore((s) => s.pause);
 
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<TurnAttachment[]>([]);
   const [model, setModel] = useState("gpt-5.3-codex");
   const [effort, setEffort] = useState("medium");
   const [isComposing, setIsComposing] = useState(false);
-  const [pinnedToBottom, setPinnedToBottom] = useState(true);
   const [sending, setSending] = useState(false);
   const [composerHeight, setComposerHeight] = useState(148);
 
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const timelineRef = useRef<ChatTimelineHandle | null>(null);
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -265,9 +214,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         (s) => s.id === activeSessionId,
       )
     : undefined;
-  const activeDispatch = activeSessionId
-    ? dispatching[activeSessionId]
-    : undefined;
   const isRunning = activeSession?.status === "running";
   const isBusy =
     isRunning ||
@@ -284,9 +230,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         ),
     [ids, entities, activeSessionId],
   );
-  const activeSessionTokenUsage = activeSessionId
-    ? tokenUsageBySession[activeSessionId]
-    : undefined;
   const timeline = useMemo(
     () =>
       buildSessionTimeline({
@@ -314,14 +257,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [prompt]);
 
-  const virtualizer = useVirtualizer({
-    count: timeline.length,
-    getItemKey: index => timeline[index].id,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => 112,
-    overscan: 8,
-  });
-
   // Track floating composer height so message timeline keeps clean bottom clearance
   useEffect(() => {
     const el = composerOverlayRef.current;
@@ -335,37 +270,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [pendingApprovals.length]);
-
-  // Restore scroll position on session switch
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !activeSessionId) return;
-    const saved = scrollOffsets[activeSessionId];
-    if (typeof saved === "number") {
-      el.scrollTop = saved;
-    } else if (timeline.length > 0) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [activeSessionId]);
-
-  // Stick to bottom when streaming or composer overlay grows if user hasn't scrolled up
-  useEffect(() => {
-    if (!pinnedToBottom || timeline.length === 0) return;
-    const el = scrollRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [timeline, entities, pinnedToBottom, composerHeight]);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (activeSessionId) {
-      saveScrollOffset(activeSessionId, el.scrollTop);
-    }
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setPinnedToBottom(distanceFromBottom < 48);
-  };
 
   const appendAttachments = (incoming: TurnAttachment[]) => {
     if (!incoming.length) return;
@@ -436,14 +340,14 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         providerId: defaultProviderId,
         model,
         reasoningEffort: effort,
-        approvalPolicy: settings.approvalPolicy,
+        approvalPolicy,
         ...(currentAttachments.length > 0
           ? { attachments: currentAttachments }
           : {}),
       });
       setPrompt("");
       setAttachments([]);
-      setPinnedToBottom(true);
+      timelineRef.current?.pinAndScrollToBottom();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -564,167 +468,15 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
 
       {/* Timeline + Floating Composer Area */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          className="chat-gutter flex-1 overflow-y-auto pt-8 [scrollbar-gutter:stable_both-edges]"
-          style={{ paddingBottom: composerHeight + 28 }}
-        >
-          {timeline.length === 0 ? (
-            <div className="mx-auto max-w-[704px] space-y-8 py-6">
-              <div className="mx-auto max-w-xl space-y-3 text-center">
-                <div className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-canvas px-3 py-1 text-[11px] font-medium text-steel">
-                  <span className="h-1.5 w-1.5 rounded-full bg-ink" />
-                  Coding Agent Desktop Workbench
-                </div>
-                <h2 className="text-[28px] font-semibold leading-[1.21] tracking-[-0.02em] text-ink">
-                  轻量级 Coding Agent 桌面工作台
-                </h2>
-                <p className="text-[14px] leading-[1.65] text-graphite">
-                  直接复用本地 Codex App Server，支持 CC Switch 供应商热刷新与零重启切换、多会话并行及代码 Diff 查看。
-                </p>
-              </div>
-
-              {/* Editorial Story Cards — matching Nexo 6px cards + gradient mesh artwork */}
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-                {CAPABILITY_CARDS.map((card) => {
-                  const IconComp = card.icon;
-                  return (
-                    <div
-                      key={card.title}
-                      className="flex flex-col overflow-hidden rounded-[6px] border border-hairline bg-canvas text-left"
-                    >
-                      <div
-                        className={cn(
-                          "relative flex h-[68px] w-full items-start justify-between p-3",
-                          card.meshClass,
-                        )}
-                      >
-                        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/20 backdrop-blur-[2px]">
-                          <IconComp className="h-4 w-4 text-white" />
-                        </span>
-                      </div>
-                      <div className="flex flex-1 flex-col space-y-1.5 p-3.5">
-                        <div className="text-[11px] font-medium leading-none text-steel">
-                          {card.eyebrow}
-                        </div>
-                        <div className="text-[14px] font-medium leading-snug tracking-[-0.01em] text-ink">
-                          {card.title}
-                        </div>
-                        <div className="text-[11.5px] leading-snug text-graphite">
-                          {card.desc}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : (
-            <div
-              className="chat-content relative"
-              style={{ height: `${virtualizer.getTotalSize()}px` }}
-            >
-              {virtualizer.getVirtualItems().map((vItem) => {
-                const row = timeline[vItem.index];
-                const isUser = row.kind === "user";
-
-                return (
-                  <div
-                    key={row.id}
-                    data-index={vItem.index}
-                    ref={virtualizer.measureElement}
-                    className={cn(
-                      "absolute top-0 left-0 w-full",
-                      isUser ? "pb-12" : "pb-10",
-                    )}
-                    style={{ transform: `translateY(${vItem.start}px)` }}
-                  >
-                    {row.kind === "user" ? (
-                      <div className="flex justify-end" aria-label="用户消息">
-                        <div className="min-w-0 max-w-[90%] space-y-2 rounded-[24px] bg-surface-bubble px-5 py-3 text-ink sm:max-w-[85%]">
-                          {(() => {
-                            const msgAttachments = readMessageAttachments(
-                              row.message.content,
-                            );
-                            const msgText = getMessageText(row.message);
-                            return (
-                              <>
-                                {msgAttachments.length > 0 && (
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {msgAttachments.map((att) => (
-                                      <span
-                                        key={att.path}
-                                        title={att.path}
-                                        className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full border border-hairline bg-canvas/80 px-2.5 py-0.5 text-[11.5px] text-charcoal"
-                                      >
-                                        {att.kind === "image" ? (
-                                          <ImageIcon className="h-3 w-3 shrink-0 text-steel" />
-                                        ) : (
-                                          <Paperclip className="h-3 w-3 shrink-0 text-steel" />
-                                        )}
-                                        <span className="truncate">
-                                          {att.name}
-                                        </span>
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-                                {msgText && (
-                                  <MarkdownMessage
-                                    text={msgText}
-                                    variant="human"
-                                  />
-                                )}
-                              </>
-                            );
-                          })()}
-                        </div>
-                      </div>
-                    ) : (
-                      <AssistantTurn
-                        messages={row.messages}
-                        running={isBusy && vItem.index === timeline.length - 1}
-                        timing={
-                          row.user
-                            ? (timings[row.user.id] ??
-                              (activeDispatch &&
-                              (row.user.id === activeDispatch.id ||
-                                row.id === `${activeDispatch.id}:reply`)
-                                ? { startedAt: activeDispatch.startedAt }
-                                : undefined))
-                            : undefined
-                        }
-                      />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Scroll-to-bottom floating pill */}
-        {!pinnedToBottom && timeline.length > 0 && (
-          <div
-            className="pointer-events-none absolute right-0 left-0 z-20 flex justify-center"
-            style={{ bottom: composerHeight + 12 }}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setPinnedToBottom(true);
-                if (scrollRef.current) {
-                  scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-                }
-              }}
-              className="pointer-events-auto inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-hairline bg-canvas/96 text-ink shadow-lift backdrop-blur-md transition-colors hover:bg-soft-cloud"
-            >
-              <ArrowDown className="h-[18px] w-[18px]" />
-              <span className="sr-only">回到底部</span>
-            </button>
-          </div>
-        )}
+        <ChatTimeline
+          ref={timelineRef}
+          activeSessionId={activeSessionId}
+          timeline={timeline}
+          isBusy={isBusy}
+          timings={timings}
+          activeDispatch={activeDispatch}
+          composerHeight={composerHeight}
+        />
 
         {/* Floating Prompt Composer — minimal Codex/ChatGPT card */}
         <div

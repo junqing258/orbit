@@ -1,6 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MarkdownMessage } from "./MarkdownMessage";
+import {
+  MarkdownMessage,
+  clearMarkdownCacheForTests,
+  getMarkdownCacheSizeForTests,
+} from "./MarkdownMessage";
 import { clearMermaidCacheForTests } from "./MermaidBlock";
 
 const initializeMock = vi.fn();
@@ -18,6 +22,7 @@ describe("MarkdownMessage mermaid support", () => {
     initializeMock.mockReset();
     renderMock.mockReset();
     clearMermaidCacheForTests();
+    clearMarkdownCacheForTests();
     document.documentElement.classList.remove("dark");
   });
 
@@ -120,5 +125,16 @@ describe("MarkdownMessage mermaid support", () => {
     expect(screen.getByText("ts")).toBeInTheDocument();
     expect(screen.getByText(/const/)).toBeInTheDocument();
     expect(renderMock).not.toHaveBeenCalled();
+  });
+
+  it("caches compiled markdown output across remounts without duplicating entries", () => {
+    const sample = "## 缓存验证\n\n```ts\nconst cached = true;\n```";
+    const first = render(<MarkdownMessage text={sample} />);
+    expect(getMarkdownCacheSizeForTests()).toBe(1);
+    first.unmount();
+
+    render(<MarkdownMessage text={sample} />);
+    expect(getMarkdownCacheSizeForTests()).toBe(1);
+    expect(screen.getByRole("heading", { name: "缓存验证" })).toBeInTheDocument();
   });
 });

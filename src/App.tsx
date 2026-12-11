@@ -23,22 +23,29 @@ function resolveIsDark(theme: "light" | "dark" | "system"): boolean {
 }
 
 export function App() {
-  const { activeWorkspaceId, loadWorkspaces } = useWorkspaceStore();
-  const { activeSessionId, loadSessions, updateSessionStatus, updateSessionTitle } =
-    useSessionStore();
-  const {
-    pendingApprovals,
-    loadSessionMessages,
-    applyStreamBatch,
-    upsertItem,
-    addApproval,
-    updateTokenUsage,
-    setError,
-  } = useChatStore();
-  const { loadProviders, applyRefreshed } = useProviderStore();
-  const { loadSettings } = useSettingsStore();
-  const { theme, setTheme, rightPanelOpen, toggleRightPanel, setSettingsOpen, setRightPanelOpen, setRightPanelTab } =
-    useUiStore();
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const loadWorkspaces = useWorkspaceStore((s) => s.loadWorkspaces);
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const loadSessions = useSessionStore((s) => s.loadSessions);
+  const updateSessionStatus = useSessionStore((s) => s.updateSessionStatus);
+  const updateSessionTitle = useSessionStore((s) => s.updateSessionTitle);
+  const pendingApprovalCount = useChatStore((s) => s.pendingApprovals.length);
+  const loadSessionMessages = useChatStore((s) => s.loadSessionMessages);
+  const applyStreamBatch = useChatStore((s) => s.applyStreamBatch);
+  const upsertItem = useChatStore((s) => s.upsertItem);
+  const addApproval = useChatStore((s) => s.addApproval);
+  const updateTokenUsage = useChatStore((s) => s.updateTokenUsage);
+  const setError = useChatStore((s) => s.setError);
+  const loadProviders = useProviderStore((s) => s.loadProviders);
+  const applyRefreshed = useProviderStore((s) => s.applyRefreshed);
+  const loadSettings = useSettingsStore((s) => s.loadSettings);
+  const theme = useUiStore((s) => s.theme);
+  const setTheme = useUiStore((s) => s.setTheme);
+  const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
+  const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
+  const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
+  const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
+  const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
 
   const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(theme));
 
@@ -127,9 +134,9 @@ export function App() {
 
   const toolbarControls = (
     <div className="flex shrink-0 items-center gap-0.5">
-      {pendingApprovals.length > 0 && (
+      {pendingApprovalCount > 0 && (
         <Badge variant="destructive" className="mr-1 px-2 py-0.5 text-[10.5px]">
-          待审批 ({pendingApprovals.length})
+          待审批 ({pendingApprovalCount})
         </Badge>
       )}
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import { Check, Code2, Copy, Eye, Maximize2 } from "lucide-react";
 import {
   Dialog,
@@ -172,7 +172,10 @@ function enqueueMermaidRender(
   return task;
 }
 
-export function MermaidBlock({ code, variant }: MermaidBlockProps) {
+export const MermaidBlock = memo(function MermaidBlock({
+  code,
+  variant,
+}: MermaidBlockProps) {
   const reactId = useId();
   const safeIdPrefix = reactId.replace(/[^a-zA-Z0-9_-]/g, "");
 
@@ -370,4 +373,4 @@ export function MermaidBlock({ code, variant }: MermaidBlockProps) {
       </Dialog>
     </>
   );
-}
+});
