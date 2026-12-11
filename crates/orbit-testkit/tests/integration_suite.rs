@@ -597,3 +597,48 @@ async fn session_tools_attach_to_new_and_resumed_threads_without_a_classifier_tu
     }
     adapter.stop("rt-session-tools").await.unwrap();
 }
+
+#[tokio::test]
+async fn provider_switch_recovers_from_thread_writer_conflict() {
+    let env = TestEnv::new();
+    let lock_dir = env.root.path().join("writers");
+    std::fs::create_dir_all(&lock_dir).unwrap();
+    let adapter = CodexAppServerAdapter::new();
+    for runtime in ["writer-a", "writer-b"] {
+        let mut spec = spawn_spec(runtime, runtime, "https://api.example.com/v1", "sk-test");
+        spec.env_overrides.insert("MOCK_WRITER_DIR".into(), lock_dir.to_string_lossy().into());
+        adapter.start(spec).await.unwrap();
+    }
+    let mut native = adapter.create_session("writer-a", CreateSessionReq {
+        session_id: "writer-session".into(), cwd: "/tmp".into(), model: None,
+        approval_policy: None, sandbox_mode: None, developer_instructions: None,
+        writable_roots: vec![],
+    }).await.unwrap();
+    for runtime in ["writer-b", "writer-a", "writer-b"] {
+        let resumed = adapter.resume_session(runtime, &native.native_session_id).await
+            .expect("switching provider must recover from writer ownership without discarding history");
+        assert_ne!(resumed.native_session_id, native.native_session_id);
+        // The replacement is now attached; repeating resume must not fork again.
+        let attached = adapter.resume_session(runtime, &resumed.native_session_id).await.unwrap();
+        assert_eq!(attached.native_session_id, resumed.native_session_id);
+        let mut events = adapter.subscribe_events();
+        let task_id = format!("continued-{}", resumed.native_session_id);
+        let turn = adapter.send_turn(runtime, SendTurnReq {
+            session_id: "writer-session".into(), native_session_id: resumed.native_session_id.clone(),
+            task_id: task_id.clone(), prompt: "continue queued message".into(), model: None,
+            reasoning_effort: None, approval_policy: None, sandbox_mode: None,
+            writable_roots: vec![], attachments: vec![],
+        }).await.unwrap();
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+            if let AgentEvent::TaskStatusChanged { task_id: completed_task, status, .. } = event {
+                if completed_task == turn.native_turn_id {
+                    assert_eq!(status, TaskStatus::Completed);
+                    break;
+                }
+            }
+        }
+        native.native_session_id = resumed.native_session_id;
+    }
+    for runtime in ["writer-a", "writer-b"] { adapter.stop(runtime).await.unwrap(); }
+}

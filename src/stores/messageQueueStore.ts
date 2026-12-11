@@ -242,7 +242,8 @@ export const useMessageQueueStore = create<MessageQueueState>((set, get) => ({
     if (!trimmed && !attachments) return id;
     set((state) => ({
       paused:
-        !state.queues[sessionId]?.length && sessionStatus(sessionId) === "idle"
+        !state.queues[sessionId]?.length &&
+        ["idle", "error"].includes(sessionStatus(sessionId) ?? "")
           ? { ...state.paused, [sessionId]: false }
           : state.paused,
       queues: {

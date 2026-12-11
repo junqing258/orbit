@@ -44,6 +44,21 @@ fn write_message_completed(
     );
 }
 
+// Opt-in cross-process writer ownership, matching Codex's rollout lock.
+fn writer_path(thread_id: &str) -> Option<std::path::PathBuf> {
+    std::env::var("MOCK_WRITER_DIR").ok().map(|dir| std::path::Path::new(&dir).join(thread_id))
+}
+
+fn acquire_writer(thread_id: &str) -> bool {
+    let Some(path) = writer_path(thread_id) else { return true; };
+    let owner = std::process::id().to_string();
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(&owner) { return true; }
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => { file.write_all(owner.as_bytes()).unwrap(); true }
+        Err(_) => false,
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
@@ -144,6 +159,7 @@ fn main() {
                 }
                 thread_counter += 1;
                 let tid = format!("thread-mock-{}-{thread_counter}", std::process::id());
+                assert!(acquire_writer(&tid));
                 if let Some(id) = id {
                     write_json(
                         &stdout,
@@ -164,7 +180,11 @@ fn main() {
                     .and_then(Value::as_str)
                     .unwrap_or("thread-mock-resumed");
                 if let Some(id) = id {
-                    if tid.starts_with("missing-") {
+                    if !acquire_writer(tid) {
+                        write_json(&stdout, &json!({"id": id, "error": {
+                            "code": -32600, "message": format!("thread {tid} already has an active writer")
+                        }}));
+                    } else if tid.starts_with("missing-") {
                         write_json(
                             &stdout,
                             &json!({
@@ -184,6 +204,14 @@ fn main() {
                         );
                     }
                 }
+            }
+            "thread/fork" => {
+                let source = params["threadId"].as_str().unwrap();
+                assert!(writer_path(source).is_none_or(|path| path.exists()));
+                thread_counter += 1;
+                let tid = format!("thread-mock-{}-{thread_counter}", std::process::id());
+                assert!(acquire_writer(&tid));
+                write_json(&stdout, &json!({"id": id, "result": {"thread": {"id": tid}}}));
             }
             "turn/interrupt" => {
                 let has_thread = params.get("threadId").and_then(Value::as_str).is_some();

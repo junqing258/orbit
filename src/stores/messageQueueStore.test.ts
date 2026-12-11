@@ -327,6 +327,31 @@ describe("session message queue", () => {
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
   });
 
+  it("sends directly after a failed task when no previous messages remain queued", async () => {
+    const send = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue(result("fresh"));
+    const queue = useMessageQueueStore.getState();
+    await queue.handleTaskStatus({
+      sessionId: "s1", taskId: "failed-task", status: "failed", errorMessage: "offline",
+    });
+    expect(status("s1")).toBe("error");
+    queue.enqueue("s1", { prompt: "fresh", ...settings });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(useMessageQueueStore.getState().queues.s1).toEqual([]));
+    expect(useMessageQueueStore.getState().paused.s1).toBe(false);
+    expect(useChatStore.getState().errorBanner).toBeNull();
+  });
+
+  it("preserves pending messages paused by failure when another message is added", async () => {
+    const send = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue(result("fresh"));
+    const queue = useMessageQueueStore.getState();
+    queue.enqueue("s1", { prompt: "pending", ...settings });
+    await queue.handleTaskStatus({ sessionId: "s1", taskId: "failed-task", status: "failed" });
+    queue.enqueue("s1", { prompt: "fresh", ...settings });
+    expect(send).not.toHaveBeenCalled();
+    expect(useMessageQueueStore.getState().queues.s1.map((entry) => entry.prompt)).toEqual(["pending", "fresh"]);
+    expect(useMessageQueueStore.getState().paused.s1).toBe(true);
+  });
+
   it("retains and pauses queued messages after interruption or a failed send until resumed", async () => {
     const send = vi
       .spyOn(ipc, "agentSendTurn")

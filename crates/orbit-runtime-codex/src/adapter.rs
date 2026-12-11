@@ -37,6 +37,13 @@ struct RuntimeProcess {
 const ORBIT_MODEL_PROVIDER: &str = "orbit_session";
 const ORBIT_API_KEY_ENV: &str = "ORBIT_PROVIDER_API_KEY";
 
+fn is_active_writer_error(error: &OrbitError) -> bool {
+    let OrbitError::Protocol(payload) = error else { return false; };
+    let Ok(error) = serde_json::from_str::<Value>(payload) else { return false; };
+    error["code"].as_i64() == Some(-32600)
+        && error["message"].as_str().is_some_and(|message| message.contains("already has an active writer"))
+}
+
 fn has_provider_override(spec: &RuntimeSpawnSpec) -> bool {
     spec.base_url
         .as_deref()
@@ -92,6 +99,20 @@ fn has_reasoning_text(value: &Value) -> bool {
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[test]
+    fn writer_recovery_only_matches_the_specific_protocol_conflict() {
+        let conflict = json!({"code": -32600, "message": "thread abc already has an active writer"});
+        assert!(is_active_writer_error(&OrbitError::Protocol(conflict.to_string())));
+        for payload in [
+            json!({"code": -32600, "message": "no rollout found for thread id abc"}),
+            json!({"code": -32603, "message": "already has an active writer"}),
+        ] {
+            assert!(!is_active_writer_error(&OrbitError::Protocol(payload.to_string())));
+        }
+        assert!(!is_active_writer_error(&OrbitError::Protocol("invalid json".into())));
+        assert!(!is_active_writer_error(&OrbitError::Runtime(conflict.to_string())));
+    }
 
     #[tokio::test]
     async fn reasoning_deltas_survive_empty_completion_and_keep_summary_sections_separate() {
@@ -347,6 +368,7 @@ impl AgentAdapter for CodexAppServerAdapter {
 
     async fn start(&self, spec: RuntimeSpawnSpec) -> Result<RuntimeHandle> {
         let mut cmd = Command::new(&spec.executable_path);
+        crate::detect::configure_codex_path(&mut cmd, std::path::Path::new(&spec.executable_path));
         cmd.args(["app-server", "--stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -737,92 +759,65 @@ impl AgentAdapter for CodexAppServerAdapter {
             .as_deref()
             .map(str::trim)
             .filter(|text| !text.is_empty());
-        if provider == "openai" && selected_provider != "openai" {
-            // Built-in provider definitions are reserved and cannot be overridden.
-            // Forking preserves the conversation while allowing a different provider.
-            let mut fork_config = serde_json::Map::new();
-            fork_config.insert(format!("model_providers.{ORBIT_MODEL_PROVIDER}"), definition.clone());
-            if !writable_roots.is_empty() {
-                fork_config.insert(
-                    "sandbox_workspace_write.writable_roots".to_string(),
-                    json!(writable_roots),
-                );
-            }
-            if let Some(catalog) = &rt.model_catalog {
-                fork_config.insert(
-                    "model_catalog_json".to_string(),
-                    json!(catalog.path_str()),
-                );
-            }
-            if let Some(config) = rt.session_tool_configs.lock().await.get(native_session_id).and_then(Value::as_object) {
-                fork_config.extend(config.clone());
-            }
-            let mut fork_params = json!({
-                "threadId": native_session_id,
-                "modelProvider": ORBIT_MODEL_PROVIDER,
-                "excludeTurns": true,
-                "config": Value::Object(fork_config),
-            });
-            if let Some(text) = instructions {
-                fork_params["developerInstructions"] = json!(text);
-            }
-            let response = self
-                .rpc_call(&rt, "thread/fork", fork_params)
-                .await?;
-            let native_session_id = response
-                .pointer("/thread/id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| OrbitError::Protocol("missing thread id in fork response".into()))?
-                .to_string();
-            rt.thread_routes.lock().await.insert(
-                native_session_id.clone(),
-                ThreadRoute::from_definition(
-                    ORBIT_MODEL_PROVIDER.into(),
-                    &definition,
-                    "thread_override",
-                ),
-            );
-            return Ok(NativeSessionSnapshot {
-                native_session_id,
-                messages: Vec::new(),
-            });
-        }
-        let mut params = json!({ "threadId": native_session_id, "modelProvider": provider });
-        let mut resume_config = serde_json::Map::new();
+        // A reserved built-in provider cannot be replaced in place. Otherwise try
+        // resuming first, and preserve the history via fork only on writer conflict.
+        let must_fork = provider == "openai" && selected_provider != "openai";
+        let provider = if must_fork { ORBIT_MODEL_PROVIDER.to_string() } else { provider };
+        let mut config = serde_json::Map::new();
         if provider != "openai" {
-            resume_config.insert(format!("model_providers.{provider}"), definition.clone());
+            config.insert(format!("model_providers.{provider}"), definition.clone());
         }
         if !writable_roots.is_empty() {
-            resume_config.insert(
-                "sandbox_workspace_write.writable_roots".to_string(),
-                json!(writable_roots),
-            );
+            config.insert("sandbox_workspace_write.writable_roots".to_string(), json!(writable_roots));
         }
         if let Some(catalog) = &rt.model_catalog {
-            resume_config.insert(
-                "model_catalog_json".to_string(),
-                json!(catalog.path_str()),
-            );
+            config.insert("model_catalog_json".to_string(), json!(catalog.path_str()));
         }
-        if let Some(config) = rt.session_tool_configs.lock().await.get(native_session_id).and_then(Value::as_object) {
-            resume_config.extend(config.clone());
+        if let Some(tools) = rt.session_tool_configs.lock().await.get(native_session_id).and_then(Value::as_object) {
+            config.extend(tools.clone());
         }
-        if !resume_config.is_empty() {
-            params["config"] = Value::Object(resume_config);
+        let mut params = json!({ "threadId": native_session_id, "modelProvider": provider });
+        if !config.is_empty() {
+            params["config"] = Value::Object(config);
         }
         if let Some(text) = instructions {
             params["developerInstructions"] = json!(text);
         }
-        let _resp = self.rpc_call(&rt, "thread/resume", params).await?;
+        let fork = if must_fork {
+            true
+        } else {
+            match self.rpc_call(&rt, "thread/resume", params.clone()).await {
+                Ok(_) => false,
+                Err(error) if is_active_writer_error(&error) => {
+                    // Another pooled runtime can retain this thread even after its
+                    // turn ends. Unsubscribe does not immediately release the writer.
+                    warn!(thread_id = native_session_id, "thread writer occupied; forking history to continue");
+                    true
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let attached_id = if fork {
+            params["excludeTurns"] = json!(true);
+            let response = self.rpc_call(&rt, "thread/fork", params).await?;
+            response.pointer("/thread/id").and_then(Value::as_str)
+                .ok_or_else(|| OrbitError::Protocol("missing thread id in fork response".into()))?
+                .to_string()
+        } else {
+            native_session_id.to_string()
+        };
         rt.thread_routes.lock().await.insert(
-            native_session_id.to_string(),
+            attached_id.clone(),
             ThreadRoute::from_definition(provider, &definition, "thread_override"),
         );
-
-        Ok(NativeSessionSnapshot {
-            native_session_id: native_session_id.to_string(),
-            messages: Vec::new(),
-        })
+        // Keep tool configuration addressable by the replacement native ID as well.
+        if fork {
+            let mut configs = rt.session_tool_configs.lock().await;
+            if let Some(config) = configs.get(native_session_id).cloned() {
+                configs.insert(attached_id.clone(), config);
+            }
+        }
+        Ok(NativeSessionSnapshot { native_session_id: attached_id, messages: Vec::new() })
     }
 
     async fn send_turn(&self, runtime_id: &str, req: SendTurnReq) -> Result<TurnStarted> {
