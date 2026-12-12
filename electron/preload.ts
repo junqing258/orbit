@@ -1,8 +1,39 @@
-import { contextBridge } from "electron";
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import type {
+  BackendStatus,
+  DesktopTransport,
+  EventEnvelope,
+} from "../src/lib/ipc/desktop-contract";
+
+const transport: DesktopTransport = {
+  rpc: (cmd, args) => ipcRenderer.invoke("orbit:rpc", cmd, args),
+  onEvent: (listener) => {
+    const handler = (_event: IpcRendererEvent, envelope: EventEnvelope) => {
+      listener(envelope);
+    };
+    ipcRenderer.on("orbit:event", handler);
+    return () => {
+      ipcRenderer.removeListener("orbit:event", handler);
+    };
+  },
+  getBackendStatus: () =>
+    ipcRenderer.invoke("orbit:backend-status") as Promise<BackendStatus>,
+  onBackendStatus: (listener) => {
+    const handler = (_event: IpcRendererEvent, status: BackendStatus) => {
+      listener(status);
+    };
+    ipcRenderer.on("orbit:backend-status-changed", handler);
+    return () => {
+      ipcRenderer.removeListener("orbit:backend-status-changed", handler);
+    };
+  },
+};
+
+contextBridge.exposeInMainWorld("orbitDesktopTransport", transport);
 
 /**
- * Minimal shell marker for the scaffold milestone. Transport and native bridges
- * are added to the preload in later migration tasks.
+ * Minimal shell marker. Native dialog/shell operations are added in the
+ * native-capability migration task.
  */
 contextBridge.exposeInMainWorld("orbitDesktopShell", {
   isElectron: true,

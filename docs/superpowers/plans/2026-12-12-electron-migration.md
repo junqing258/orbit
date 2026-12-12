@@ -91,12 +91,12 @@ export interface DesktopTransport {
 }
 ```
 
-- [ ] 建立传输回归测试。验证 `workspaceList` 保持 `workspace_list` 命令和响应，daemon 错误保留可读消息。测试 ready、lagged、序号缺口、重连序号重置、退订及 StrictMode 重复订阅。新增 `src/lib/ipc/client.test.ts`，在没有 `__ORBIT_DAEMON__` 时只装传输桥，调用真实 workspace store 的加载方法并断言数据写入 store、事件及恢复回调均已订阅。再验证只装原生 mock 时 RPC 与事件仍走真实 Web 传输接口。用 `pnpm test -- src/lib/ipc/client.test.ts` 验证新增断言。
-- [ ] Main 实现 `orbit:rpc`、`orbit:backend-status` IPC 处理，以及 `orbit:event`、`orbit:backend-status-changed` 推送。校验当前窗口的受信任主 frame，拒绝未知业务命令和测试路由。允许列表依据当前 `ipc` facade 和 daemon dispatcher 核对。HTTP 目的地固定为主进程配置的 loopback 地址。使用 JSON 可序列化的返回值，维持现有 `ok/data/error` 语义。
-- [ ] Main 持有连接和令牌，WebSocket 打开后沿用首帧鉴权，按当前 200 ms 至 5 s 的退避策略重连。关闭旧连接时丢弃其迟到事件。为新 renderer 或页面 reload 保证一次初始状态同步，后续 `stream:ready`、`stream:lagged` 和序号断点继续触发现有的刷新逻辑。业务写请求遇到连接中断时返回错误，由用户决定是否重试。
-- [ ] Preload 用 `contextBridge` 暴露方法和退订函数，剥离 Electron 事件对象。在 `client.ts` 定义 `hasDaemonRuntime() = hasDesktopBridge() || daemonConnection() !== null`，其中 `hasDesktopBridge()` 只检测传输桥。分别在 `call`、`onEvent`、`onBackendRecovered` 选择 Electron 与 Web/Tauri 传输，桥存在即登记监听，ready 后同步。
-- [ ] 给 main 的 `orbit:rpc` 接入启动状态提供的当前就绪 promise。传输单测注入该 promise，任务 4 由实际 supervisor 提供。处于 `starting` 时等待同一轮就绪，且沿用该轮 15 秒总超时；失败时返回可读错误。若请求发出前连接已换代，返回断开错误。已发送的请求由断开错误结束。测试 `App.tsx` 挂载即发出的首批读取能在 ready 后成功，以及超时退出、重启期间刷新和写请求去重。
-- [ ] 执行 `pnpm electron:typecheck`、`pnpm typecheck`、`pnpm test` 和 `pnpm test:e2e -- e2e/daemon-reconnect.e2e.spec.ts`，单独提交传输迁移。
+- [x] 建立传输回归测试。验证 `workspaceList` 保持 `workspace_list` 命令和响应，daemon 错误保留可读消息。测试 ready、lagged、序号缺口、重连序号重置、退订及 StrictMode 重复订阅。新增 `src/lib/ipc/client.test.ts`，在没有 `__ORBIT_DAEMON__` 时只装传输桥，调用真实 workspace store 的加载方法并断言数据写入 store、事件及恢复回调均已订阅。再验证只装原生 mock 时 RPC 与事件仍走真实 Web 传输接口。用 `pnpm test -- src/lib/ipc/client.test.ts` 验证新增断言。
+- [x] Main 实现 `orbit:rpc`、`orbit:backend-status` IPC 处理，以及 `orbit:event`、`orbit:backend-status-changed` 推送。校验当前窗口的受信任主 frame，拒绝未知业务命令和测试路由。允许列表依据当前 `ipc` facade 和 daemon dispatcher 核对。HTTP 目的地固定为主进程配置的 loopback 地址。使用 JSON 可序列化的返回值，维持现有 `ok/data/error` 语义。
+- [x] Main 持有连接和令牌，WebSocket 打开后沿用首帧鉴权，按当前 200 ms 至 5 s 的退避策略重连。关闭旧连接时丢弃其迟到事件。为新 renderer 或页面 reload 保证一次初始状态同步，后续 `stream:ready`、`stream:lagged` 和序号断点继续触发现有的刷新逻辑。业务写请求遇到连接中断时返回错误，由用户决定是否重试。
+- [x] Preload 用 `contextBridge` 暴露方法和退订函数，剥离 Electron 事件对象。在 `client.ts` 定义 `hasDaemonRuntime() = hasDesktopBridge() || daemonConnection() !== null`，其中 `hasDesktopBridge()` 只检测传输桥。分别在 `call`、`onEvent`、`onBackendRecovered` 选择 Electron 与 Web/Tauri 传输，桥存在即登记监听，ready 后同步。
+- [x] 给 main 的 `orbit:rpc` 接入启动状态提供的当前就绪 promise。传输单测注入该 promise，任务 4 由实际 supervisor 提供。处于 `starting` 时等待同一轮就绪，且沿用该轮 15 秒总超时；失败时返回可读错误。若请求发出前连接已换代，返回断开错误。已发送的请求由断开错误结束。测试 `App.tsx` 挂载即发出的首批读取能在 ready 后成功，以及超时退出、重启期间刷新和写请求去重。
+- [x] 执行 `pnpm electron:typecheck`、`pnpm typecheck`、`pnpm test` 和 `pnpm test:e2e -- e2e/daemon-reconnect.e2e.spec.ts`，单独提交传输迁移。
 
 ## 任务 4 · 管理 daemon 与窗口生命周期
 

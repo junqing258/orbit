@@ -1,5 +1,12 @@
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import {
+  getDesktopTransport,
+  hasDesktopBridge as hasDesktopBridgeContract,
+  hasNativeDesktop as hasNativeDesktopContract,
+  type BackendStatus,
+  type EventEnvelope,
+} from "./desktop-contract";
 import type {
   AppSettings,
   ApprovalDecisionKind,
@@ -51,6 +58,16 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+/** Electron's preload transport bridge. */
+export function hasDesktopBridge(): boolean {
+  return hasDesktopBridgeContract();
+}
+
+/** Electron's native bridge, or Tauri's native plugins during the transition. */
+export function hasNativeDesktop(): boolean {
+  return hasNativeDesktopContract();
+}
+
 function daemonConnection(): DaemonConnection | null {
   if (typeof window === "undefined") return null;
   const connection = window.__ORBIT_DAEMON__;
@@ -58,12 +75,16 @@ function daemonConnection(): DaemonConnection | null {
   return { url: connection.url.replace(/\/+$/, ""), token: connection.token };
 }
 
-/** 业务后端是否可用；与是否有 Tauri 原生能力无关。 */
+/** 业务后端是否可用；与是否有原生能力无关。 */
 export function hasDaemonRuntime(): boolean {
-  return daemonConnection() !== null;
+  return hasDesktopBridge() || daemonConnection() !== null;
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const bridge = getDesktopTransport();
+  if (bridge) {
+    return bridge.rpc(cmd, args ?? {}) as Promise<T>;
+  }
   const connection = daemonConnection();
   if (!connection) {
     throw new Error("未配置 Orbit 后端连接，请先启动 orbit-daemon。");
@@ -195,6 +216,81 @@ function stopEventStreamIfUnused() {
   reconnectDelay = 200;
 }
 
+// ---- Electron preload 传输：main 持有连接和令牌 ----
+
+let desktopEventUnlisten: UnlistenFn | null = null;
+let desktopStatusUnlisten: UnlistenFn | null = null;
+let desktopSequence = 0;
+let desktopInitialSyncRequested = false;
+
+function requestInitialDesktopSync() {
+  if (desktopInitialSyncRequested) return;
+  const bridge = getDesktopTransport();
+  if (!bridge) return;
+  desktopInitialSyncRequested = true;
+  // A freshly loaded renderer has no previous sequence; if the shared
+  // connection is already ready, load current state once.
+  void bridge
+    .getBackendStatus()
+    .then((status) => {
+      if (status === "ready") notifyRecovery();
+    })
+    .catch(() => {});
+}
+
+function ensureDesktopEventStream() {
+  const bridge = getDesktopTransport();
+  if (!bridge || desktopEventUnlisten) return;
+  desktopEventUnlisten = bridge.onEvent((envelope: EventEnvelope) => {
+    const sequence =
+      typeof envelope.seq === "number" ? envelope.seq : desktopSequence;
+    if (envelope.event === "stream:ready") {
+      desktopSequence = sequence;
+      notifyRecovery();
+      return;
+    }
+    if (envelope.event === "stream:lagged") {
+      desktopSequence = sequence;
+      notifyRecovery();
+      return;
+    }
+    if (!envelope.event || typeof sequence !== "number") return;
+    if (sequence <= desktopSequence) return;
+    if (desktopSequence > 0 && sequence !== desktopSequence + 1) {
+      notifyRecovery();
+    }
+    desktopSequence = sequence;
+    for (const callback of eventListeners.get(envelope.event) ?? []) {
+      callback(envelope.payload);
+    }
+  });
+  desktopStatusUnlisten = bridge.onBackendStatus((status: BackendStatus) => {
+    desktopSequence = 0;
+    if (status === "ready") notifyRecovery();
+  });
+  requestInitialDesktopSync();
+}
+
+function stopDesktopBridgeIfUnused() {
+  if (hasEventConsumers()) return;
+  desktopEventUnlisten?.();
+  desktopEventUnlisten = null;
+  desktopStatusUnlisten?.();
+  desktopStatusUnlisten = null;
+  desktopSequence = 0;
+  desktopInitialSyncRequested = false;
+}
+
+function subscribeToEvents() {
+  if (getDesktopTransport()) ensureDesktopEventStream();
+  else connectEventStream();
+}
+
+function unsubscribeFromEvents() {
+  if (getDesktopTransport()) stopDesktopBridgeIfUnused();
+  else stopEventStreamIfUnused();
+}
+
 function onEvent<T>(event: string, callback: (payload: T) => void): Promise<UnlistenFn> {
   if (!hasDaemonRuntime()) return Promise.resolve(() => {});
   let listeners = eventListeners.get(event);
@@ -206,20 +302,20 @@ function onEvent<T>(event: string, callback: (payload: T) => void): Promise<Unli
   // 一次退订不应把另一次订阅一起移除。
   const listener: EventCallback = (payload) => callback(payload as T);
   listeners.add(listener);
-  connectEventStream();
+  subscribeToEvents();
   return Promise.resolve(() => {
     listeners.delete(listener);
-    stopEventStreamIfUnused();
+    unsubscribeFromEvents();
   });
 }
 
 function onBackendRecovered(callback: RecoveryCallback): Promise<UnlistenFn> {
   if (!hasDaemonRuntime()) return Promise.resolve(() => {});
   recoveryListeners.add(callback);
-  connectEventStream();
+  subscribeToEvents();
   return Promise.resolve(() => {
     recoveryListeners.delete(callback);
-    stopEventStreamIfUnused();
+    unsubscribeFromEvents();
   });
 }
 
