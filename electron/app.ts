@@ -237,11 +237,16 @@ function registerIpcHandlers(
 
 function configureUserData(): void {
   app.setName("Orbit");
-  if (app.isPackaged) return;
+  // Tests and side-by-side development instances can isolate the shell cache.
+  // A packaged app without this override keeps the shared Orbit directory.
   const configured = process.env.ORBIT_ELECTRON_USER_DATA?.trim();
-  const directory =
-    configured || path.join(app.getPath("appData"), "Orbit Electron Dev");
-  app.setPath("userData", directory);
+  if (configured) {
+    app.setPath("userData", configured);
+    return;
+  }
+  if (!app.isPackaged) {
+    app.setPath("userData", path.join(app.getPath("appData"), "Orbit Electron Dev"));
+  }
 }
 
 function installQuitHandler(

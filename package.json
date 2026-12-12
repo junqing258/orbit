@@ -25,7 +25,10 @@
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "test:all": "pnpm typecheck && pnpm test && pnpm test:electron:unit && pnpm test:rust && pnpm test:e2e",
-    "test:e2e:electron": "playwright test --config playwright.desktop.config.ts"
+    "test:e2e:electron": "playwright test --config playwright.desktop.config.ts",
+    "electron:build": "sh scripts/electron-build.sh",
+    "electron:smoke": "node scripts/smoke-electron-package.mjs",
+    "electron:verify-upgrade": "node scripts/verify-electron-upgrade.mjs"
   },
   "dependencies": {
     "@radix-ui/react-collapsible": "^1.1.11",

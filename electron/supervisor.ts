@@ -295,7 +295,11 @@ export class DaemonSupervisor implements BackendRuntime {
     if (!this.options.isPackaged) args.push("--fallback-credentials");
 
     const child = this.options.spawnImpl(this.daemonBinary(), args, {
-      cwd: this.options.appPath,
+      // In a packaged app `appPath` points at app.asar (a file), which cannot
+      // be used as a working directory. Run beside the packaged resources.
+      cwd: this.options.isPackaged
+        ? this.options.resourcesPath
+        : this.options.appPath,
       env: this.sanitizedEnv(),
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",

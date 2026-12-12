@@ -32,3 +32,7 @@ out/
 
 # Electron test build
 e2e-dist/
+
+# Forge packaging resources
+out/
+electron-resources/
