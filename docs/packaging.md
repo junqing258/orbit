@@ -391,6 +391,121 @@ xcrun stapler validate target/release/bundle/macos/Orbit.app
 
 ---
 
+## 10 Electron 桌面版（迁移期）
+
+Electron 迁移完成后，桌面开发和发布入口为 Electron；Tauri 构建入口保留到签名候选包的
+升级、回退与功能验证全部通过。参见 `docs/superpowers/plans/2026-12-12-electron-migration.md`。
+
+### 10.1 版本与系统要求
+
+| 项目 | 版本 |
+|---|---|
+| Electron | 45.7.0（Chromium 156，Node.js 24.23.0） |
+| Electron Forge | 8.0.1 |
+| 最低 macOS | 13（Ventura）。Electron 38 移除 macOS 11，Electron 44 移除 macOS 12 |
+| 应用标识 | `com.orbit.desktop` |
+| 产品名 | Orbit |
+
+现有 Tauri 包基线为 macOS 11。若继续支持 macOS 11/12，需要选择更低版本的 Electron
+并重新验证，或在发布前明确旧系统用户的升级安排。
+
+### 10.2 开发与测试命令
+
+```bash
+pnpm electron:dev          # 启动 Vite、编译 main/preload 并打开 Electron 窗口
+pnpm electron:typecheck    # 检查 electron/、e2e-desktop/
+pnpm test:electron:unit    # supervisor、传输、原生适配器 Node 测试
+pnpm test:e2e:electron     # 真实 Electron + 真实 daemon + mock Codex
+pnpm electron:build        # 构建 arm64 daemon、签名、Forge 打包 .app 与 .dmg
+pnpm electron:smoke        # 启动打包后的 .app 并完成真实会话冒烟
+```
+
+自管的 Electron 开发实例使用临时数据库、临时凭据文件和独立的 Electron 用户目录；
+浏览器和 Playwright 仍通过 `window.__ORBIT_DAEMON__` 直连独立 daemon。
+
+### 10.3 打包链路
+
+`pnpm electron:build [arm64|x64]` 依次执行：
+
+1. `pnpm build` 生成 `dist/`；
+2. `node scripts/build-electron.mjs` 生成 `dist-electron/main.cjs`、`preload.cjs`；
+3. `scripts/build-electron-daemon.sh <rust-target>` 用 `cargo build --locked --release`
+   构建对应架构的 `orbit-daemon`，复制到 `electron-resources/` 并先行签名；
+4. Forge 按 `forge.config.cjs` 打包，`extraResource` 把 daemon 放进
+   `Contents/Resources/orbit-daemon`，再签名外层应用并生成 DMG。
+
+产物：
+
+```
+out/Orbit-darwin-arm64/Orbit.app
+out/make/Orbit-<版本>-arm64.dmg
+```
+
+Intel 版本使用 `pnpm electron:build x64`，需要独立包验证后再切换该渠道；
+首版必验目标只有 Apple Silicon。
+
+### 10.4 签名与公证
+
+`scripts/build-electron-daemon.sh` 和 `scripts/electron-build.sh` 共用
+`scripts/signing-identity.sh`，选择顺序与 Tauri 相同：`APPLE_SIGNING_IDENTITY`、
+`ORBIT_CODESIGN_IDENTITY`、钥匙串中第一个可用证书。daemon 先以
+`com.orbit.desktop`、Hardened Runtime 和时间戳签名，再签外层应用。
+
+正式分发需要 Developer ID Application 证书和公证凭据：
+
+```bash
+APPLE_SIGNING_IDENTITY="Developer ID Application: ... (TEAMID)" \
+APPLE_ID="you@example.com" \
+APPLE_PASSWORD="app-specific-password" \
+APPLE_TEAM_ID="TEAMID" \
+pnpm electron:build
+```
+
+仅安装 Apple Development 证书时只能完成本机签名验证，`spctl`、`stapler validate`
+以及 Gatekeeper 检查不会通过，不能作为对外分发候选。
+
+### 10.5 验证命令
+
+```bash
+APP=out/Orbit-darwin-arm64/Orbit.app
+DAEMON="$APP/Contents/Resources/orbit-daemon"
+file "$APP/Contents/MacOS/Orbit" "$DAEMON"
+codesign --verify --strict "$DAEMON"
+codesign -d -r- "$DAEMON"
+codesign -dv --verbose=4 "$DAEMON"
+codesign --verify --deep --strict "$APP"
+spctl -a -vv -t exec "$APP"
+xcrun stapler validate "$APP"
+```
+
+最后两项只在 Developer ID 签名并完成公证后通过。发布前还要检查包内没有
+mock-codex、测试数据库、令牌、开发环境配置和 `e2e-dist/`。
+
+### 10.6 数据目录、升级与回退
+
+Electron 发布版沿用 Rust 的 macOS 数据目录：
+
+```
+~/Library/Application Support/Orbit/
+├── orbit.db
+├── orbit.lock
+└── .credentials.json   # 仅 Keychain 不可用时的 fallback
+```
+
+Electron 的 `userData` 也在同一目录，但只保存壳层缓存和窗口状态。凭据服务名仍为
+`com.orbit.desktop`；签名身份一致时，旧 Tauri 写入的 Keychain 项可以继续读取。
+
+回退步骤：
+
+1. 退出 Electron，确认 `orbit-daemon` 已退出且 `orbit.lock` 可获取；
+2. 安装上一版签名 Tauri 包并启动，验证原会话、Provider 和 Bot 绑定可打开；
+3. 如果数据库发生不向后兼容的版本变化，先归档升级后的数据目录，再恢复升级前快照；
+   升级后新建的会话需要单独保留或导出；
+4. 保留签名旧版安装包作为回退产物，直到发布门槛全部通过。
+
+Electron 候选版与 Tauri 版共用同一后端锁，不能同时使用同一数据目录。跨壳切换前
+必须完全退出另一个桌面进程；测试时各用独立数据目录。
+
 ## 附录：CI 参考
 
 以下仅为 GitHub Actions 的结构示例，证书和密码需通过仓库 Secret 注入：

@@ -16,3 +16,17 @@ authorize the signed application once with “Always Allow”. Local Apple Devel
 signing preserves identity; public distribution still requires Developer ID signing
 and notarization. Direct `pnpm exec tauri build` bypasses the wrapper, so supply
 `APPLE_SIGNING_IDENTITY` explicitly in that case.
+
+## Electron packaging
+
+`pnpm electron:build` calls `electron-build.sh`, which builds the renderer and
+main/preload bundles, builds the target-architecture daemon through
+`build-electron-daemon.sh`, and then runs Electron Forge with the same
+`signing-identity.sh` selection. The daemon is signed first with
+`com.orbit.desktop`, Hardened Runtime, and a timestamp; Forge then signs the
+outer app and creates the DMG. `pnpm electron:smoke` starts the packaged app
+against an isolated `HOME` and completes one real daemon conversation.
+
+After the release gates pass, `run-signed.sh`, `tauri.sh`, and the Tauri
+workspace member can be removed together once no shared script consumer
+remains. Keep `signing-identity.sh` for Electron packaging.

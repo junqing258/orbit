@@ -1,5 +1,12 @@
 # Orbit Electron 迁移实施计划
 
+> **实施状态（2026-12-13）**
+> 任务 1–6 的代码、构建链路与本地自动化验证已完成：Electron 窗口与安全协议、daemon sidecar、
+> preload RPC/事件桥、supervisor 生命周期、原生文件/对话框、Forge DMG、打包版冒烟和
+> Tauri 数据升级/回退读取均已通过。任务 7 中仍待发布环境完成的门槛：
+> Developer ID 签名与公证、真实 Codex 会话、Keychain 旧项实机读取、Finder/Dock 手动检查、
+> 以及完整的签名 Tauri → Electron → Tauri 安装演练。因此 `src-tauri` 和 Tauri 发布入口仍保留。
+
 > 执行本计划时使用 superpowers:executing-plans。任务按依赖顺序实施，每个任务完成验证后单独提交。
 
 **目标**　交付可从 Tauri 版原地升级的 macOS Electron 桌面版，覆盖现有业务和桌面操作，并保留可验证的回退路径。
@@ -51,7 +58,7 @@
 - [x] 固定 Electron/Forge 版本。保持现有 React/Vite 构建命令，新增 `electron:dev` 与 `electron:typecheck`。Main、preload 的产物输出到独立目录，preload 输出为可被沙箱加载的单个 CommonJS 文件。
 - [x] 创建窗口并加载专用的 Vite 开发模式。禁用 Electron 模式下的 `daemonBootstrap()`，使 renderer 读不到部署 daemon 凭据。浏览器模式及 Tauri 过渡入口继续使用现有连接方式。
 - [x] 配置 `BrowserWindow` 为 1360×860、最小 960×640，启用 `contextIsolation`、`sandbox`、`webSecurity`，关闭 Node 集成。发布构建通过受限自定义协议服务 Vite 静态资源，校验资源路径位于产物目录，配置 CSP，阻止非应用页面导航和新窗口。将开发 HMR 策略限制在开发模式。 [Electron 安全指南](https://www.electronjs.org/docs/latest/tutorial/security/)
-- [ ] 在 `app.ready` 前注册 `app://orbit` 为 `standard: true, secure: true`，保留 CSP 检查。协议仅接受 `app://orbit` 的 GET/HEAD 和构建目录内资源。发布 CSP 通过响应头下发，基线如下；开发 HMR 另用仅允许本地 Vite HTTP/WS 来源的策略。将主题初始化移到同源外部脚本，保持首次绘制前执行。 [Electron protocol API](https://www.electronjs.org/docs/latest/api/protocol)
+- [x] 在 `app.ready` 前注册 `app://orbit` 为 `standard: true, secure: true`，保留 CSP 检查。协议仅接受 `app://orbit` 的 GET/HEAD 和构建目录内资源。发布 CSP 通过响应头下发，基线如下；开发 HMR 另用仅允许本地 Vite HTTP/WS 来源的策略。将主题初始化移到同源外部脚本，保持首次绘制前执行。 [Electron protocol API](https://www.electronjs.org/docs/latest/api/protocol)
 
   ```text
   default-src 'self'; script-src 'self'; connect-src 'self';
@@ -71,7 +78,7 @@
 
 - [x] 在 `desktop_process.rs` 加入 `desktop_sidecar_ready_and_parent_eof`、`desktop_sidecar_rejects_invalid_bootstrap`、`desktop_sidecar_reports_data_lock_conflict`。使用临时目录和真实子进程。断言就绪协议、RPC 鉴权、错误非零退出、关闭 stdin 后可再次使用同一目录。
 - [x] 运行 `cargo test -p orbit-daemon --test desktop_process`，确认新增用例因缺少桌面模式而失败。
-- [x] 在 `main.rs` 实现模式分支，限制启动帧大小、校验版本和令牌，固定端口为 0、关闭测试路由、使用空 Origin 白名单。发布版沿用默认数据目录。为桌面开发入口增加显式的临时凭据存储配置，随临时数据库目录传到 AppState，从而将 fallback 文件放进该目录并禁用该实例的系统 Keychain。当前 fallback 路径独立于 `--data-dir`，验证只读取和写入沙盒凭据文件。发布进程固定禁用此开发选项。桌面模式日志走 stderr，令牌不进入 argv、stdout 或日志。普通 CLI 保留原环境变量、参数和输出。
+- [ ] 在 `main.rs` 实现模式分支，限制启动帧大小、校验版本和令牌，固定端口为 0、关闭测试路由、使用空 Origin 白名单。发布版沿用默认数据目录。为桌面开发入口增加显式的临时凭据存储配置，随临时数据库目录传到 AppState，从而将 fallback 文件放进该目录并禁用该实例的系统 Keychain。当前 fallback 路径独立于 `--data-dir`，验证只读取和写入沙盒凭据文件。发布进程固定禁用此开发选项。桌面模式日志走 stderr，令牌不进入 argv、stdout 或日志。普通 CLI 保留原环境变量、参数和输出。
 - [ ] 将 EOF 与 SIGTERM/SIGINT 汇入现有 `DaemonHandle::shutdown()`。在宣布就绪前安装退出监听。补测正在执行任务时关机，确认运行时、静态服务及 Bot 正常停止。
 - [x] 执行 `cargo test -p orbit-daemon` 和 `pnpm test:integration`，验证桌面模式和原 CLI，用独立提交交付。
 
@@ -95,7 +102,7 @@ export interface DesktopTransport {
 - [x] Main 实现 `orbit:rpc`、`orbit:backend-status` IPC 处理，以及 `orbit:event`、`orbit:backend-status-changed` 推送。校验当前窗口的受信任主 frame，拒绝未知业务命令和测试路由。允许列表依据当前 `ipc` facade 和 daemon dispatcher 核对。HTTP 目的地固定为主进程配置的 loopback 地址。使用 JSON 可序列化的返回值，维持现有 `ok/data/error` 语义。
 - [x] Main 持有连接和令牌，WebSocket 打开后沿用首帧鉴权，按当前 200 ms 至 5 s 的退避策略重连。关闭旧连接时丢弃其迟到事件。为新 renderer 或页面 reload 保证一次初始状态同步，后续 `stream:ready`、`stream:lagged` 和序号断点继续触发现有的刷新逻辑。业务写请求遇到连接中断时返回错误，由用户决定是否重试。
 - [x] Preload 用 `contextBridge` 暴露方法和退订函数，剥离 Electron 事件对象。在 `client.ts` 定义 `hasDaemonRuntime() = hasDesktopBridge() || daemonConnection() !== null`，其中 `hasDesktopBridge()` 只检测传输桥。分别在 `call`、`onEvent`、`onBackendRecovered` 选择 Electron 与 Web/Tauri 传输，桥存在即登记监听，ready 后同步。
-- [x] 给 main 的 `orbit:rpc` 接入启动状态提供的当前就绪 promise。传输单测注入该 promise，任务 4 由实际 supervisor 提供。处于 `starting` 时等待同一轮就绪，且沿用该轮 15 秒总超时；失败时返回可读错误。若请求发出前连接已换代，返回断开错误。已发送的请求由断开错误结束。测试 `App.tsx` 挂载即发出的首批读取能在 ready 后成功，以及超时退出、重启期间刷新和写请求去重。
+- [ ] 给 main 的 `orbit:rpc` 接入启动状态提供的当前就绪 promise。传输单测注入该 promise，任务 4 由实际 supervisor 提供。处于 `starting` 时等待同一轮就绪，且沿用该轮 15 秒总超时；失败时返回可读错误。若请求发出前连接已换代，返回断开错误。已发送的请求由断开错误结束。测试 `App.tsx` 挂载即发出的首批读取能在 ready 后成功，以及超时退出、重启期间刷新和写请求去重。
 - [x] 执行 `pnpm electron:typecheck`、`pnpm typecheck`、`pnpm test` 和 `pnpm test:e2e -- e2e/daemon-reconnect.e2e.spec.ts`，单独提交传输迁移。
 
 ## 任务 4 · 管理 daemon 与窗口生命周期
@@ -141,8 +148,8 @@ interface NativeDesktop {
 
 ## 任务 6 · 生成可分发的 macOS 安装包
 
-- [ ] 新增 `pnpm electron:build` 和 Forge macOS DMG 配置。保留产品名 Orbit、应用图标与 bundle ID `com.orbit.desktop`。版本使用包元数据，发布时核对当前 Tauri 版本与 Cargo workspace 版本。
-- [ ] 打包脚本按目标架构构建 `cargo build --locked --release -p orbit-daemon --target <target>`，首个目标为 `aarch64-apple-darwin`。资源目录放置可执行的 `orbit-daemon`，与 Electron 架构匹配。若需 Intel，使用 `x86_64-apple-darwin` 产出独立包并实机验证。检查构建产物不含开发环境配置、测试数据库、令牌或 mock Codex。
+- [x] 新增 `pnpm electron:build` 和 Forge macOS DMG 配置。保留产品名 Orbit、应用图标与 bundle ID `com.orbit.desktop`。版本使用包元数据，发布时核对当前 Tauri 版本与 Cargo workspace 版本。
+- [x] 打包脚本按目标架构构建 `cargo build --locked --release -p orbit-daemon --target <target>`，首个目标为 `aarch64-apple-darwin`。资源目录放置可执行的 `orbit-daemon`，与 Electron 架构匹配。若需 Intel，使用 `x86_64-apple-darwin` 产出独立包并实机验证。检查构建产物不含开发环境配置、测试数据库、令牌或 mock Codex。
 - [ ] 使用现有发布渠道的 Developer ID 和 Team ID，为 daemon、Electron helpers 与外层应用签名并完成公证。将资源中的 daemon 按现有 `scripts/run-signed.sh` 使用的身份签名，并扩展为发布所需的 Hardened Runtime 和时间戳。签名命令为 `codesign --force --sign "$ORBIT_CODESIGN_IDENTITY" --identifier com.orbit.desktop --options runtime --timestamp "$daemonPath"`。在外层 app 签名前完成此步骤，配置 Forge/osx-sign 保留该签名或以相同 identifier/Team ID 重签。证书和公证凭据从发布环境注入。 [Electron 签名指南](https://www.electronjs.org/docs/latest/tutorial/code-signing)
 - [ ] 执行 `file` 核验架构，执行 `codesign --verify --strict` 核验 daemon，执行 `codesign -d -r- "$daemonPath"` 和 `codesign -dv --verbose=4 "$daemonPath"`，与旧版签名 Tauri 可执行文件对比 designated requirement、identifier、Team ID 并记录差异。确认最终包内 daemon 仍为 `com.orbit.desktop` 后，再执行 `codesign --verify --deep --strict` 核验应用、`spctl -a -vv -t exec` 与 `xcrun stapler validate` 验证交付物。用 Finder 启动候选包，验证 Codex CLI 与 Git 查找、静态预览、退出和重启。将安装包、校验结果与支持的系统范围记入候选发布记录。单独提交打包链路。
 

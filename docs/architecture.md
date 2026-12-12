@@ -9,6 +9,12 @@
 
 > **2026-12-12 更新**：已按 `docs/daemon-split-plan.md` 完成本地服务拆分。界面业务调用改为 `POST http://127.0.0.1:<port>/rpc`，事件改为单条 WebSocket `/events`；Tauri IPC 只保留 dialog、opener 等原生能力。下文涉及 `invoke` / `listen` 和 `src-tauri` 承载业务代码的描述属于拆分前的历史架构；命令名、参数和返回值约定仍然适用。
 
+
+> **2026-12-13 更新**：Electron 迁移候选版已具备窗口、preload 传输桥、原生文件/对话框、
+> daemon sidecar 生命周期和桌面 E2E。发布版由 Electron main 持有 loopback 连接与令牌，
+> renderer 经 `window.orbitDesktopTransport` 调用 RPC，经 `window.orbitDesktopNative`
+> 执行原生操作；浏览器工作流继续直连 daemon。Tauri 入口保留至升级与回退验证完成。
+
 ---
 
 ## 1. 架构总览与设计目标
