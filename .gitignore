@@ -25,3 +25,7 @@ test-results/
 .vscode/*
 !.vscode/extensions.json
 .idea/
+
+# Electron build output
+dist-electron/
+out/

@@ -11,17 +11,7 @@
       rel="stylesheet"
     />
     <title>Orbit — Coding Agent Workbench</title>
-    <script>
-      (() => {
-        const saved = localStorage.getItem("orbit-theme");
-        const dark =
-          saved === "dark" ||
-          (saved !== "light" &&
-            window.matchMedia("(prefers-color-scheme: dark)").matches);
-        document.documentElement.classList.toggle("dark", dark);
-        document.documentElement.classList.toggle("light", !dark);
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body
     class="bg-background text-foreground antialiased selection:bg-black/12 selection:text-black dark:selection:bg-white/20 dark:selection:text-white"

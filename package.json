@@ -3,11 +3,15 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
+  "main": "dist-electron/main.cjs",
   "scripts": {
     "dev": "vite",
     "dev:daemon": "ORBIT_DAEMON_PORT=43917 ORBIT_DAEMON_TOKEN=orbit-dev-token ORBIT_DAEMON_ORIGINS=http://localhost:1420,http://127.0.0.1:1420 cargo watch -w crates -w src-tauri/src -x 'run -p orbit-daemon'",
     "dev:daemon:once": "ORBIT_DAEMON_PORT=43917 ORBIT_DAEMON_TOKEN=orbit-dev-token ORBIT_DAEMON_ORIGINS=http://localhost:1420,http://127.0.0.1:1420 cargo run -p orbit-daemon",
     "build": "tsc --noEmit && vite build",
+    "electron:compile": "node scripts/build-electron.mjs",
+    "electron:dev": "node scripts/electron-dev.mjs",
+    "electron:typecheck": "tsc -p electron/tsconfig.json --noEmit",
     "preview": "vite preview",
     "tauri": "sh scripts/tauri.sh",
     "tauri:dev": "tauri dev",
@@ -15,11 +19,12 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:electron:unit": "vitest run --config vitest.electron.config.ts",
     "test:rust": "cargo test --workspace",
     "test:integration": "cargo test -p orbit-testkit --test integration_suite",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
-    "test:all": "pnpm typecheck && pnpm test && pnpm test:rust && pnpm test:e2e"
+    "test:all": "pnpm typecheck && pnpm test && pnpm test:electron:unit && pnpm test:rust && pnpm test:e2e"
   },
   "dependencies": {
     "@radix-ui/react-collapsible": "^1.1.11",
@@ -50,6 +55,8 @@
     "zustand": "^5.0.5"
   },
   "devDependencies": {
+    "@electron-forge/cli": "8.0.1",
+    "@electron-forge/maker-dmg": "8.0.1",
     "@playwright/test": "^1.52.0",
     "@tailwindcss/vite": "^4.1.8",
     "@tauri-apps/cli": "^2.5.0",
@@ -60,6 +67,8 @@
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.5",
     "@vitejs/plugin-react": "^4.5.2",
+    "electron": "45.7.0",
+    "esbuild": "0.25.12",
     "jsdom": "^26.1.0",
     "tailwindcss": "^4.1.8",
     "typescript": "^5.8.3",

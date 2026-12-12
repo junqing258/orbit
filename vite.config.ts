@@ -19,6 +19,9 @@ function daemonBootstrap(): Plugin {
     name: "orbit-daemon-bootstrap",
     apply: "serve",
     transformIndexHtml() {
+      // Electron 开发模式下 renderer 必须通过 preload 桥拿到后端连接，
+      // 不能把部署 daemon 的凭据写进页面。
+      if (process.env.ORBIT_ELECTRON === "1") return [];
       return [
         {
           tag: "script",
@@ -42,7 +45,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: ["**/src-tauri/**", "**/crates/**", "**/target/**"],
+      ignored: ["**/src-tauri/**", "**/crates/**", "**/target/**", "**/dist-electron/**"],
     },
   },
 });
