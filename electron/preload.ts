@@ -1,8 +1,15 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import {
+  contextBridge,
+  ipcRenderer,
+  webUtils,
+  type IpcRendererEvent,
+} from "electron";
 import type {
   BackendStatus,
   DesktopTransport,
   EventEnvelope,
+  FileActionInput,
+  NativeDesktop,
 } from "../src/lib/ipc/desktop-contract";
 
 const transport: DesktopTransport = {
@@ -33,6 +40,26 @@ const transport: DesktopTransport = {
 };
 
 contextBridge.exposeInMainWorld("orbitDesktopTransport", transport);
+
+const native: NativeDesktop = {
+  pickDirectory: () =>
+    ipcRenderer.invoke("orbit:native", "pickDirectory") as Promise<string | null>,
+  pickFiles: () =>
+    ipcRenderer.invoke("orbit:native", "pickFiles") as Promise<string[]>,
+  openExternal: (url) =>
+    ipcRenderer.invoke("orbit:native", "openExternal", url) as Promise<void>,
+  fileAction: (input: FileActionInput) =>
+    ipcRenderer.invoke("orbit:native", "fileAction", input) as Promise<string | null>,
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return "";
+    }
+  },
+};
+
+contextBridge.exposeInMainWorld("orbitDesktopNative", native);
 
 /**
  * Minimal shell marker. Native dialog/shell operations are added in the

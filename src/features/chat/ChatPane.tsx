@@ -26,7 +26,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
-import { hasDaemonRuntime, ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { hasDaemonRuntime, hasNativeDesktop, ipc } from "@/lib/ipc/client";
 import type {
   ApprovalDecisionKind,
   ApprovalPolicy,
@@ -965,7 +965,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   };
 
   const handlePickAttachments = async () => {
-    if (isTauriRuntime()) {
+    if (hasNativeDesktop()) {
       try {
         const picked = await ipc.pickFiles();
         appendAttachments(picked.map((p) => toTurnAttachment(p)));
@@ -980,13 +980,17 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     if (files.length > 0) {
-      appendAttachments(
-        files.map((file) => {
-          const filePath =
-            (file as File & { path?: string }).path || file.name;
-          return toTurnAttachment(filePath, file.name);
-        }),
-      );
+      const attachments = files.flatMap((file) => {
+        const filePath = ipc.getAttachmentPath(file);
+        if (!filePath) {
+          if (hasNativeDesktop()) {
+            setError(`无法读取所选文件的本地路径：${file.name}`);
+          }
+          return [];
+        }
+        return [toTurnAttachment(filePath, file.name)];
+      });
+      appendAttachments(attachments);
     }
     e.target.value = "";
   };
@@ -2035,7 +2039,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                         </ContextMenu.Item>
                         <ContextMenu.Item
                           className={menuItemClass}
-                          disabled={!isTauriRuntime()}
+                          disabled={!hasNativeDesktop()}
                           onSelect={() => {
                             void ipc.fileOpen(activeWorkspace.rootPath, activeWorkspace.id)
                               .catch((err) => setError(`打开项目失败：${String(err)}`));

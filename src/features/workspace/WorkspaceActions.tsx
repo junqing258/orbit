@@ -19,7 +19,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { menuItemClass } from "@/components/ui/menu-styles";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { hasNativeDesktop, ipc } from "@/lib/ipc/client";
 import type { Workspace } from "@/lib/ipc/types";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chatStore";
@@ -56,7 +56,7 @@ export function WorkspaceMenu({
 
   const handleReveal = () => {
     onOpenChange(false);
-    if (!isTauriRuntime()) return;
+    if (!hasNativeDesktop()) return;
     void ipc.fileAction(workspace.rootPath, workspace.id, "reveal").catch((err) => {
       useChatStore
         .getState()

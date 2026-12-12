@@ -37,6 +37,8 @@ export interface NativeDesktop {
   pickFiles(): Promise<string[]>;
   openExternal(url: string): Promise<void>;
   fileAction(input: FileActionInput): Promise<string | null>;
+  /** Electron `webUtils.getPathForFile`; empty when no local path is available. */
+  getPathForFile(file: File): string;
 }
 
 declare global {

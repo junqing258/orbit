@@ -1,11 +1,13 @@
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
+  getDesktopNative,
   getDesktopTransport,
   hasDesktopBridge as hasDesktopBridgeContract,
   hasNativeDesktop as hasNativeDesktopContract,
   type BackendStatus,
   type EventEnvelope,
+  type FileActionName,
 } from "./desktop-contract";
 import type {
   AppSettings,
@@ -335,9 +337,46 @@ async function resolveFile(path: string, workspaceId: string | null): Promise<st
   return resolved;
 }
 
+const NATIVE_FILE_ACTIONS: Record<string, FileActionName> = {
+  open: "open",
+  reveal: "reveal",
+  vscode: "vscode",
+  choose_app: "choose_app",
+  save_as: "save_as",
+};
+
 async function fileOpen(path: string, workspaceId: string | null): Promise<void> {
+  const native = getDesktopNative();
+  if (native) {
+    await native.fileAction({ path, workspaceId, action: "open" });
+    return;
+  }
   requireTauriRuntime();
   await openPath(await resolveFile(path, workspaceId));
+}
+
+/** Opens an http(s) URL through the desktop shell, Tauri opener, or a popup. */
+export async function openExternalUrl(url: string): Promise<void> {
+  const native = getDesktopNative();
+  if (native) {
+    await native.openExternal(url);
+    return;
+  }
+  if (isTauriRuntime()) {
+    await openUrl(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/** Local path for an Electron/Web file; empty when the path is unavailable. */
+export function getAttachmentPath(file: File): string {
+  const native = getDesktopNative();
+  if (native) return native.getPathForFile(file);
+  const tauriPath = (file as File & { path?: string }).path;
+  if (isTauriRuntime() && tauriPath) return tauriPath;
+  // Browser fallback preserves the existing Web behavior.
+  return file.name;
 }
 
 async function fileAction(
@@ -348,6 +387,12 @@ async function fileAction(
   if (action === "resolve_path") return resolveFile(path, workspaceId);
   if (action === "read_text") {
     return call<string | null>("file_action", { path, workspaceId, action });
+  }
+
+  const native = getDesktopNative();
+  const nativeAction = NATIVE_FILE_ACTIONS[action];
+  if (native && nativeAction) {
+    return native.fileAction({ path, workspaceId, action: nativeAction });
   }
 
   requireTauriRuntime();
@@ -407,6 +452,8 @@ export const ipc = {
     if (typeof window !== "undefined" && window.__ORBIT_TEST_PICK__) {
       return window.__ORBIT_TEST_PICK__.directory ?? null;
     }
+    const native = getDesktopNative();
+    if (native) return native.pickDirectory();
     if (!isTauriRuntime()) return null;
     const selected = await openDialog({ directory: true, multiple: false });
     return typeof selected === "string" ? selected : null;
@@ -415,6 +462,8 @@ export const ipc = {
     if (typeof window !== "undefined" && window.__ORBIT_TEST_PICK__) {
       return window.__ORBIT_TEST_PICK__.files ?? [];
     }
+    const native = getDesktopNative();
+    if (native) return native.pickFiles();
     if (!isTauriRuntime()) return [];
     const selected = await openDialog({ directory: false, multiple: true });
     if (Array.isArray(selected)) {
@@ -422,6 +471,8 @@ export const ipc = {
     }
     return typeof selected === "string" ? [selected] : [];
   },
+  openExternal: openExternalUrl,
+  getAttachmentPath,
 
   workspaceGitBranch: (workspaceId: string) =>
     call<string | null>("workspace_git_branch", { workspaceId }),

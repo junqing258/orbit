@@ -133,10 +133,10 @@ interface NativeDesktop {
 }
 ```
 
-- [ ] 为控制器与组件补充回归。断言取消选目录返回 `null`，取消多选返回 `[]`，取消另存为或打开方式无副作用；验证中文、空格和以连字符开头的文件名，普通锚点留在页内，外部 URL 走桌面能力，静态预览 HTTP 链接能打开。验证非 HTTP(S) 外链和非主 frame 的请求被拒绝。
-- [ ] 用 Electron `dialog` 和 `shell` 实现原生操作。文件路径由 daemon 的 `file_action` 解析，另存为拿到用户选择的目标后走 `file_copy`。用 `shell.openPath`、`shell.showItemInFolder` 和 `shell.openExternal` 处理默认打开、定位和外链。macOS 按 Rust 返回的 VS Code 应用路径或对话框选中的 `.app` 调用系统 `open`，传参数数组并校验目标应用。将 Tauri 实现收口进过渡适配器。
-- [ ] 更新 `MessageLink.tsx`、`MessageLinkMenu.tsx`、`StaticPreviewPanel.tsx`、`WorkspaceActions.tsx` 和 `ChatPane.tsx` 的运行时判断与调用。保留 Web 降级行为，浏览器 E2E 仅注入 `window.orbitDesktopNative` 的原生 mock，保留 `window.__ORBIT_DAEMON__` 及真实 daemon 覆盖。将 Electron 标题区设为可拖动区，为按钮、输入和菜单保留可点击区域；过渡期保留 Tauri 所需标记。
-- [ ] 附件按钮在 Electron 走 `pickFiles()`，使用对话框返回的完整路径。Electron 若接收文件输入或拖放，通过 preload 的 `getPathForFile(file: File): string` 调用 `webUtils.getPathForFile`，空结果提示无法读取本地路径；桌面附件不能用文件名冒充路径。Web 保留现有降级。Electron E2E 选择临时目录中的附件并断言真实 daemon 收到完整路径；覆盖取消、多选和空路径。 [Electron webUtils](https://www.electronjs.org/docs/latest/api/web-utils)
+- [x] 为控制器与组件补充回归。断言取消选目录返回 `null`，取消多选返回 `[]`，取消另存为或打开方式无副作用；验证中文、空格和以连字符开头的文件名，普通锚点留在页内，外部 URL 走桌面能力，静态预览 HTTP 链接能打开。验证非 HTTP(S) 外链和非主 frame 的请求被拒绝。
+- [x] 用 Electron `dialog` 和 `shell` 实现原生操作。文件路径由 daemon 的 `file_action` 解析，另存为拿到用户选择的目标后走 `file_copy`。用 `shell.openPath`、`shell.showItemInFolder` 和 `shell.openExternal` 处理默认打开、定位和外链。macOS 按 Rust 返回的 VS Code 应用路径或对话框选中的 `.app` 调用系统 `open`，传参数数组并校验目标应用。将 Tauri 实现收口进过渡适配器。
+- [x] 更新 `MessageLink.tsx`、`MessageLinkMenu.tsx`、`StaticPreviewPanel.tsx`、`WorkspaceActions.tsx` 和 `ChatPane.tsx` 的运行时判断与调用。保留 Web 降级行为，浏览器 E2E 仅注入 `window.orbitDesktopNative` 的原生 mock，保留 `window.__ORBIT_DAEMON__` 及真实 daemon 覆盖。将 Electron 标题区设为可拖动区，为按钮、输入和菜单保留可点击区域；过渡期保留 Tauri 所需标记。
+- [x] 附件按钮在 Electron 走 `pickFiles()`，使用对话框返回的完整路径。Electron 若接收文件输入或拖放，通过 preload 的 `getPathForFile(file: File): string` 调用 `webUtils.getPathForFile`，空结果提示无法读取本地路径；桌面附件不能用文件名冒充路径。Web 保留现有降级。Electron E2E 选择临时目录中的附件并断言真实 daemon 收到完整路径；覆盖取消、多选和空路径。 [Electron webUtils](https://www.electronjs.org/docs/latest/api/web-utils)
 - [ ] 执行 `pnpm typecheck`、`pnpm test`、`pnpm test:e2e` 和 `pnpm test:e2e:electron`。手动核对选择应用、Dock、标题区和 Finder 定位。单独提交。
 
 ## 任务 6 · 生成可分发的 macOS 安装包

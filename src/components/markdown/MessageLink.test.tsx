@@ -174,3 +174,46 @@ describe("clickable message links", () => {
     );
   });
 });
+
+
+describe("Electron native links", () => {
+  beforeEach(() => {
+    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    useWorkspaceStore.setState({ activeWorkspaceId: "ws-1" });
+    window.orbitDesktopNative = {
+      pickDirectory: vi.fn(async () => null),
+      pickFiles: vi.fn(async () => []),
+      openExternal: vi.fn(async () => {}),
+      fileAction: vi.fn(async () => null),
+      getPathForFile: vi.fn(() => ""),
+    };
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "orbitDesktopNative");
+  });
+
+  it("routes web and file links through the native bridge and leaves anchors in place", async () => {
+    const native = window.orbitDesktopNative!;
+    render(
+      <MarkdownMessage text="[报告](https://example.com/report) [本地报告](</tmp/报告 文件.pdf>) [锚点](#section)" />,
+    );
+    fireEvent.click(screen.getByRole("link", { name: "报告" }));
+    await waitFor(() =>
+      expect(native.openExternal).toHaveBeenCalledWith(
+        "https://example.com/report",
+      ),
+    );
+    fireEvent.click(screen.getByRole("link", { name: "本地报告" }));
+    await waitFor(() =>
+      expect(native.fileAction).toHaveBeenCalledWith({
+        path: "/tmp/报告 文件.pdf",
+        workspaceId: "ws-1",
+        action: "open",
+      }),
+    );
+    fireEvent.click(screen.getByRole("link", { name: "锚点" }));
+    expect(native.openExternal).toHaveBeenCalledTimes(1);
+    expect(native.fileAction).toHaveBeenCalledTimes(1);
+  });
+});

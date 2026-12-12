@@ -196,6 +196,7 @@ describe("Web transport fallback", () => {
       pickFiles: async () => [],
       openExternal: async () => {},
       fileAction: async () => null,
+      getPathForFile: () => "",
     };
     window.__ORBIT_DAEMON__ = {
       url: "http://127.0.0.1:43917",
@@ -241,5 +242,53 @@ describe("Web transport fallback", () => {
       }),
     });
     expect(callback).toHaveBeenCalledWith({ sessionId: "s1", title: "Web" });
+  });
+});
+
+describe("native bridge routing", () => {
+  it("routes dialogs, external links and file actions through the native mock", async () => {
+    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    window.orbitDesktopNative = {
+      pickDirectory: vi.fn(async () => "/tmp/中文 目录"),
+      pickFiles: vi.fn(async () => ["/tmp/a.txt", "/tmp/中文 文件.txt"]),
+      openExternal: vi.fn(async () => {}),
+      fileAction: vi.fn(async () => "/tmp/copied.txt"),
+      getPathForFile: vi.fn(() => "/tmp/-leading-dash.png"),
+    };
+    window.__ORBIT_DAEMON__ = {
+      url: "http://127.0.0.1:43917",
+      token: "web-token",
+    };
+
+    const { ipc } = await import("./client");
+    await expect(ipc.pickDirectory()).resolves.toBe("/tmp/中文 目录");
+    await expect(ipc.pickFiles()).resolves.toEqual([
+      "/tmp/a.txt",
+      "/tmp/中文 文件.txt",
+    ]);
+    await ipc.openExternal("https://example.com/report");
+    expect(window.orbitDesktopNative.openExternal).toHaveBeenCalledWith(
+      "https://example.com/report",
+    );
+
+    await ipc.fileOpen("报告 文件.pdf", "ws-1");
+    expect(window.orbitDesktopNative.fileAction).toHaveBeenCalledWith({
+      path: "报告 文件.pdf",
+      workspaceId: "ws-1",
+      action: "open",
+    });
+
+    await ipc.fileAction("报告 文件.pdf", "ws-1", "save_as");
+    expect(window.orbitDesktopNative.fileAction).toHaveBeenCalledWith({
+      path: "报告 文件.pdf",
+      workspaceId: "ws-1",
+      action: "save_as",
+    });
+
+    const file = new File(["content"], "photo.png");
+    expect(ipc.getAttachmentPath(file)).toBe("/tmp/-leading-dash.png");
+
+    window.orbitDesktopNative.getPathForFile = vi.fn(() => "");
+    expect(ipc.getAttachmentPath(file)).toBe("");
   });
 });

@@ -1,6 +1,7 @@
 import { app } from "electron";
 
 import { startDesktop } from "./app";
+import { setDialogResultsProvider } from "./native";
 import { DaemonSupervisor } from "./supervisor";
 
 interface DialogResults {
@@ -38,7 +39,7 @@ async function main(): Promise<void> {
     transport: session.transport,
 
     setDialogResults(results: DialogResults) {
-      (globalThis as Record<string, unknown>).__orbitDialogResults = results;
+      setDialogResultsProvider(() => results);
     },
 
     async configureMockCodex(codexPath: string) {

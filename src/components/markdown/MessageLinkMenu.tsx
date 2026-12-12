@@ -2,8 +2,7 @@ import { menuItemClass, menuSurfaceClass } from "@/components/ui/menu-styles";
 import type { ReactElement } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import { ChevronRight } from "lucide-react";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { hasNativeDesktop, ipc } from "@/lib/ipc/client";
 import type { MessageLinkTarget } from "@/lib/messageLinks";
 import { useStaticServerStore } from "@/stores/staticServerStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
@@ -20,7 +19,7 @@ export function MessageLinkMenu({ target, children, onOpenChange, onFeedback }: 
   if (target.kind === "anchor") return children;
   const file = target.kind === "file";
   const htmlFile = file && /\.html?$/i.test(target.value);
-  const desktop = isTauriRuntime();
+  const desktop = hasNativeDesktop();
   const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
   const fileAction = (action: Parameters<typeof ipc.fileAction>[2]) =>
     ipc.fileAction(target.value, useWorkspaceStore.getState().activeWorkspaceId, action);
@@ -88,7 +87,7 @@ export function MessageLinkMenu({ target, children, onOpenChange, onFeedback }: 
           ) : (
             <>
               <ContextMenu.Item className={itemClass} onSelect={() => run(async () => {
-                if (desktop) await openUrl(target.value);
+                if (desktop) await ipc.openExternal(target.value);
                 else window.open(target.value, "_blank", "noopener,noreferrer");
               })}>默认浏览器打开</ContextMenu.Item>
               <ContextMenu.Item className={itemClass} onSelect={() => run(async () => {

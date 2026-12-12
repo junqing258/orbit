@@ -12,6 +12,7 @@ import path from "node:path";
 
 import type { EventEnvelope } from "../src/lib/ipc/desktop-contract";
 import { DaemonTransport, type BackendRuntime } from "./daemon";
+import { createNativeAdapter, normalizeExternalUrl } from "./native";
 import { isAllowedRpcCommand } from "./rpc-allowlist";
 import { DaemonSupervisor } from "./supervisor";
 import {
@@ -121,6 +122,10 @@ async function createWindow(): Promise<BrowserWindow> {
     minHeight: 640,
     title: "Orbit — Coding Agent Workbench",
     backgroundColor: "#f5f5f4",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    ...(process.platform === "darwin"
+      ? { trafficLightPosition: { x: 16, y: 20 } }
+      : {}),
     show: false,
     webPreferences: {
       preload: PRELOAD_PATH,
@@ -174,6 +179,7 @@ function broadcast(channel: string, payload: unknown): void {
 function registerIpcHandlers(
   transport: DaemonTransport,
   supervisor: DaemonSupervisor | null,
+  native: ReturnType<typeof createNativeAdapter>,
 ): void {
   ipcMain.handle(
     "orbit:rpc",
@@ -208,6 +214,25 @@ function registerIpcHandlers(
     if (!supervisor) throw new Error("当前模式不支持重试后端");
     await supervisor.retry();
   });
+
+  ipcMain.handle(
+    "orbit:native",
+    async (event, operation: unknown, payload: unknown): Promise<unknown> => {
+      assertTrustedSender(event);
+      switch (operation) {
+        case "pickDirectory":
+          return native.pickDirectory();
+        case "pickFiles":
+          return native.pickFiles();
+        case "openExternal":
+          return native.openExternal(normalizeExternalUrl(String(payload)));
+        case "fileAction":
+          return native.fileAction(payload as never);
+        default:
+          throw new Error(`未知原生操作: ${String(operation)}`);
+      }
+    },
+  );
 }
 
 function configureUserData(): void {
@@ -283,11 +308,14 @@ export async function startDesktop(
   if (!runtime) throw new Error("缺少后端运行时");
 
   const transport = new DaemonTransport({ runtime });
+  const native = createNativeAdapter({
+    rpc: (cmd, args) => transport.rpc(cmd, args),
+  });
   transport.onEvent((envelope: EventEnvelope) =>
     broadcast("orbit:event", envelope),
   );
   transport.onStatus((status) => broadcast("orbit:backend-status-changed", status));
-  registerIpcHandlers(transport, supervisor);
+  registerIpcHandlers(transport, supervisor, native);
 
   transport.start();
   // Start the daemon concurrently with window creation so the renderer can

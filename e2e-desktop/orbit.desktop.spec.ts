@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { MessageItem } from "../src/lib/ipc/types";
 import { expect, test, type DesktopHarness } from "./fixtures";
 
 const INPUT = "和 Codex 一起工作";
@@ -7,11 +10,11 @@ async function openSeededSession(
   title = "初始研发会话",
 ) {
   const workspace = await desktop.seedWorkspace("orbit");
-  await desktop.seedSession(workspace.id, title);
+  const session = await desktop.seedSession(workspace.id, title);
   await desktop.page.reload();
   await expect(desktop.page.getByPlaceholder(INPUT)).toBeVisible();
   await expect(desktop.page.getByText(title).first()).toBeVisible();
-  return { workspace, page: desktop.page };
+  return { workspace, session, page: desktop.page };
 }
 
 test("启动 Electron 使用真实 daemon 加载历史会话并完成流式对话", async ({
@@ -150,4 +153,54 @@ test("main 崩溃时 daemon 通过 stdin EOF 退出并释放数据目录锁", as
   await desktop.launch();
   await desktop.configureCodex();
   await expect(desktop.page.getByPlaceholder(INPUT)).toBeVisible();
+});
+
+
+test("附件选择经原生对话框返回完整路径并传给真实 daemon", async ({
+  desktop,
+}) => {
+  const { session, page } = await openSeededSession(desktop);
+  const first = path.join(desktop.rootDir, "附件 文件.txt");
+  const second = path.join(desktop.rootDir, "-leading-dash.md");
+  fs.writeFileSync(first, "first");
+  fs.writeFileSync(second, "second");
+  const chips = page.getByLabel("已选文件附件");
+
+  // Cancel: no attachments are added.
+  await desktop.setDialogResults({ files: [] });
+  await page.getByRole("button", { name: "添加文件附件" }).click();
+  await expect(chips).toBeHidden();
+
+  // Multi-select keeps the complete paths for files with spaces and dashes.
+  await desktop.setDialogResults({ files: [first, second] });
+  await page.getByRole("button", { name: "添加文件附件" }).click();
+  await expect(chips.getByText("附件 文件.txt", { exact: true })).toBeVisible();
+  await expect(chips.getByText("-leading-dash.md", { exact: true })).toBeVisible();
+
+  // Keep one attachment, send a real turn, and inspect the persisted message.
+  await page.getByLabel("移除附件 -leading-dash.md").click();
+  await expect(chips.getByText("-leading-dash.md")).toBeHidden();
+  await page.getByPlaceholder(INPUT).fill("查看附件");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByText("查看附件", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Hello from mock Codex!", { exact: true }),
+  ).toBeVisible({ timeout: 15_000 });
+
+  let attachments: Array<{ path: string }> = [];
+  await expect
+    .poll(async () => {
+      const messages = await desktop.rpc<MessageItem[]>(
+        "session_get_messages",
+        { sessionId: session.id, limit: 100 },
+      );
+      const user = messages.find(
+        (message) =>
+          message.role === "user" && message.content.text === "查看附件",
+      );
+      attachments = (user?.content.attachments ?? []) as Array<{ path: string }>;
+      return attachments.length;
+    }, { timeout: 15_000 })
+    .toBe(1);
+  expect(attachments[0].path).toBe(first);
 });
