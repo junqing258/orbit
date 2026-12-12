@@ -12,8 +12,8 @@ import path from "node:path";
 
 import type { EventEnvelope } from "../src/lib/ipc/desktop-contract";
 import { DaemonTransport, type BackendRuntime } from "./daemon";
-import { createEnvironmentRuntime } from "./environment-runtime";
 import { isAllowedRpcCommand } from "./rpc-allowlist";
+import { DaemonSupervisor } from "./supervisor";
 import {
   APP_ORIGIN,
   APP_SCHEME,
@@ -24,38 +24,43 @@ import {
 } from "./url-policy";
 
 const DEFAULT_DEV_URL = "http://127.0.0.1:1420";
+const QUIT_TIMEOUT_MS = 6_000;
 
-/** Renderer build output, resolved from the compiled main entry (`dist-electron/`). */
+/** Renderer build output, resolved from the compiled main entry. */
 const RENDERER_DIST = path.resolve(__dirname, "..", "dist");
 const PRELOAD_PATH = path.join(__dirname, "preload.cjs");
 
 export interface DesktopDependencies {
   runtime?: BackendRuntime;
+  supervisor?: DaemonSupervisor;
 }
 
 export interface DesktopSession {
   transport: DaemonTransport;
   runtime: BackendRuntime;
+  supervisor: DaemonSupervisor | null;
+}
+
+function useProduction(): boolean {
+  return app.isPackaged || process.env.ORBIT_ELECTRON_FORCE_PROD === "1";
 }
 
 function devServerUrl(): string {
   return process.env.ORBIT_ELECTRON_DEV_URL?.trim() || DEFAULT_DEV_URL;
 }
 
-function trustedOrigin(): string {
-  return app.isPackaged ? APP_ORIGIN : new URL(devServerUrl()).origin;
-}
-
 function isTrustedPageUrl(target: string): boolean {
   try {
-    return new URL(target).origin === trustedOrigin();
+    const url = new URL(target);
+    if (useProduction()) {
+      // Custom schemes report origin "null" in the WHATWG parser, so compare
+      // the registered app scheme and host instead.
+      return url.protocol === `${APP_SCHEME}:` && url.hostname === "orbit";
+    }
+    return url.origin === new URL(devServerUrl()).origin;
   } catch {
     return false;
   }
-}
-
-function isAllowedNavigation(target: string): boolean {
-  return isTrustedPageUrl(target);
 }
 
 function installProtocol() {
@@ -129,17 +134,25 @@ async function createWindow(): Promise<BrowserWindow> {
 
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event, target) => {
-    if (!isAllowedNavigation(target)) event.preventDefault();
+    if (!isTrustedPageUrl(target)) event.preventDefault();
   });
   window.webContents.on("will-redirect", (event, target) => {
-    if (!isAllowedNavigation(target)) event.preventDefault();
+    if (!isTrustedPageUrl(target)) event.preventDefault();
   });
 
   window.once("ready-to-show", () => window.show());
 
-  const target = app.isPackaged ? `${APP_ORIGIN}/index.html` : devServerUrl();
+  const target = useProduction() ? `${APP_ORIGIN}/index.html` : devServerUrl();
   await window.loadURL(target);
   return window;
+}
+
+function focusExistingWindow(): void {
+  const [window] = BrowserWindow.getAllWindows();
+  if (!window) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
 }
 
 function assertTrustedSender(event: IpcMainInvokeEvent): void {
@@ -158,7 +171,10 @@ function broadcast(channel: string, payload: unknown): void {
   }
 }
 
-function registerIpcHandlers(transport: DaemonTransport): void {
+function registerIpcHandlers(
+  transport: DaemonTransport,
+  supervisor: DaemonSupervisor | null,
+): void {
   ipcMain.handle(
     "orbit:rpc",
     async (event, cmd: unknown, args: unknown): Promise<unknown> => {
@@ -181,12 +197,54 @@ function registerIpcHandlers(transport: DaemonTransport): void {
     assertTrustedSender(event);
     return transport.getStatus();
   });
+
+  ipcMain.handle("orbit:backend-error", (event) => {
+    assertTrustedSender(event);
+    return supervisor?.getFailureReason() ?? null;
+  });
+
+  ipcMain.handle("orbit:backend-retry", async (event) => {
+    assertTrustedSender(event);
+    if (!supervisor) throw new Error("当前模式不支持重试后端");
+    await supervisor.retry();
+  });
+}
+
+function configureUserData(): void {
+  app.setName("Orbit");
+  if (app.isPackaged) return;
+  const configured = process.env.ORBIT_ELECTRON_USER_DATA?.trim();
+  const directory =
+    configured || path.join(app.getPath("appData"), "Orbit Electron Dev");
+  app.setPath("userData", directory);
+}
+
+function installQuitHandler(
+  transport: DaemonTransport,
+  supervisor: DaemonSupervisor | null,
+): void {
+  let quitting = false;
+  app.on("before-quit", (event) => {
+    if (quitting) return;
+    quitting = true;
+    event.preventDefault();
+    transport.stop();
+    const stop = supervisor ? supervisor.stop() : Promise.resolve();
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      app.quit();
+    };
+    setTimeout(finish, QUIT_TIMEOUT_MS);
+    void stop.then(finish, finish);
+  });
 }
 
 export async function startDesktop(
   dependencies: DesktopDependencies = {},
-): Promise<DesktopSession> {
-  app.setName("Orbit");
+): Promise<DesktopSession | null> {
+  configureUserData();
 
   protocol.registerSchemesAsPrivileged([
     {
@@ -200,32 +258,61 @@ export async function startDesktop(
     },
   ]);
 
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return null;
+  }
+  app.on("second-instance", () => focusExistingWindow());
+
   await app.whenReady();
   hardenSession();
   installProtocol();
-  if (!app.isPackaged) configureDevCsp();
+  if (!useProduction()) configureDevCsp();
 
-  const runtime = dependencies.runtime ?? createEnvironmentRuntime();
+  const supervisor =
+    dependencies.supervisor ??
+    (dependencies.runtime
+      ? null
+      : new DaemonSupervisor({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appPath: app.getAppPath(),
+          log: (message) => console.error(`[orbit-daemon] ${message}`),
+        }));
+  const runtime = dependencies.runtime ?? supervisor;
+  if (!runtime) throw new Error("缺少后端运行时");
+
   const transport = new DaemonTransport({ runtime });
   transport.onEvent((envelope: EventEnvelope) =>
     broadcast("orbit:event", envelope),
   );
   transport.onStatus((status) => broadcast("orbit:backend-status-changed", status));
-  registerIpcHandlers(transport);
+  registerIpcHandlers(transport, supervisor);
+
+  transport.start();
+  // Start the daemon concurrently with window creation so the renderer can
+  // show a startup/failure state instead of waiting for a blank process.
+  if (supervisor) {
+    void supervisor.start().catch((error) => {
+      console.error(
+        `[orbit-daemon] ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }
 
   await createWindow();
-  transport.start();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       void createWindow();
+    } else {
+      focusExistingWindow();
     }
   });
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();
   });
-  app.on("before-quit", () => transport.stop());
+  installQuitHandler(transport, supervisor);
 
-  return { transport, runtime };
+  return { transport, runtime, supervisor };
 }
-

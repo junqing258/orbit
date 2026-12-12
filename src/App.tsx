@@ -5,7 +5,8 @@ import { ChatPane } from "@/features/chat/ChatPane";
 import { RightPanel } from "@/features/diff/RightPanel";
 import { SettingsDialog } from "@/features/settings/SettingsDialog";
 import { Sidebar } from "@/features/workspace/Sidebar";
-import { ipc } from "@/lib/ipc/client";
+import { hasDesktopBridge, ipc } from "@/lib/ipc/client";
+import type { BackendStatus } from "@/lib/ipc/desktop-contract";
 import { cn } from "@/lib/utils";
 import { useBotStore } from "@/stores/botStore";
 import { useChatStore } from "@/stores/chatStore";
@@ -63,6 +64,43 @@ export function App() {
   const openSettingsTab = useUiStore((s) => s.openSettingsTab);
 
   const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(theme));
+  const [backendFailure, setBackendFailure] = useState<string | null>(null);
+  const [backendRetrying, setBackendRetrying] = useState(false);
+
+  // Electron shows a readable daemon failure and an explicit retry entry.
+  useEffect(() => {
+    if (!hasDesktopBridge()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const sync = async (status?: BackendStatus) => {
+      const current = status ?? (await ipc.getBackendStatus());
+      if (disposed) return;
+      if (current === "failed" || current === "disconnected") {
+        const reason = await ipc.getBackendError();
+        if (!disposed) {
+          setBackendFailure(
+            reason ??
+              (current === "failed"
+                ? "Orbit 后端启动失败"
+                : "Orbit 后端连接已断开"),
+          );
+        }
+      } else {
+        setBackendFailure(null);
+      }
+    };
+    void sync().catch(() => {});
+    void ipc.onBackendStatusChanged((status) => {
+      void sync(status).catch(() => {});
+    }).then((off) => {
+      if (disposed) off();
+      else unlisten = off;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   // Sync theme classes & system color-scheme listener (aligned with Nexo)
   useEffect(() => {
@@ -309,7 +347,26 @@ export function App() {
   );
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+    <div className="relative flex h-screen w-screen overflow-hidden bg-background text-foreground">
+      {backendFailure && (
+        <div
+          role="alert"
+          className="absolute left-1/2 top-3 z-50 flex max-w-[min(720px,90vw)] -translate-x-1/2 items-center gap-3 rounded-lg border border-destructive/30 bg-card px-4 py-2 text-xs text-card-foreground shadow-lg"
+        >
+          <span className="min-w-0 flex-1 break-words text-destructive">{backendFailure}</span>
+          <button
+            type="button"
+            className="shrink-0 rounded-md bg-ink px-2.5 py-1 text-xs font-medium text-white disabled:opacity-60"
+            disabled={backendRetrying}
+            onClick={() => {
+              setBackendRetrying(true);
+              void ipc.retryBackend().finally(() => setBackendRetrying(false));
+            }}
+          >
+            {backendRetrying ? "正在重试…" : "重试后端"}
+          </button>
+        </div>
+      )}
       <Sidebar />
       <div className="flex min-w-0 flex-1 overflow-hidden bg-surface-chat">
         <ChatPane

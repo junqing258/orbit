@@ -13,6 +13,10 @@ export interface DesktopTransport {
   onEvent(listener: (event: EventEnvelope) => void): () => void;
   getBackendStatus(): Promise<BackendStatus>;
   onBackendStatus(listener: (status: BackendStatus) => void): () => void;
+  /** Machine-readable failure reason while the backend is starting or failed. */
+  getBackendError?(): Promise<string | null>;
+  /** Explicit retry after a failed start or a second unexpected exit. */
+  retryBackend?(): Promise<void>;
 }
 
 export type FileActionName =

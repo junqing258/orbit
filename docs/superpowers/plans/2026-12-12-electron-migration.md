@@ -102,11 +102,11 @@ export interface DesktopTransport {
 
 **接口**　`DaemonSupervisor.start(): Promise<void>` 在就绪后完成，`stop(): Promise<void>` 幂等并等待所拥有子进程退出。外部模式只开关连接。
 
-- [ ] 用假子进程或临时 daemon 测试启动超时、就绪前退出、错误握手、重启换端口、同时退出和重启、启动双实例。Node 用例放在 `electron/daemon.test.ts` 并运行 `pnpm test:electron:unit`。桌面 E2E 独立配置 `testDir: "./e2e-desktop"`，新增 `test:e2e:electron`，用两个配置分别执行 `--list` 确认用例互斥。
-- [ ] 开发模式启动已构建的本地 daemon；发布模式从 `process.resourcesPath/orbit-daemon` 解析可执行文件。使用直接 spawn 与参数数组；每次自管启动生成随机令牌，通过 stdin 握手。发布版使用明确的配置，忽略开发后端 URL、令牌、端口和测试开关。自管开发启动前创建临时数据与凭据目录。开发外连需成对提供本地 URL 和令牌，手动外连的 daemon 由启动者负责隔离和签名。
-- [ ] 启动超时设为 15 秒，握手校验版本、协议和 loopback 地址。启动或运行失败时，窗口显示失败原因与重试入口。运行中异常退出允许自动重启一次；启动失败或再次退出时等待用户重试。显示数据锁冲突的具体原因。日志记录生命周期与退出状态，过滤凭据。
-- [ ] 由 `requestSingleInstanceLock()` 将第二实例请求交给现有窗口。macOS 关闭窗口时保持应用存活，Dock 激活恢复窗口。退出时停止接收新调用，取消重连、关闭连接及 stdin，等待最多 5 秒；必要时终止受管 daemon 的进程组并等待退出。验证 Codex 等子进程都在清理范围，若现有启动方式有脱离进程组的子进程，在 Rust 运行时补齐回收。验证 main 崩溃时 EOF 触发 daemon 清理。
-- [ ] 落实下面的桌面 E2E 契约，测试走正式 preload、IPC 和 supervisor，测试控制入口放在独立的 main 测试构建。
+- [x] 用假子进程或临时 daemon 测试启动超时、就绪前退出、错误握手、重启换端口、同时退出和重启、启动双实例。Node 用例放在 `electron/daemon.test.ts` 并运行 `pnpm test:electron:unit`。桌面 E2E 独立配置 `testDir: "./e2e-desktop"`，新增 `test:e2e:electron`，用两个配置分别执行 `--list` 确认用例互斥。
+- [x] 开发模式启动已构建的本地 daemon；发布模式从 `process.resourcesPath/orbit-daemon` 解析可执行文件。使用直接 spawn 与参数数组；每次自管启动生成随机令牌，通过 stdin 握手。发布版使用明确的配置，忽略开发后端 URL、令牌、端口和测试开关。自管开发启动前创建临时数据与凭据目录。开发外连需成对提供本地 URL 和令牌，手动外连的 daemon 由启动者负责隔离和签名。
+- [x] 启动超时设为 15 秒，握手校验版本、协议和 loopback 地址。启动或运行失败时，窗口显示失败原因与重试入口。运行中异常退出允许自动重启一次；启动失败或再次退出时等待用户重试。显示数据锁冲突的具体原因。日志记录生命周期与退出状态，过滤凭据。
+- [x] 由 `requestSingleInstanceLock()` 将第二实例请求交给现有窗口。macOS 关闭窗口时保持应用存活，Dock 激活恢复窗口。退出时停止接收新调用，取消重连、关闭连接及 stdin，等待最多 5 秒；必要时终止受管 daemon 的进程组并等待退出。验证 Codex 等子进程都在清理范围，若现有启动方式有脱离进程组的子进程，在 Rust 运行时补齐回收。验证 main 崩溃时 EOF 触发 daemon 清理。
+- [x] 落实下面的桌面 E2E 契约，测试走正式 preload、IPC 和 supervisor，测试控制入口放在独立的 main 测试构建。
 - [ ] 执行 `pnpm test:e2e:electron`。冒烟覆盖启动、历史列表、流式对话、中断与审批、杀掉 daemon 后重连、退出后二次启动；用 mock Codex 做可重复断言，再手动跑一次实际 Codex 会话。单独提交。
 
 ### Electron E2E 契约

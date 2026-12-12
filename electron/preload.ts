@@ -27,6 +27,9 @@ const transport: DesktopTransport = {
       ipcRenderer.removeListener("orbit:backend-status-changed", handler);
     };
   },
+  getBackendError: () =>
+    ipcRenderer.invoke("orbit:backend-error") as Promise<string | null>,
+  retryBackend: () => ipcRenderer.invoke("orbit:backend-retry") as Promise<void>,
 };
 
 contextBridge.exposeInMainWorld("orbitDesktopTransport", transport);

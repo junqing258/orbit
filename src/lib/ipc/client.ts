@@ -528,6 +528,23 @@ export const ipc = {
   botBindingsList: () => call<BotSessionBinding[]>("bot_bindings_list"),
 
   onBackendRecovered,
+  getBackendStatus: async (): Promise<BackendStatus> => {
+    const bridge = getDesktopTransport();
+    if (bridge) return bridge.getBackendStatus();
+    return daemonConnection() ? "ready" : "failed";
+  },
+  getBackendError: async (): Promise<string | null> => {
+    const bridge = getDesktopTransport();
+    return bridge?.getBackendError?.() ?? null;
+  },
+  retryBackend: async (): Promise<void> => {
+    await getDesktopTransport()?.retryBackend?.();
+  },
+  onBackendStatusChanged: (cb: (status: BackendStatus) => void): Promise<UnlistenFn> => {
+    const bridge = getDesktopTransport();
+    if (!bridge) return Promise.resolve(() => {});
+    return Promise.resolve(bridge.onBackendStatus(cb));
+  },
   onSessionTitleUpdated: (cb: (payload: SessionTitleUpdate) => void) =>
     onEvent<SessionTitleUpdate>("session:title_updated", cb),
   onStreamBatch: (cb: (batch: StreamDelta[]) => void) =>

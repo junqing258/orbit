@@ -29,3 +29,6 @@ test-results/
 # Electron build output
 dist-electron/
 out/
+
+# Electron test build
+e2e-dist/
