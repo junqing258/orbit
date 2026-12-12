@@ -155,6 +155,15 @@ impl AppState {
         events: Arc<dyn EventSink>,
         db_path: PathBuf,
     ) -> orbit_core::Result<Self> {
+        Self::initialize_with_db_path_and_credentials(events, db_path, CredentialStore::new())
+    }
+
+    /// 使用显式凭据存储初始化（桌面开发实例用本地 fallback 文件，禁用系统 Keychain）。
+    pub fn initialize_with_db_path_and_credentials(
+        events: Arc<dyn EventSink>,
+        db_path: PathBuf,
+        credentials: CredentialStore,
+    ) -> orbit_core::Result<Self> {
         let db = OrbitDb::open(db_path)?;
         // 新启动的应用进程不持有任何先前的运行时或活跃任务引用。
         db.recover_inactive_sessions(None)?;
@@ -169,7 +178,7 @@ impl AppState {
             db,
             events,
             home_dir: dirs::home_dir().unwrap_or_else(std::env::temp_dir),
-            credentials: CredentialStore::new(),
+            credentials,
             runtime_pool: RuntimePool::new(),
             codex_adapter: Arc::new(CodexAppServerAdapter::new()),
             ccswitch_status: Arc::new(RwLock::new(initial_cc.status)),

@@ -15,7 +15,6 @@ const SERVICE_NAME: &str = "com.orbit.desktop";
 pub struct CredentialStore {
     // Shared by clones; hold this lock across storage access to coalesce concurrent reads.
     cache: Arc<Mutex<HashMap<String, Option<String>>>>,
-    #[cfg(test)]
     fallback_only: bool,
     fallback_path: Option<PathBuf>,
     fallback_lock: Arc<Mutex<()>>,
@@ -41,14 +40,15 @@ impl CredentialStore {
             dirs::data_local_dir().map(|base| base.join("Orbit").join(".credentials.json"));
         Self {
             cache: Arc::new(Mutex::new(HashMap::new())),
-            #[cfg(test)]
             fallback_only: false,
             fallback_path,
             fallback_lock: Arc::new(Mutex::new(())),
         }
     }
 
-    #[cfg(test)]
+    /// Credential store restricted to the given local fallback file. Used by
+    /// isolated desktop development instances so they never touch the user's
+    /// system Keychain.
     pub fn with_fallback_only(path: PathBuf) -> Self {
         Self {
             cache: Arc::new(Mutex::new(HashMap::new())),
@@ -67,7 +67,6 @@ impl CredentialStore {
     }
 
     fn keyring_entry(&self, credential_ref: &str) -> Option<keyring::Entry> {
-        #[cfg(test)]
         if self.fallback_only {
             return None;
         }

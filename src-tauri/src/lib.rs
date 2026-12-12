@@ -32,6 +32,8 @@ fn start_embedded_daemon() -> Result<DaemonHandle, String> {
         allowed_origins,
         data_dir: None,
         test_api: false,
+        desktop_sidecar: false,
+        fallback_credentials: false,
     }))
 }
 

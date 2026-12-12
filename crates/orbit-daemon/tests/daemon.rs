@@ -20,6 +20,8 @@ async fn start(data_dir: &TempDir) -> DaemonHandle {
         allowed_origins: vec![ORIGIN_URL.into()],
         data_dir: Some(data_dir.path().to_path_buf()),
         test_api: true,
+        desktop_sidecar: false,
+        fallback_credentials: false,
     })
     .await
     .unwrap()
@@ -259,6 +261,8 @@ async fn file_copy_and_data_directory_lock_work_over_real_rpc() {
         allowed_origins: vec![],
         data_dir: Some(data_dir.path().to_path_buf()),
         test_api: true,
+        desktop_sidecar: false,
+        fallback_credentials: false,
     })
     .await;
     assert!(second.err().unwrap().contains("另一个 Orbit 后端"));

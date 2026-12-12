@@ -34,8 +34,7 @@ Electron 45 的实际下限高于现有 Tauri 包的 macOS 11 基线。发布前
 |---|---|---|
 | `pnpm typecheck` | 通过 | |
 | `pnpm test` | 通过，22 个文件 / 157 个用例 | |
-| `pnpm test:rust` | 失败 1 项 | `orbit-daemon --test daemon` 的 `standalone_binary_rejects_a_second_instance_and_exits_gracefully`；子进程 stdout 中 tracing 启动日志先于 `orbit-daemon listening on` 输出，属于既有竞态，令牌与锁逻辑本身正常 |
+| `pnpm test:rust` | 失败 1 项（任务 2 已修复） | `orbit-daemon --test daemon` 的 `standalone_binary_rejects_a_second_instance_and_exits_gracefully`；子进程 stdout 中 tracing 启动日志先于 `orbit-daemon listening on` 输出。任务 2 将 daemon 日志统一写入 stderr 后恢复通过 |
 | `pnpm test:e2e` | 30 通过 / 2 失败 | `composer-commands`（切换模型性能提醒）与 `conversation`（审批权限/供应商模型选择）；与工作区未提交的 provider model 刷新改动相关的既有失败，Electron 改动不触及这些路径 |
 
-后续任务不得把上述既有失败计入回归；任务 2 的 stdout 握手会顺带修正 daemon
-ready 行的输出顺序。
+后续任务不得把上述既有失败计入回归；daemon 的 ready 行输出顺序已在任务 2 中修正。

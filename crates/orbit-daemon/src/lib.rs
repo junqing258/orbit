@@ -45,6 +45,12 @@ pub struct DaemonConfig {
     /// 仅 E2E 使用：开启 `/test/*` 辅助接口（注入展示用事件、记录 RPC 调用、写入种子数据）。
     /// 生产环境的桌面壳和 `orbit-daemon` 都不会开启它。
     pub test_api: bool,
+    /// 桌面壳通过 stdin 握手并持有子进程生命周期的启动模式。
+    /// 该模式固定监听随机端口、接受空 Origin 白名单且不开启测试路由。
+    pub desktop_sidecar: bool,
+    /// 仅桌面开发实例：凭据只写入数据目录下的 fallback 文件，禁用系统 Keychain。
+    /// 发布版二进制会拒绝该选项。
+    pub fallback_credentials: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -174,6 +180,18 @@ pub struct DaemonHandle {
 
 impl DaemonHandle {
     pub async fn start(config: DaemonConfig) -> Result<Self, String> {
+        if config.desktop_sidecar {
+            if config.port != 0 {
+                return Err("桌面模式必须使用随机端口".into());
+            }
+            if config.token.trim().is_empty() {
+                return Err("桌面模式缺少启动令牌".into());
+            }
+        }
+        if config.fallback_credentials && !config.desktop_sidecar {
+            return Err("临时凭据存储只用于桌面开发模式".into());
+        }
+
         let (data_dir, db_path) = match config.data_dir {
             Some(directory) => {
                 let db_path = directory.join("orbit.db");
@@ -190,6 +208,14 @@ impl DaemonHandle {
         };
         let data_lock = DataDirLock::acquire(&data_dir)?;
 
+        let credentials = if config.fallback_credentials {
+            Some(orbit_storage::CredentialStore::with_fallback_only(
+                data_dir.join(".credentials.json"),
+            ))
+        } else {
+            None
+        };
+
         let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), config.port);
         let listener = TcpListener::bind(address)
             .await
@@ -205,24 +231,41 @@ impl DaemonHandle {
         };
 
         let events = DaemonEvents::new(512);
-        let state = Arc::new(
-            AppState::initialize_with_db_path(Arc::new(events.clone()), db_path)
-                .map_err(|error| format!("初始化 Orbit 状态失败: {error}"))?,
-        );
+        let state = Arc::new(match credentials {
+            Some(credentials) => AppState::initialize_with_db_path_and_credentials(
+                Arc::new(events.clone()),
+                db_path,
+                credentials,
+            ),
+            None => AppState::initialize_with_db_path(Arc::new(events.clone()), db_path),
+        }
+        .map_err(|error| format!("初始化 Orbit 状态失败: {error}"))?);
         start_background_services(state.clone()).await;
 
-        let mut allowed_origins = HashSet::from([
-            "tauri://localhost".to_string(),
-            "http://tauri.localhost".to_string(),
-            "https://tauri.localhost".to_string(),
-        ]);
-        allowed_origins.extend(
-            config
-                .allowed_origins
-                .into_iter()
-                .map(|origin| origin.trim().trim_end_matches('/').to_string())
-                .filter(|origin| !origin.is_empty()),
-        );
+        let mut allowed_origins = if config.desktop_sidecar {
+            // Electron main 是唯一的客户端，页面不会直接连接 daemon。
+            HashSet::new()
+        } else {
+            HashSet::from([
+                "tauri://localhost".to_string(),
+                "http://tauri.localhost".to_string(),
+                "https://tauri.localhost".to_string(),
+            ])
+        };
+        if !config.desktop_sidecar {
+            allowed_origins.extend(
+                config
+                    .allowed_origins
+                    .into_iter()
+                    .map(|origin| origin.trim().trim_end_matches('/').to_string())
+                    .filter(|origin| !origin.is_empty()),
+            );
+        }
+        let test_api = if config.desktop_sidecar {
+            None
+        } else {
+            config.test_api.then(TestApi::default)
+        };
 
         let (shutdown_request, shutdown_rx) = oneshot::channel();
         let (shutdown_events, shutdown_rx_events) = watch::channel(false);
@@ -233,7 +276,7 @@ impl DaemonHandle {
             port,
             allowed_origins: Arc::new(allowed_origins),
             shutdown: shutdown_rx_events,
-            test_api: config.test_api.then(TestApi::default),
+            test_api,
         };
         let mut router = Router::new()
             .route("/rpc", post(rpc).options(preflight))

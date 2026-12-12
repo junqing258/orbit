@@ -47,10 +47,10 @@
 
 ## 任务 1 · 建立基线和 Electron 构建入口
 
-- [ ] 记录目标架构、当前 Tauri 版本、macOS 基线和五个已有改动涉及的文件。运行 `pnpm typecheck`、`pnpm test`、`pnpm test:rust`、`pnpm test:e2e`，归档结果并标记既有失败。
-- [ ] 固定 Electron/Forge 版本。保持现有 React/Vite 构建命令，新增 `electron:dev` 与 `electron:typecheck`。Main、preload 的产物输出到独立目录，preload 输出为可被沙箱加载的单个 CommonJS 文件。
-- [ ] 创建窗口并加载专用的 Vite 开发模式。禁用 Electron 模式下的 `daemonBootstrap()`，使 renderer 读不到部署 daemon 凭据。浏览器模式及 Tauri 过渡入口继续使用现有连接方式。
-- [ ] 配置 `BrowserWindow` 为 1360×860、最小 960×640，启用 `contextIsolation`、`sandbox`、`webSecurity`，关闭 Node 集成。发布构建通过受限自定义协议服务 Vite 静态资源，校验资源路径位于产物目录，配置 CSP，阻止非应用页面导航和新窗口。将开发 HMR 策略限制在开发模式。 [Electron 安全指南](https://www.electronjs.org/docs/latest/tutorial/security/)
+- [x] 记录目标架构、当前 Tauri 版本、macOS 基线和五个已有改动涉及的文件。运行 `pnpm typecheck`、`pnpm test`、`pnpm test:rust`、`pnpm test:e2e`，归档结果并标记既有失败。
+- [x] 固定 Electron/Forge 版本。保持现有 React/Vite 构建命令，新增 `electron:dev` 与 `electron:typecheck`。Main、preload 的产物输出到独立目录，preload 输出为可被沙箱加载的单个 CommonJS 文件。
+- [x] 创建窗口并加载专用的 Vite 开发模式。禁用 Electron 模式下的 `daemonBootstrap()`，使 renderer 读不到部署 daemon 凭据。浏览器模式及 Tauri 过渡入口继续使用现有连接方式。
+- [x] 配置 `BrowserWindow` 为 1360×860、最小 960×640，启用 `contextIsolation`、`sandbox`、`webSecurity`，关闭 Node 集成。发布构建通过受限自定义协议服务 Vite 静态资源，校验资源路径位于产物目录，配置 CSP，阻止非应用页面导航和新窗口。将开发 HMR 策略限制在开发模式。 [Electron 安全指南](https://www.electronjs.org/docs/latest/tutorial/security/)
 - [ ] 在 `app.ready` 前注册 `app://orbit` 为 `standard: true, secure: true`，保留 CSP 检查。协议仅接受 `app://orbit` 的 GET/HEAD 和构建目录内资源。发布 CSP 通过响应头下发，基线如下；开发 HMR 另用仅允许本地 Vite HTTP/WS 来源的策略。将主题初始化移到同源外部脚本，保持首次绘制前执行。 [Electron protocol API](https://www.electronjs.org/docs/latest/api/protocol)
 
   ```text
@@ -62,18 +62,18 @@
   ```
 
   用发布构建验证首次主题、Inter、Popover 定位、Bot 二维码、Markdown HTTPS 图片、Mermaid 和剪贴板。如果 Mermaid 注入的 SVG 样式被拦截，将样式纳入本地资源，或将例外限定到所用样式指令并记录原因。保留 `script-src 'self'`。验证剪贴板处于安全上下文且可通过用户操作复制。
-- [ ] 新建 Node 环境的 `vitest.electron.config.ts`，显式包含 `electron/**/*.test.ts`。新增 `test:electron:unit`，将它加入 `test:all`；`electron:typecheck` 同时检查 main、preload 和测试源码。用一个可发现的最小测试验证 Node 项目接线。Renderer 测试继续由现有 `pnpm test` 运行。
-- [ ] 验证 `pnpm electron:typecheck`、`pnpm build` 和 `pnpm electron:dev`。检查窗口渲染、HMR、沙箱与 preload 加载。在浏览器模式确认原 daemon bootstrap 生效。单独提交脚手架。
+- [x] 新建 Node 环境的 `vitest.electron.config.ts`，显式包含 `electron/**/*.test.ts`。新增 `test:electron:unit`，将它加入 `test:all`；`electron:typecheck` 同时检查 main、preload 和测试源码。用一个可发现的最小测试验证 Node 项目接线。Renderer 测试继续由现有 `pnpm test` 运行。
+- [x] 验证 `pnpm electron:typecheck`、`pnpm build` 和 `pnpm electron:dev`。检查窗口渲染、HMR、沙箱与 preload 加载。在浏览器模式确认原 daemon bootstrap 生效。单独提交脚手架。
 
 ## 任务 2 · 为打包 daemon 增加桌面进程协议
 
 **接口**　`orbit-daemon --desktop-sidecar` 从 stdin 读取一行 `{"version":1,"token":"…"}`。成功绑定后 stdout 输出一行 `{"type":"ready","version":1,"url":"http://127.0.0.1:<port>"}` 并刷新。Main 持续持有 stdin；EOF 表示父进程退出或请求关闭。
 
-- [ ] 在 `desktop_process.rs` 加入 `desktop_sidecar_ready_and_parent_eof`、`desktop_sidecar_rejects_invalid_bootstrap`、`desktop_sidecar_reports_data_lock_conflict`。使用临时目录和真实子进程。断言就绪协议、RPC 鉴权、错误非零退出、关闭 stdin 后可再次使用同一目录。
-- [ ] 运行 `cargo test -p orbit-daemon --test desktop_process`，确认新增用例因缺少桌面模式而失败。
-- [ ] 在 `main.rs` 实现模式分支，限制启动帧大小、校验版本和令牌，固定端口为 0、关闭测试路由、使用空 Origin 白名单。发布版沿用默认数据目录。为桌面开发入口增加显式的临时凭据存储配置，随临时数据库目录传到 AppState，从而将 fallback 文件放进该目录并禁用该实例的系统 Keychain。当前 fallback 路径独立于 `--data-dir`，验证只读取和写入沙盒凭据文件。发布进程固定禁用此开发选项。桌面模式日志走 stderr，令牌不进入 argv、stdout 或日志。普通 CLI 保留原环境变量、参数和输出。
+- [x] 在 `desktop_process.rs` 加入 `desktop_sidecar_ready_and_parent_eof`、`desktop_sidecar_rejects_invalid_bootstrap`、`desktop_sidecar_reports_data_lock_conflict`。使用临时目录和真实子进程。断言就绪协议、RPC 鉴权、错误非零退出、关闭 stdin 后可再次使用同一目录。
+- [x] 运行 `cargo test -p orbit-daemon --test desktop_process`，确认新增用例因缺少桌面模式而失败。
+- [x] 在 `main.rs` 实现模式分支，限制启动帧大小、校验版本和令牌，固定端口为 0、关闭测试路由、使用空 Origin 白名单。发布版沿用默认数据目录。为桌面开发入口增加显式的临时凭据存储配置，随临时数据库目录传到 AppState，从而将 fallback 文件放进该目录并禁用该实例的系统 Keychain。当前 fallback 路径独立于 `--data-dir`，验证只读取和写入沙盒凭据文件。发布进程固定禁用此开发选项。桌面模式日志走 stderr，令牌不进入 argv、stdout 或日志。普通 CLI 保留原环境变量、参数和输出。
 - [ ] 将 EOF 与 SIGTERM/SIGINT 汇入现有 `DaemonHandle::shutdown()`。在宣布就绪前安装退出监听。补测正在执行任务时关机，确认运行时、静态服务及 Bot 正常停止。
-- [ ] 执行 `cargo test -p orbit-daemon` 和 `pnpm test:integration`，验证桌面模式和原 CLI，用独立提交交付。
+- [x] 执行 `cargo test -p orbit-daemon` 和 `pnpm test:integration`，验证桌面模式和原 CLI，用独立提交交付。
 
 ## 任务 3 · 迁移 RPC 和事件传输
 
