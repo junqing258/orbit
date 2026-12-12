@@ -33,3 +33,25 @@ test("只重启 orbit-daemon 时窗口保留页面状态并自动恢复事件流
   await expect(page.getByText("重启前的回复", { exact: true })).toBeVisible();
   await expect(page.getByText("重启后的回复", { exact: true })).toBeVisible();
 });
+
+test("页面首次打开时后端不可用，恢复后自动加载项目并允许添加", async ({ page, daemon }) => {
+  const workspace = await daemon.seedWorkspace("已有项目");
+  await daemon.seedSession(workspace.id, "保留的会话");
+  let offline = true;
+  await page.route(`${daemon.url}/rpc`, route => offline ? route.abort("connectionrefused") : route.continue());
+  await page.routeWebSocket(`${daemon.url.replace(/^http/, "ws")}/events`, socket => {
+    if (offline) socket.close();
+    else socket.connectToServer();
+  });
+  await page.goto("/");
+  await expect(page.getByText("保留的会话").first()).not.toBeVisible();
+  offline = false;
+  await expect(page.getByText("保留的会话").first()).toBeVisible({ timeout: 15_000 });
+
+  const directory = daemon.makeDirectory("恢复后添加的项目");
+  await page.evaluate(directory => {
+    window.__ORBIT_TEST_PICK__ = { directory };
+  }, directory);
+  await page.getByRole("button", { name: "添加本地项目", exact: true }).click();
+  await expect(page.getByRole("button", { name: "恢复后添加的项目", exact: true })).toBeVisible();
+});

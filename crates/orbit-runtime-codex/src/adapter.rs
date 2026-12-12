@@ -51,20 +51,40 @@ fn has_provider_override(spec: &RuntimeSpawnSpec) -> bool {
 }
 
 fn provider_config(spec: &RuntimeSpawnSpec) -> Value {
+    let base_url = spec.base_url.as_deref().unwrap_or_default().trim();
+    let has_key = spec.api_key.as_deref().is_some_and(|key| !key.trim().is_empty());
+    let official = url::Url::parse(base_url).ok().is_some_and(|url| {
+        url.scheme() == "https" && url.host_str() == Some("api.openai.com")
+            && url.port_or_known_default() == Some(443)
+            && matches!(url.path().trim_end_matches('/'), "" | "/v1")
+    });
+    let managed_auth = official && !has_key;
     let mut config = json!({
         "name": "Orbit",
-        "base_url": spec.base_url.as_deref().unwrap_or_default().trim(),
         "wire_api": "responses",
-        "requires_openai_auth": false,
+        "requires_openai_auth": managed_auth,
     });
-    if spec
-        .api_key
-        .as_deref()
-        .is_some_and(|key| !key.trim().is_empty())
-    {
+    // Let Codex choose the endpoint for its saved login (ChatGPT or API key).
+    // Pinning api.openai.com would send ChatGPT credentials to the API endpoint.
+    if !managed_auth {
+        config["base_url"] = json!(base_url);
+    }
+    if has_key {
         config["env_key"] = json!(ORBIT_API_KEY_ENV);
     }
     config
+}
+
+fn turn_sandbox_policy(mode: &str, writable_roots: &[String]) -> Result<Value> {
+    match mode {
+        "read-only" => Ok(json!({ "type": "readOnly", "networkAccess": false })),
+        "workspace-write" => Ok(json!({
+            "type": "workspaceWrite", "writableRoots": writable_roots,
+            "networkAccess": false, "excludeTmpdirEnvVar": false, "excludeSlashTmp": false,
+        })),
+        "danger-full-access" => Ok(json!({ "type": "dangerFullAccess" })),
+        _ => Err(OrbitError::Protocol(format!("unsupported sandbox mode: {mode}"))),
+    }
 }
 
 fn omit_null_config_fields(value: &Value) -> Value {
@@ -99,6 +119,45 @@ fn has_reasoning_text(value: &Value) -> bool {
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    fn routing_spec(url: &str, key: Option<&str>) -> RuntimeSpawnSpec {
+        RuntimeSpawnSpec {
+            runtime_id: "test".into(), agent_type: AgentType::Codex,
+            provider_id: "selected".into(), config_version: "test".into(),
+            executable_path: "codex".into(), base_url: Some(url.into()),
+            api_key: key.map(String::from), env_overrides: HashMap::new(), models: vec![],
+        }
+    }
+
+    #[test]
+    fn official_login_and_explicit_keys_use_their_own_auth_routes() {
+        let config = provider_config(&routing_spec("https://api.openai.com/v1/", None));
+        assert_eq!(config["requires_openai_auth"], true);
+        assert!(config.get("base_url").is_none());
+        assert!(config.get("env_key").is_none());
+        let config = provider_config(&routing_spec("https://api.openai.com/v1", Some("sk-test")));
+        assert_eq!(config["requires_openai_auth"], false);
+        assert_eq!(config["env_key"], ORBIT_API_KEY_ENV);
+        assert_eq!(config["base_url"], "https://api.openai.com/v1");
+        for url in ["https://relay.example/v1", "https://api.openai.com.example/v1", "https://api.openai.com/proxy"] {
+            let config = provider_config(&routing_spec(url, None));
+            assert_eq!(config["requires_openai_auth"], false);
+            assert_eq!(config["base_url"], url);
+        }
+    }
+
+    #[test]
+    fn every_sandbox_selection_overrides_the_previous_turn() {
+        assert_eq!(turn_sandbox_policy("read-only", &[]).unwrap(), json!({"type": "readOnly", "networkAccess": false}));
+        assert_eq!(turn_sandbox_policy("danger-full-access", &[]).unwrap(), json!({"type": "dangerFullAccess"}));
+        for roots in [vec![], vec!["/tmp/orbit".into()]] {
+            let policy = turn_sandbox_policy("workspace-write", &roots).unwrap();
+            assert_eq!(policy["type"], "workspaceWrite");
+            assert_eq!(policy["writableRoots"], json!(roots));
+            assert_eq!(policy["networkAccess"], false);
+        }
+        assert!(turn_sandbox_policy("unknown", &[]).is_err());
+    }
 
     #[test]
     fn writer_recovery_only_matches_the_specific_protocol_conflict() {
@@ -390,6 +449,9 @@ impl AgentAdapter for CodexAppServerAdapter {
         }
 
         if has_provider_override(&spec) {
+            if provider_config(&spec)["requires_openai_auth"] == true {
+                cmd.env_remove("OPENAI_BASE_URL");
+            }
             // OPENAI_BASE_URL only affects Codex's built-in OpenAI provider. A user's
             // custom model_provider (or a saved thread) otherwise keeps its own URL.
             // Use process-local CLI overrides without modifying the user's config.
@@ -888,11 +950,8 @@ impl AgentAdapter for CodexAppServerAdapter {
         if let Some(policy) = req.approval_policy.as_deref() {
             turn_params["approvalPolicy"] = json!(policy);
         }
-        if req.sandbox_mode.as_deref() == Some("workspace-write") && !req.writable_roots.is_empty() {
-            turn_params["sandboxPolicy"] = json!({
-                "type": "workspaceWrite",
-                "writableRoots": req.writable_roots,
-            });
+        if let Some(mode) = req.sandbox_mode.as_deref() {
+            turn_params["sandboxPolicy"] = turn_sandbox_policy(mode, &req.writable_roots)?;
         }
         let resp = self
             .rpc_call(&rt, "turn/start", turn_params)

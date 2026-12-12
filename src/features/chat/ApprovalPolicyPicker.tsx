@@ -30,7 +30,7 @@ const APPROVAL_OPTIONS: Array<{
   {
     value: "never",
     label: "自动放行",
-    desc: "不弹出审批确认，自动执行操作（谨慎开启）",
+    desc: "不弹出审批确认，操作仍受下方沙箱权限限制",
     icon: ShieldOff,
   },
 ];
@@ -145,6 +145,10 @@ export function ApprovalPolicyPicker({
             })}
           </div>
         </div>
+
+        <p className="px-2 text-[11px] leading-relaxed text-steel">
+          修改从下一轮请求生效，当前执行中的任务保持原权限。
+        </p>
 
         <div className="space-y-1.5 border-t border-hairline pt-2">
           <div className="px-2 py-1 text-[11px] font-medium text-steel">

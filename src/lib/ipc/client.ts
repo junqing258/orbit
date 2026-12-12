@@ -98,7 +98,6 @@ const recoveryListeners = new Set<RecoveryCallback>();
 let eventSocket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectDelay = 200;
-let everConnected = false;
 let lastSequence = 0;
 
 function hasEventConsumers(): boolean {
@@ -154,11 +153,10 @@ function connectEventStream() {
     const event = envelope.event;
     const sequence = typeof envelope.seq === "number" ? envelope.seq : lastSequence;
     if (event === "stream:ready") {
-      const reconnected = everConnected;
-      everConnected = true;
       reconnectDelay = 200;
       lastSequence = sequence;
-      if (reconnected) notifyRecovery();
+      // The first successful connection may follow failed initial HTTP loads.
+      notifyRecovery();
       return;
     }
     if (event === "stream:lagged") {
@@ -193,7 +191,6 @@ function stopEventStreamIfUnused() {
   }
   eventSocket?.close();
   eventSocket = null;
-  everConnected = false;
   lastSequence = 0;
   reconnectDelay = 200;
 }

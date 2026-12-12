@@ -179,8 +179,14 @@ env_key = "OPENAI_API_KEY"
                     prompt: format!("Reply hello for {id}"),
                     model: Some("deepseek-flash".into()),
                     reasoning_effort: None,
-                    approval_policy: None,
-                    sandbox_mode: None,
+                    approval_policy: Some(if id == "selected-a" { "untrusted" } else { "never" }.into()),
+                    // Exercise permission changes on both fresh and resumed threads,
+                    // including workspace-write without additional writable roots.
+                    sandbox_mode: Some(match id {
+                        "selected-a" => "read-only",
+                        "selected-b" => "workspace-write",
+                        _ => "danger-full-access",
+                    }.into()),
                     writable_roots: Vec::new(),
                     attachments: Vec::new(),
                 },

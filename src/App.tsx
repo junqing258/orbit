@@ -82,7 +82,8 @@ export function App() {
 
   // Initial hydration + Tauri event subscriptions
   useEffect(() => {
-    void loadWorkspaces();
+    const workspaceLoadError = "无法加载项目，请检查 Orbit 后端服务是否已启动。";
+    void loadWorkspaces().catch(() => setError(workspaceLoadError));
     void loadProviders();
     void loadSettings();
     void refreshStaticPreview();
@@ -97,6 +98,7 @@ export function App() {
       if (recovering) return;
       recovering = true;
       try {
+        await Promise.all([loadWorkspaces(), loadProviders(), loadSettings()]);
         const workspaceId = useWorkspaceStore.getState().activeWorkspaceId;
         const sessionId = useSessionStore.getState().activeSessionId;
         const tasks: Promise<unknown>[] = [
@@ -107,6 +109,7 @@ export function App() {
         }
         if (sessionId) tasks.push(recoverSessionMessages(sessionId));
         await Promise.all(tasks);
+        if (useChatStore.getState().errorBanner === workspaceLoadError) setError(null);
       } catch (error) {
         console.error("Orbit 后端重连后的状态恢复失败", error);
         setError("后端已重连，但状态恢复失败，请刷新页面后重试");
