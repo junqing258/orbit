@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type { AppSettings, StaticServerSettings } from "@/lib/ipc/types";
 
 export const DEFAULT_STATIC_SERVER_SETTINGS: StaticServerSettings = {
@@ -35,7 +35,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   loaded: false,
 
   loadSettings: async () => {
-    if (!isTauriRuntime()) {
+    if (!hasDaemonRuntime()) {
       set({ loaded: true });
       return;
     }
@@ -50,7 +50,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   updateSettings: async (patch) => {
     const next: AppSettings = { ...get().settings, ...patch };
     set({ settings: next });
-    if (!isTauriRuntime()) {
+    if (!hasDaemonRuntime()) {
       return next;
     }
     const saved = await ipc.settingsUpdate(next);

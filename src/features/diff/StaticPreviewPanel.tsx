@@ -8,11 +8,10 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { hasNativeDesktop, ipc } from "@/lib/ipc/client";
 import { useStaticServerStore } from "@/stores/staticServerStore";
 import { useUiStore } from "@/stores/uiStore";
 
@@ -60,8 +59,8 @@ export function StaticPreviewPanel() {
   const openExternal = async (url: string) => {
     try {
       setActionError(null);
-      if (isTauriRuntime()) {
-        await openUrl(url);
+      if (hasNativeDesktop()) {
+        await ipc.openExternal(url);
       } else {
         window.open(url, "_blank", "noopener,noreferrer");
       }
@@ -71,7 +70,7 @@ export function StaticPreviewPanel() {
   };
 
   const revealPath = async (fullPath: string) => {
-    if (!isTauriRuntime()) return;
+    if (!hasNativeDesktop()) return;
     try {
       setActionError(null);
       await ipc.fileAction(fullPath, null, "reveal");

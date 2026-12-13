@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type { Session, SessionStatus, SessionTitleUpdate } from "@/lib/ipc/types";
 
 interface SessionState {
@@ -13,7 +14,7 @@ interface SessionState {
     opts?: { preserveActive?: boolean },
   ) => Promise<void>;
   createSession: (
-    workspaceId: string,
+    workspaceId: string | null,
     opts?: { providerId?: string | null; model?: string | null },
   ) => Promise<Session>;
   forkSession: (sessionId: string, messageId: string) => Promise<Session>;
@@ -43,7 +44,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   }),
 
   loadSessions: async (workspaceId, opts) => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     const preserveActive = opts?.preserveActive ?? false;
     const sessions = await ipc.sessionList(workspaceId, true);
     set((state) => {
@@ -73,16 +74,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       providerId: opts?.providerId,
       model: opts?.model,
     });
-    if (isTauriRuntime()) {
+    if (!workspaceId) {
+      await useWorkspaceStore.getState().loadWorkspaces();
+      useWorkspaceStore.getState().selectWorkspace(created.workspaceId);
+    }
+    workspaceId = created.workspaceId;
+    if (hasDaemonRuntime()) {
       await get().loadSessions(workspaceId);
     } else {
       set((state) => {
-        const existing = state.sessionsByWorkspace[workspaceId] ?? [];
+        const existing = state.sessionsByWorkspace[created.workspaceId] ?? [];
         if (existing.some((s) => s.id === created.id)) return state;
         return {
           sessionsByWorkspace: {
             ...state.sessionsByWorkspace,
-            [workspaceId]: [created, ...existing],
+            [created.workspaceId]: [created, ...existing],
           },
         };
       });

@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useId,
   useRef,
   useState,
   type MouseEvent,
@@ -10,6 +11,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Bot,
+  CircleAlert,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -109,8 +111,13 @@ const WorkspaceRow = memo(function WorkspaceRow({
   return (
     <div className={cn(!isFirst && "pt-2")}>
       <div
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setMenuOpen(true);
+        }}
         className={cn(
-          "group flex h-8 w-full items-center gap-0.5 rounded-xl pr-1 transition-colors duration-150",
+          "group flex h-8 w-full items-center gap-0.5 rounded-lg pr-1 transition-colors duration-150",
           menuOpen
             ? "bg-canvas/75 text-ink"
             : isActiveWorkspace
@@ -123,7 +130,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
           onClick={() => onToggleCollapse(workspace.id)}
           aria-expanded={!collapsed}
           title={workspace.rootPath}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl py-1.5 pl-2.5 pr-1 text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2.5 pr-1 text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
           {collapsed ? (
             <Folder
@@ -198,27 +205,32 @@ const SessionRow = memo(function SessionRow({
 }) {
   // The context-menu position doubles as the "menu is open" flag for this row.
   const [menuPoint, setMenuPoint] = useState<MenuAnchorPoint | null>(null);
+  const statusId = useId();
 
   const handleContextMenu = useCallback((event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
     setMenuPoint({ x: event.clientX, y: event.clientY });
   }, []);
 
-  const showStatusDot =
-    session.status === "running" ||
-    session.status === "waiting_approval" ||
-    session.status === "error";
+  const statusLabel =
+    session.status === "running"
+      ? "正在运行"
+      : session.status === "waiting_approval"
+        ? "等待确认"
+        : session.status === "error"
+          ? "执行出错"
+          : null;
 
   return (
     <div
       onContextMenu={handleContextMenu}
       className={cn(
-        "flex h-8 w-full items-center rounded-full text-[13px] transition-colors duration-150",
+        "group flex h-8 w-full items-center rounded-lg text-[13px] transition-colors duration-150",
         active
-          ? "bg-canvas font-medium text-ink shadow-lift"
+          ? "bg-surface-pill/70 font-medium text-ink"
           : menuPoint
-            ? "bg-canvas/60 text-ink"
-            : "text-charcoal hover:bg-canvas/60 hover:text-ink",
+            ? "bg-surface-pill/45 text-ink"
+            : "text-graphite hover:bg-surface-pill/45 hover:text-ink",
       )}
     >
       <button
@@ -226,7 +238,8 @@ const SessionRow = memo(function SessionRow({
         onClick={() => onSelect(session)}
         title={session.title}
         aria-current={active ? "true" : undefined}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-full py-1.5 pl-8 pr-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        aria-describedby={statusLabel ? statusId : undefined}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-8 pr-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
         <span className="min-w-0 flex-1 truncate">{session.title}</span>
         {botBound && (
@@ -235,17 +248,30 @@ const SessionRow = memo(function SessionRow({
             className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400"
           />
         )}
-        {showStatusDot && (
+        {statusLabel && (
           <span
+            id={statusId}
+            aria-hidden="true"
+            title={statusLabel}
             className={cn(
-              "h-1.5 w-1.5 shrink-0 rounded-full",
-              session.status === "running"
-                ? "animate-pulse bg-ink"
-                : session.status === "waiting_approval"
-                  ? "bg-accent-ember"
-                  : "bg-destructive",
+              "flex h-2.5 w-2.5 shrink-0 items-center justify-center",
+              session.status === "running" && "animate-spin motion-reduce:animate-none",
             )}
-          />
+          >
+            {session.status === "running" ? (
+              <span className="h-2.5 w-2.5 rounded-full border border-ink/[0.07] border-t-ink/15" />
+            ) : (
+              <CircleAlert
+                aria-hidden="true"
+                className={cn(
+                  "h-2.5 w-2.5",
+                  session.status === "waiting_approval"
+                    ? "text-accent-ember/30"
+                    : "text-destructive/30",
+                )}
+              />
+            )}
+          </span>
         )}
       </button>
       {menuPoint && (
@@ -463,10 +489,10 @@ export const Sidebar = memo(function Sidebar() {
   );
 
   const handleCreateSessionInWorkspace = useCallback(
-    (workspaceId: string) => {
+    (workspaceId: string | null) => {
       setShowArchived(false);
-      setWorkspaceCollapsed(workspaceId, false);
-      if (workspaceId !== activeWorkspaceId) {
+      if (workspaceId) setWorkspaceCollapsed(workspaceId, false);
+      if (workspaceId && workspaceId !== activeWorkspaceId) {
         selectWorkspace(workspaceId);
       }
       void createSession(workspaceId, {
@@ -597,7 +623,6 @@ export const Sidebar = memo(function Sidebar() {
     <aside className="flex h-full w-[248px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar">
       {/* Integrated macOS Traffic-Light Drag Region — aligned with 52px top header row */}
       <div
-        data-tauri-drag-region
         className="titlebar-drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-end px-3"
       />
 
@@ -631,11 +656,8 @@ export const Sidebar = memo(function Sidebar() {
       <div className="space-y-0.5 px-3 pb-2">
         <button
           type="button"
-          disabled={!activeWorkspaceId}
           onClick={() => {
-            if (activeWorkspaceId) {
-              handleCreateSessionInWorkspace(activeWorkspaceId);
-            }
+            handleCreateSessionInWorkspace(activeWorkspaceId);
           }}
           className="flex w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-[13px] font-medium text-charcoal transition-colors hover:bg-canvas/75 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
         >
@@ -770,7 +792,7 @@ export const Sidebar = memo(function Sidebar() {
       <div className="mt-auto space-y-2.5 px-3 pt-2 pb-3">
         <div className="rounded-2xl border border-hairline bg-canvas px-3.5 py-2.5 text-[11px] shadow-lift">
           <div className="flex items-center justify-between gap-2 py-0.5 text-steel">
-            <span>当前供应商</span>
+            <span>默认供应商</span>
             <button
               type="button"
               onClick={() => void refreshProviders()}

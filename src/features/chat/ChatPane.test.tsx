@@ -127,6 +127,76 @@ describe("ChatPane integration", () => {
     });
   });
 
+  it("sends without a selected project and creates a general chat session", async () => {
+    const session = { ...useSessionStore.getState().sessionsByWorkspace["ws-1"][0], id: "general-session", workspaceId: "general-workspace" };
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null });
+    useSessionStore.setState({ sessionsByWorkspace: {}, activeSessionId: null });
+    const createSpy = vi.spyOn(ipc, "sessionCreate").mockResolvedValue(session);
+    vi.spyOn(ipc, "workspaceList").mockResolvedValue([{ id: "general-workspace", name: "通用聊天", rootPath: "/tmp/general-chat", createdAt: 1, updatedAt: 1, lastOpenedAt: 1 }]);
+    const sendSpy = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({ taskId: "general-task", runtimeId: "general-runtime", userMessage: { id: "general-message", sessionId: "general-session", taskId: "general-task", nativeItemId: null, seq: 1, role: "user", msgType: "text", content: { text: "你好" }, createdAt: 1 } });
+    render(<ChatPane />);
+    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), { target: { value: "你好" } });
+    expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: null })));
+    await waitFor(() => expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "general-session", prompt: "你好" })));
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("general-workspace");
+  });
+
+  it("sends ordinary text directly to the session without a classifier and acknowledges Enter immediately", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    let resolveSend!: (value: Awaited<ReturnType<typeof ipc.agentSendTurn>>) => void;
+    const send = vi.spyOn(ipc, "agentSendTurn").mockReturnValue(new Promise(resolve => { resolveSend = resolve; }));
+    render(<ChatPane />);
+    const input = screen.getByPlaceholderText("和 Codex 一起工作");
+    fireEvent.change(input, { target: { value: "直接在当前会话处理" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toHaveValue("");
+    expect(screen.getByLabelText("用户消息")).toHaveTextContent("直接在当前会话处理");
+    expect(send).toHaveBeenCalledOnce();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(send).toHaveBeenCalledOnce();
+    fireEvent.change(input, { target: { value: "下一条草稿" } });
+    await act(async () => resolveSend({ taskId: "task-direct", runtimeId: "runtime", userMessage: { id: "direct-user", sessionId: "sess-1", taskId: "task-direct", nativeItemId: null, seq: 1, role: "user", msgType: "text", content: { text: "直接在当前会话处理" }, createdAt: Date.now() } }));
+    expect(input).toHaveValue("下一条草稿");
+    expect(screen.getAllByLabelText("用户消息")).toHaveLength(1);
+  });
+
+  it("passes a natural-language management request to the same session model", async () => {
+    const query = "用内置工具获取，项目有几个会话";
+    const send = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({ taskId: "tool-task", runtimeId: "runtime", userMessage: { id: "tool-user", sessionId: "sess-1", taskId: "tool-task", nativeItemId: null, seq: 1, role: "user", msgType: "text", content: { text: query }, createdAt: Date.now() } });
+    render(<ChatPane />);
+    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), { target: { value: query } });
+    fireEvent.keyDown(screen.getByPlaceholderText("和 Codex 一起工作"), { key: "Enter" });
+    await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "sess-1", prompt: query })));
+    expect(send).toHaveBeenCalledOnce();
+    expect("agentControl" in ipc).toBe(false);
+  });
+
+  it("uses a session model updated by an internal tool on the next turn", async () => {
+    const send = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({ taskId: "new-model", runtimeId: "runtime", userMessage: { id: "model-user", sessionId: "sess-1", taskId: "new-model", nativeItemId: null, seq: 1, role: "user", msgType: "text", content: { text: "继续写代码" }, createdAt: Date.now() } });
+    render(<ChatPane />);
+    act(() => useSessionStore.setState(state => ({ sessionsByWorkspace: { ...state.sessionsByWorkspace, "ws-1": state.sessionsByWorkspace["ws-1"].map(s => ({ ...s, model: "gpt-5.4" })) } })));
+    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), { target: { value: "继续写代码" } });
+    fireEvent.keyDown(screen.getByPlaceholderText("和 Codex 一起工作"), { key: "Enter" });
+    await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ model: "gpt-5.4", prompt: "继续写代码" })));
+  });
+
+  it("interrupts a running task from an explicit natural phrase without another model call", async () => {
+    const send = vi.spyOn(ipc, "agentSendTurn");
+    const interrupt = vi.spyOn(ipc, "agentInterruptTurn").mockResolvedValue({ outcome: "requested", taskId: "running" });
+    useSessionStore.getState().updateSessionStatus("sess-1", "running");
+    render(<ChatPane />);
+    const input = screen.getByPlaceholderText("和 Codex 一起工作");
+    fireEvent.change(input, { target: { value: "停止当前任务" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(interrupt).toHaveBeenCalledWith("sess-1"));
+    expect(send).not.toHaveBeenCalled();
+    expect(input).toHaveValue("");
+    expect(useMessageQueueStore.getState().queues["sess-1"]).toBeUndefined();
+  });
+
   it("prevents Enter from sending while Chinese IME composition is active", async () => {
     const sendSpy = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({
       taskId: "t-1",
@@ -181,7 +251,7 @@ describe("ChatPane integration", () => {
       sessionId: "sess-1",
       taskId: "t-1",
       kind: "item/commandExecution/requestApproval",
-      summary: "cargo test --workspace",
+      summary: "pnpm test --workspace",
       detail: {},
     });
 
@@ -198,7 +268,7 @@ describe("ChatPane integration", () => {
     ).toBeTruthy();
 
     expect(approvalRegion).toHaveTextContent(/权限审批请求/);
-    expect(screen.getByText("cargo test --workspace")).toBeInTheDocument();
+    expect(screen.getByText("pnpm test --workspace")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /允许一次/ }));
 
@@ -267,9 +337,49 @@ describe("ChatPane integration", () => {
   });
 
   it("shows an unavailable selected provider instead of labelling it as the default environment", () => {
+    useSessionStore.setState({ activeSessionId: null });
     useProviderStore.setState({ defaultProviderId: "deleted-provider" });
     render(<ChatPane />);
     expect(screen.getByTitle(/切换供应商、模型与推理强度/)).toHaveTextContent("供应商不可用");
+  });
+
+  it("keeps a session's own provider and model when the default provider differs", async () => {
+    useSessionStore.setState((state) => ({
+      sessionsByWorkspace: {
+        ...state.sessionsByWorkspace,
+        "ws-1": (state.sessionsByWorkspace["ws-1"] ?? []).map((session) =>
+          session.id === "sess-1"
+            ? {
+                ...session,
+                providerId: "ccswitch:p2",
+                model: "deepseek-flash",
+              }
+            : session,
+        ),
+      },
+    }));
+
+    render(<ChatPane />);
+
+    const pickerTrigger = screen.getByTitle(/切换供应商、模型与推理强度/);
+    expect(pickerTrigger).toHaveTextContent("DeepSeek V4 Flash");
+    expect(pickerTrigger.getAttribute("title")).toContain("DeepSeek");
+    expect(pickerTrigger).not.toHaveTextContent("gpt-5.3-codex");
+
+    const send = vi.spyOn(ipc, "agentSendTurn").mockReturnValue(
+      new Promise(() => {}),
+    );
+    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), {
+      target: { value: "继续" },
+    });
+    fireEvent.keyDown(screen.getByPlaceholderText("和 Codex 一起工作"), {
+      key: "Enter",
+    });
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    expect(send.mock.calls[0][0]).toMatchObject({
+      providerId: "ccswitch:p2",
+      model: "deepseek-flash",
+    });
   });
 
   it("switches provider, model, and reasoning effort via unified split picker", async () => {
@@ -397,7 +507,7 @@ describe("ChatPane integration", () => {
     fireEvent.change(input, { target: { value: "继续检查测试" } });
     fireEvent.click(screen.getByRole("button", { name: "加入队列" }));
     expect(send).not.toHaveBeenCalled();
-    expect(screen.getByRole("region", { name: "待发送消息队列" })).toHaveTextContent("继续检查测试");
+    await waitFor(() => expect(screen.getByRole("region", { name: "待发送消息队列" })).toHaveTextContent("继续检查测试"));
     fireEvent.click(screen.getByRole("button", { name: "编辑排队消息 1" }));
     fireEvent.change(screen.getByRole("textbox", { name: "编辑排队消息" }), { target: { value: "只检查单测" } });
     fireEvent.click(screen.getByRole("button", { name: "保存排队消息" }));
@@ -519,12 +629,15 @@ describe("ChatPane integration", () => {
       },
     });
     render(<ChatPane />);
-    await screen.findByText("为分支菜单增加键盘操作");
+    const input = await screen.findByPlaceholderText("为分支菜单增加键盘操作");
+    expect(input).toHaveValue("");
+    expect(screen.getByText("Tab")).toBeInTheDocument();
+    expect(screen.queryByText("下一步")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "关闭下一步建议" })).not.toBeInTheDocument();
     expect(suggest).toHaveBeenCalledWith("sess-1", [
       { role: "user", text: "增加分支右键菜单" },
       { role: "assistant", text: "已支持复制分支名" },
     ]);
-    const input = screen.getByPlaceholderText("和 Codex 一起工作");
     fireEvent.keyDown(input, { key: "Tab" });
     expect(input).toHaveValue("为分支菜单增加键盘操作");
     expect(send).not.toHaveBeenCalled();
@@ -831,12 +944,9 @@ describe("ChatPane integration", () => {
       screen.queryByRole("alert", { name: "会话中切换模型性能提醒" }),
     ).not.toBeInTheDocument();
 
-    // Opening model picker in an ongoing session shows preventive reminder note
+    // Open the model picker and select a different model
     const pickerTrigger = screen.getByTitle(/切换供应商、模型与推理强度/);
     fireEvent.click(pickerTrigger);
-    expect(screen.getByRole("note")).toHaveTextContent(
-      /会话中切换模型可能导致提示词缓存失效与性能下降/,
-    );
 
     // Selecting a different model triggers the performance degradation alert banner
     fireEvent.click(screen.getByText("gpt-5.4"));

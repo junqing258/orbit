@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type { CcSwitchStatus, Provider, ProviderModel } from "@/lib/ipc/types";
 
 const DEFAULT_PROVIDER_KEY = "__default__";
@@ -44,7 +44,11 @@ interface ProviderState {
     providerId: string | null,
     force?: boolean,
   ) => Promise<ProviderModel[]>;
-  applyRefreshed: (providers: Provider[], ccswitchDetected: boolean) => void;
+  applyRefreshed: (
+    providers: Provider[],
+    ccswitchDetected: boolean,
+    defaultProviderId?: string | null,
+  ) => void;
 }
 
 export const useProviderStore = create<ProviderState>((set, get) => ({
@@ -57,7 +61,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   loadingModelsKey: null,
 
   loadProviders: async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     const res = await ipc.providerList();
     set((state) => {
       const nextModels = { ...state.modelsByProvider };
@@ -82,7 +86,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   },
 
   refreshProviders: async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     set({ refreshing: true });
     try {
       const res = await ipc.providerRefresh();
@@ -135,7 +139,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
       }));
     }
 
-    if (!isTauriRuntime()) {
+    if (!hasDaemonRuntime()) {
       return localModels;
     }
 
@@ -157,7 +161,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
     }
   },
 
-  applyRefreshed: (providers, ccswitchDetected) =>
+  applyRefreshed: (providers, ccswitchDetected, defaultProviderId) =>
     set((state) => {
       const nextModels = { ...state.modelsByProvider };
       const nextFetched = { ...state.fetchedModelKeys };
@@ -172,6 +176,10 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
       }
       return {
         providers,
+        defaultProviderId:
+          defaultProviderId !== undefined
+            ? defaultProviderId
+            : state.defaultProviderId,
         modelsByProvider: nextModels,
         fetchedModelKeys: nextFetched,
         ccswitchStatus: state.ccswitchStatus

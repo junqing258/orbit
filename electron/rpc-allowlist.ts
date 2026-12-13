@@ -1,0 +1,61 @@
+/**
+ * Business commands the renderer may invoke through the Electron transport.
+ * Kept in sync with `src/lib/ipc/client.ts` and `orbit_app::dispatch`.
+ * Test-only routes and unknown names are rejected in the IPC handler.
+ */
+export const ALLOWED_RPC_COMMANDS = new Set<string>([
+  "agent_interrupt_turn",
+  "agent_respond_approval",
+  "agent_send_turn",
+  "approval_list_pending",
+  "bot_bindings_list",
+  "bot_channel_connect",
+  "bot_channel_disconnect",
+  "bot_channel_list",
+  "bot_channel_unbind",
+  "bot_channel_update",
+  "bot_message_logs",
+  "bot_wechat_qr_cancel",
+  "bot_wechat_qr_start",
+  "ccswitch_open",
+  "codex_detect",
+  "diff_get_file_hunks",
+  "diff_workspace_status",
+  "file_action",
+  "file_copy",
+  "provider_list",
+  "provider_list_models",
+  "provider_refresh",
+  "provider_set_default",
+  "provider_test",
+  "request_route_list",
+  "runtime_list",
+  "runtime_stop",
+  "session_archive",
+  "session_create",
+  "session_delete",
+  "session_fork",
+  "session_get_messages",
+  "session_list",
+  "session_rename",
+  "session_suggest_next_step",
+  "settings_get",
+  "settings_update",
+  "slash_commands_list",
+  "static_server_restart",
+  "static_server_status",
+  "static_site_clear",
+  "static_site_delete",
+  "static_site_list",
+  "static_site_publish_path",
+  "workspace_add",
+  "workspace_git_branch",
+  "workspace_list",
+  "workspace_remove",
+  "workspace_rename",
+  "workspace_search_files",
+]);
+
+export function isAllowedRpcCommand(command: string): boolean {
+  return ALLOWED_RPC_COMMANDS.has(command);
+}

@@ -26,7 +26,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { hasDaemonRuntime, hasNativeDesktop, ipc } from "@/lib/ipc/client";
 import type {
   ApprovalDecisionKind,
   ApprovalPolicy,
@@ -64,7 +64,7 @@ import {
 import { ContextUsageRing } from "./ContextUsageRing";
 import { MessageQueue } from "./MessageQueue";
 import { ProviderModelPicker } from "./ProviderModelPicker";
-import { buildSessionTimeline, getMessageText, isResponse } from "./messagePresentation";
+import { buildSessionTimeline, getMessageText, isResponse, type PendingDispatchMessage } from "./messagePresentation";
 import {
   buildBuiltinAgentPrompt,
   buildSlashArgOptions,
@@ -198,6 +198,12 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const [effort, setEffort] = useState("medium");
   const [isComposing, setIsComposing] = useState(false);
   const [sending, setSending] = useState(false);
+  const sendInFlightRef = useRef(false);
+  const [pendingSend, setPendingSend] = useState<{
+    workspaceId: string | null;
+    sessionId: string | null;
+    dispatch: PendingDispatchMessage;
+  } | null>(null);
   const [composerHeight, setComposerHeight] = useState(148);
   const [alignedContentWidth, setAlignedContentWidth] = useState<number | null>(
     null,
@@ -216,6 +222,11 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     fromModel: string;
     fromProviderId: string | null;
     toModel: string;
+  } | null>(null);
+  // 会话内手动切换的供应商只作用于当前会话；默认供应商仍用于新建会话。
+  const [sessionProviderOverride, setSessionProviderOverride] = useState<{
+    sessionId: string;
+    providerId: string | null;
   } | null>(null);
 
   const mainRef = useRef<HTMLElement | null>(null);
@@ -243,7 +254,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const [workspaceBranch, setWorkspaceBranch] = useState<{ workspaceId: string; name: string } | null>(null);
 
   useEffect(() => {
-    if (!activeWorkspaceId || !isTauriRuntime()) return;
+    if (!activeWorkspaceId || !hasDaemonRuntime()) return;
     let cancelled = false;
     const refresh = async () => {
       try {
@@ -263,8 +274,36 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     };
   }, [activeWorkspaceId]);
 
-  const activeProvider = providers.find((p) => p.id === defaultProviderId);
-  const providerKey = getProviderModelsKey(defaultProviderId);
+  const activeSession = activeWorkspaceId
+    ? (sessionsByWorkspace[activeWorkspaceId] ?? []).find(
+        (s) => s.id === activeSessionId,
+      )
+    : undefined;
+  const sessionProviderOverrideId =
+    sessionProviderOverride?.sessionId === activeSessionId
+      ? sessionProviderOverride.providerId
+      : undefined;
+  // 已有会话优先使用它自己的供应商（保证模型与供应商始终成对）；
+  // 只有新建会话才跟随全局默认供应商（CC Switch 当前项）。
+  const effectiveProviderId =
+    sessionProviderOverrideId !== undefined
+      ? sessionProviderOverrideId
+      : activeSession
+        ? (activeSession.providerId ?? null)
+        : defaultProviderId;
+
+  useEffect(() => {
+    setSessionProviderOverride(null);
+  }, [activeSessionId]);
+
+  const activeProvider = providers.find((p) => p.id === effectiveProviderId);
+  const defaultProvider = providers.find((p) => p.id === defaultProviderId);
+  const defaultProviderModel =
+    defaultProvider?.defaultModel ??
+    modelsByProvider[getProviderModelsKey(defaultProviderId)]?.[0]?.id ??
+    defaultProvider?.models?.[0]?.id ??
+    DEFAULT_MODEL_PRESETS[0].id;
+  const providerKey = getProviderModelsKey(effectiveProviderId);
   const isLoadingModels = loadingModelsKey === providerKey;
 
   const showNotice = useCallback((message: string) => {
@@ -371,7 +410,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     }
 
     let cancelled = false;
-    void fetchModelsForProvider(defaultProviderId).then((fetched) => {
+    void fetchModelsForProvider(effectiveProviderId).then((fetched) => {
       if (cancelled || !fetched.length || !providerChanged) return;
       if (!usedManualOverride && !activeProvider?.defaultModel) {
         const nextDefault = fetched[0].id;
@@ -383,11 +422,19 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     };
   }, [
     providerKey,
-    defaultProviderId,
+    effectiveProviderId,
     activeProvider?.configVersion,
     activeProvider?.defaultModel,
     fetchModelsForProvider,
   ]);
+
+  // Account access can change without a provider configuration change (for example,
+  // after signing in again). Refresh when the user returns to the app.
+  useEffect(() => {
+    const refresh = () => { void fetchModelsForProvider(effectiveProviderId, true); };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [effectiveProviderId, fetchModelsForProvider]);
 
   // Keep reasoning effort valid when switching to a model with restricted reasoningLevels
   useEffect(() => {
@@ -422,16 +469,38 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     };
   }, [activeWorkspaceId]);
 
-  const activeSession = activeWorkspaceId
-    ? (sessionsByWorkspace[activeWorkspaceId] ?? []).find(
-        (s) => s.id === activeSessionId,
-      )
-    : undefined;
+  useEffect(() => {
+    if (!activeSession) return;
+    // 会话内手动切换供应商后由供应商同步逻辑决定模型；
+    // 否则始终恢复该会话自己保存的模型，不受默认供应商变化影响。
+    if (sessionProviderOverrideId !== undefined) return;
+    const next =
+      activeSession.model ??
+      activeProvider?.defaultModel ??
+      availableModels[0]?.id ??
+      DEFAULT_MODEL_PRESETS[0].id;
+    setModel(next);
+    setModelSwitchWarning(null);
+    sessionBaselineByIdRef.current[activeSession.id] = {
+      model: next,
+      providerId: activeSession.providerId,
+    };
+  }, [
+    activeSessionId,
+    activeSession?.model,
+    sessionProviderOverrideId,
+    activeProvider?.defaultModel,
+  ]);
+
   const isRunning = activeSession?.status === "running";
   const isBusy =
     isRunning ||
     activeSession?.status === "waiting_approval" ||
     Boolean(activeDispatch);
+  const visiblePendingSend = pendingSend?.workspaceId === activeWorkspaceId && pendingSend.sessionId === activeSessionId ? pendingSend : null;
+  const sendDispatch = visiblePendingSend && activeSessionId && !isBusy ? visiblePendingSend.dispatch : undefined;
+  const timelineDispatch = activeDispatch ?? sendDispatch;
+  const timelineBusy = isBusy || Boolean(sendDispatch);
   const sessionMessages = useMemo(
     () =>
       ids
@@ -457,7 +526,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     if (recorded) return recorded;
     const baseline = {
       model: activeSession?.model?.trim() || model,
-      providerId: activeSession?.providerId ?? defaultProviderId,
+      providerId: activeSession?.providerId ?? null,
     };
     sessionBaselineByIdRef.current[activeSessionId] = baseline;
     return baseline;
@@ -466,7 +535,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     activeSession?.model,
     activeSession?.providerId,
     model,
-    defaultProviderId,
   ]);
 
   const handleSelectModel = useCallback(
@@ -503,17 +571,27 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         pendingModelOverrideRef.current = preferredModelId;
       }
 
-      if (hasConversation && activeSessionId) {
-        const baseline = getActiveSessionBaseline();
-        if (baseline) {
-          userProviderSwitchBaselineRef.current = {
-            sessionId: activeSessionId,
-            model: baseline.model,
-            providerId: baseline.providerId,
-          };
+      if (activeSessionId) {
+        if (hasConversation) {
+          const baseline = getActiveSessionBaseline();
+          if (baseline) {
+            userProviderSwitchBaselineRef.current = {
+              sessionId: activeSessionId,
+              model: baseline.model,
+              providerId: baseline.providerId,
+            };
+          }
+        } else {
+          userProviderSwitchBaselineRef.current = null;
         }
+        // 只覆盖当前会话的供应商；全局默认供应商仍由下方 setDefaultProvider 更新。
+        setSessionProviderOverride({
+          sessionId: activeSessionId,
+          providerId: nextProviderId,
+        });
       } else {
         userProviderSwitchBaselineRef.current = null;
+        setSessionProviderOverride(null);
       }
 
       void setDefaultProvider(nextProviderId);
@@ -525,25 +603,32 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     if (!modelSwitchWarning) return;
     const { fromModel, fromProviderId } = modelSwitchWarning;
     setModelSwitchWarning(null);
-    if (fromProviderId !== defaultProviderId) {
+    if (fromProviderId !== effectiveProviderId) {
       pendingModelOverrideRef.current = fromModel;
       userProviderSwitchBaselineRef.current = null;
+      if (activeSessionId) {
+        setSessionProviderOverride({
+          sessionId: activeSessionId,
+          providerId: fromProviderId,
+        });
+      }
       void setDefaultProvider(fromProviderId);
     } else {
       setModel(fromModel);
     }
-  }, [modelSwitchWarning, defaultProviderId, setDefaultProvider]);
+  }, [
+    modelSwitchWarning,
+    effectiveProviderId,
+    activeSessionId,
+    setDefaultProvider,
+  ]);
 
   const handleCreateSessionWithCurrentModel = useCallback(async () => {
-    if (!activeWorkspaceId) {
-      setError("请先在左侧添加项目目录后再新建会话");
-      return;
-    }
     setModelSwitchWarning(null);
     setError(null);
     try {
       const created = await createSession(activeWorkspaceId, {
-        providerId: defaultProviderId,
+        providerId: effectiveProviderId,
         model,
       });
       void useChatStore.getState().loadSessionMessages(created.id);
@@ -554,7 +639,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   }, [
     activeWorkspaceId,
     createSession,
-    defaultProviderId,
+    effectiveProviderId,
     model,
     setError,
     showNotice,
@@ -564,18 +649,18 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
       buildSessionTimeline({
         sessionId: activeSessionId,
         messages: sessionMessages,
-        dispatching: activeDispatch,
+        dispatching: timelineDispatch,
         timings,
         messageRowKeys,
-        isBusy,
+        isBusy: timelineBusy,
       }),
     [
       activeSessionId,
       sessionMessages,
-      activeDispatch,
+      timelineDispatch,
       timings,
       messageRowKeys,
-      isBusy,
+      timelineBusy,
     ],
   );
 
@@ -787,9 +872,13 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (showNextStep) {
+      el.style.height = "100%";
+      return;
+    }
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [prompt]);
+  }, [prompt, showNextStep]);
 
   const hasHeaderActions = Boolean(headerActions);
 
@@ -880,7 +969,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   };
 
   const handlePickAttachments = async () => {
-    if (isTauriRuntime()) {
+    if (hasNativeDesktop()) {
       try {
         const picked = await ipc.pickFiles();
         appendAttachments(picked.map((p) => toTurnAttachment(p)));
@@ -895,13 +984,17 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     if (files.length > 0) {
-      appendAttachments(
-        files.map((file) => {
-          const filePath =
-            (file as File & { path?: string }).path || file.name;
-          return toTurnAttachment(filePath, file.name);
-        }),
-      );
+      const attachments = files.flatMap((file) => {
+        const filePath = ipc.getAttachmentPath(file);
+        if (!filePath) {
+          if (hasNativeDesktop()) {
+            setError(`无法读取所选文件的本地路径：${file.name}`);
+          }
+          return [];
+        }
+        return [toTurnAttachment(filePath, file.name)];
+      });
+      appendAttachments(attachments);
     }
     e.target.value = "";
   };
@@ -914,42 +1007,42 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     textToSend: string,
     turnAttachments: TurnAttachment[],
   ) => {
-    if (!activeWorkspaceId) {
-      setError("请先在左侧添加或选择项目目录");
-      return;
-    }
+    if (sendInFlightRef.current) return;
+    sendInFlightRef.current = true;
+    const requestId = `send-${crypto.randomUUID()}`;
+    const chatAtSend = useChatStore.getState();
+    setPendingSend({ workspaceId: activeWorkspaceId, sessionId: activeSessionId,
+      dispatch: { id: requestId, prompt: textToSend, attachments: turnAttachments, startedAt: Date.now(),
+        existingMessageIds: Object.fromEntries(chatAtSend.ids.map(id => [id, true as const])) } });
+    setPrompt("");
+    setCaretPos(0);
+    setAttachments([]);
     setSending(true);
     setError(null);
+    timelineRef.current?.pinAndScrollToBottom();
     try {
-      let sid = activeSessionId;
+      let sid = activeSession?.id;
       if (!sid) {
-        const created = await createSession(activeWorkspaceId, {
-          providerId: defaultProviderId,
-          model,
-        });
+        const created = await createSession(activeWorkspaceId, { providerId: effectiveProviderId, model });
         sid = created.id;
         void useChatStore.getState().loadSessionMessages(sid);
       }
-      enqueue(sid, {
-        prompt: textToSend,
-        providerId: defaultProviderId,
-        model,
-        reasoningEffort: effort,
-        approvalPolicy,
-        ...(turnAttachments.length > 0 ? { attachments: turnAttachments } : {}),
-      });
-      sessionBaselineByIdRef.current[sid] = {
-        model,
-        providerId: defaultProviderId,
-      };
-      setModelSwitchWarning((curr) => (curr?.sessionId === sid ? null : curr));
-      setPrompt("");
-      setCaretPos(0);
-      setAttachments([]);
-      timelineRef.current?.pinAndScrollToBottom();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      // One normal turn: the session model decides whether to invoke an Orbit
+      // management tool. No classifier request or second model is involved.
+      enqueue(sid, { prompt: textToSend, providerId: effectiveProviderId, model,
+        reasoningEffort: effort, approvalPolicy,
+        ...(turnAttachments.length ? { attachments: turnAttachments } : {}) }, requestId);
+      sessionBaselineByIdRef.current[sid] = { model, providerId: effectiveProviderId };
+      setModelSwitchWarning(curr => curr?.sessionId === sid ? null : curr);
+    } catch (error) {
+      if (!textareaRef.current?.value) {
+        setPrompt(current => current || textToSend);
+        setAttachments(current => current.length ? current : turnAttachments);
+      }
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
+      setPendingSend(null);
+      sendInFlightRef.current = false;
       setSending(false);
     }
   };
@@ -985,17 +1078,13 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     switch (name) {
       case "new":
       case "reset": {
-        if (!activeWorkspaceId) {
-          setError("请先在左侧添加项目目录后再新建会话");
-          return true;
-        }
         clearDraft();
         setAttachments([]);
         setError(null);
         try {
           const created = await createSession(activeWorkspaceId, {
             providerId: defaultProviderId,
-            model,
+            model: defaultProviderModel,
           });
           void useChatStore.getState().loadSessionMessages(created.id);
           showNotice("已创建新会话");
@@ -1385,7 +1474,13 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
       if (handled) return;
     }
 
-    if (!activeWorkspaceId) return;
+    // A running model cannot read its next queued message. Recognize these
+    // explicit interrupt phrases locally, without a classifier model.
+    if (isBusy && ["停止当前任务", "暂停当前任务", "取消当前任务", "中断当前任务", "停止当前执行", "请停止当前任务"].includes(trimmed.replace(/[。！!]+$/u, ""))) {
+      setPrompt(""); setAttachments([]); setCaretPos(0);
+      await handleInterrupt();
+      return;
+    }
     await dispatchTurn(trimmed, currentAttachments);
   };
 
@@ -1431,14 +1526,12 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     >
       {/* Unified Top Workbench Header — 52px integrated titlebar aligned with RightPanel */}
       <header
-        data-tauri-drag-region
         className={cn(
           "titlebar-drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-between gap-3 border-b border-hairline bg-surface-titlebar pl-5 select-none",
           headerActions ? "pr-3.5" : "pr-5",
         )}
       >
         <div
-          data-tauri-drag-region
           className="flex min-w-0 flex-1 items-center gap-2.5"
         >
           <div className="pointer-events-none flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] bg-soft-cloud text-ink">
@@ -1483,6 +1576,12 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         )}
       </header>
 
+      {visiblePendingSend && !sendDispatch && (
+        <div role="status" className="mx-6 mt-3 rounded-md border border-hairline bg-surface-panel px-4 py-3 text-sm text-ink">
+          <p className="whitespace-pre-wrap">{visiblePendingSend.dispatch.prompt || "已提交附件"}</p>
+          <p className="mt-1 text-xs text-graphite">正在处理…</p>
+        </div>
+      )}
       {/* Ember Guardrail / Error Strip */}
       {errorBanner && (
         <div className="px-6 pt-3">
@@ -1508,9 +1607,9 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           ref={timelineRef}
           activeSessionId={activeSessionId}
           timeline={timeline}
-          isBusy={isBusy}
+          isBusy={timelineBusy}
           timings={timings}
-          activeDispatch={activeDispatch}
+          activeDispatch={timelineDispatch}
           composerHeight={composerHeight}
         />
 
@@ -1535,14 +1634,11 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         )}
 
         {/* Floating Prompt Composer — minimal Codex/ChatGPT card */}
+        {/* 输入区背景遮罩用 w-screen 横向铺满面板，必须裁掉横向溢出，避免底部出现横向滚动条。 */}
         <div
           ref={composerOverlayRef}
-          className="chat-gutter pointer-events-none absolute inset-x-0 bottom-0 z-20 max-h-full overflow-y-auto bg-transparent pt-2 pb-5 [scrollbar-gutter:stable_both-edges]"
+          className="chat-gutter pointer-events-none absolute inset-x-0 bottom-0 z-20 max-h-full overflow-x-hidden overflow-y-auto bg-transparent pt-2 pb-5 [scrollbar-gutter:stable_both-edges]"
         >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-surface-chat from-55% to-transparent"
-          />
           <div className="chat-content relative">
             {modelSwitchWarning &&
               modelSwitchWarning.sessionId === activeSessionId && (
@@ -1620,348 +1716,305 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
               approvals={sessionApprovals}
               onRespond={handleApproval}
             />
-            <div className="pointer-events-auto rounded-[22px] border border-hairline bg-surface-input px-4 pt-3.5 pb-2.5 shadow-composer transition-colors duration-150 focus-within:border-ink/20">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                aria-label="选择文件附件"
-                onChange={handleFileInputChange}
-                className="hidden"
+            <div className="relative isolate">
+              {/* Keep the upper corners clear; cover the lower corners and footer. */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-[22px] -bottom-5 left-1/2 -z-10 w-screen -translate-x-1/2 bg-surface-chat"
               />
+              <div className="pointer-events-auto rounded-[22px] border border-hairline bg-surface-input px-4 pt-3.5 pb-2.5 shadow-composer transition-colors duration-150 focus-within:border-ink/20">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  aria-label="选择文件附件"
+                  onChange={handleFileInputChange}
+                  className="hidden"
+                />
 
-              {attachments.length > 0 && (
-                <div
-                  aria-label="已选文件附件"
-                  className="mb-2 flex flex-wrap items-center gap-1.5"
-                >
-                  {attachments.map((att) => (
-                    <span
-                      key={att.path}
-                      title={att.path}
-                      className="inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-hairline bg-soft-cloud py-1 pr-1.5 pl-2.5 text-[12px] text-ink"
+                {attachments.length > 0 && (
+                  <div
+                    aria-label="已选文件附件"
+                    className="mb-2 flex flex-wrap items-center gap-1.5"
+                  >
+                    {attachments.map((att) => (
+                      <span
+                        key={att.path}
+                        title={att.path}
+                        className="inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-hairline bg-soft-cloud py-1 pr-1.5 pl-2.5 text-[12px] text-ink"
+                      >
+                        {att.kind === "image" ? (
+                          <ImageIcon className="h-3.5 w-3.5 shrink-0 text-steel" />
+                        ) : att.kind === "directory" ? (
+                          <Folder className="h-3.5 w-3.5 shrink-0 text-steel" />
+                        ) : att.kind === "skill" ? (
+                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-steel" />
+                        ) : (
+                          <FileText className="h-3.5 w-3.5 shrink-0 text-steel" />
+                        )}
+                        <span className="truncate">{att.name}</span>
+                        <button
+                          type="button"
+                          aria-label={`移除附件 ${att.name}`}
+                          onClick={() => handleRemoveAttachment(att.path)}
+                          className="flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel transition-colors hover:bg-canvas hover:text-ink"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="relative">
+                  {showNextStep && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none min-h-[44px] whitespace-pre-wrap px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-mute/75 [overflow-wrap:anywhere]"
                     >
-                      {att.kind === "image" ? (
-                        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-steel" />
-                      ) : att.kind === "directory" ? (
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-steel" />
-                      ) : att.kind === "skill" ? (
-                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-steel" />
-                      ) : (
-                        <FileText className="h-3.5 w-3.5 shrink-0 text-steel" />
+                      <span>{nextStep}</span>{" "}
+                      <kbd className="ml-1 inline-block whitespace-nowrap rounded-md border border-hairline bg-soft-cloud px-1.5 py-0.5 font-sans text-[11px] leading-none tracking-normal">Tab</kbd>
+                    </div>
+                  )}
+                <Textarea
+                  ref={textareaRef}
+                  rows={1}
+                  disabled={activeSession?.isArchived}
+                  value={prompt}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    const nextPos = e.target.selectionStart ?? nextVal.length;
+                    setPrompt(nextVal);
+                    setCaretPos(nextPos);
+                  }}
+                  onClick={(e) => {
+                    setCaretPos(
+                      e.currentTarget.selectionStart ?? e.currentTarget.value.length,
+                    );
+                  }}
+                  onSelect={(e) => {
+                    setCaretPos(
+                      e.currentTarget.selectionStart ?? e.currentTarget.value.length,
+                    );
+                  }}
+                  onKeyUp={(e) => {
+                    if (
+                      e.key === "ArrowLeft" ||
+                      e.key === "ArrowRight" ||
+                      e.key === "Home" ||
+                      e.key === "End"
+                    ) {
+                      setCaretPos(
+                        e.currentTarget.selectionStart ??
+                          e.currentTarget.value.length,
+                      );
+                    }
+                  }}
+                  onCompositionStart={() => setIsComposing(true)}
+                  onCompositionEnd={() => setIsComposing(false)}
+                  onKeyDown={(e) => {
+                    const imeActive = isComposing || e.nativeEvent.isComposing;
+                    if (imeActive) return;
+
+                    if (showNextStep && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
+                      e.preventDefault();
+                      acceptNextStep();
+                      return;
+                    }
+                    if (showNextStep && e.key === "Escape") {
+                      e.preventDefault();
+                      setDismissedNextStep(nextStepKey);
+                      return;
+                    }
+
+                    if (composerMenu) {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setDismissedTriggerKey(activeTriggerKey);
+                        return;
+                      }
+                      if (e.key === "ArrowDown" && menuItemCount > 0) {
+                        e.preventDefault();
+                        setMenuActiveIndex((prev) => (prev + 1) % menuItemCount);
+                        return;
+                      }
+                      if (e.key === "ArrowUp" && menuItemCount > 0) {
+                        e.preventDefault();
+                        setMenuActiveIndex(
+                          (prev) => (prev - 1 + menuItemCount) % menuItemCount,
+                        );
+                        return;
+                      }
+                      if (e.key === "Tab" && menuItemCount > 0) {
+                        e.preventDefault();
+                        const chosen = composerMenu.items[menuActiveIndex];
+                        if (!chosen) return;
+                        if (composerMenu.mode === "slash") {
+                          handleCompleteSlashItemWithTab(chosen as SlashMenuItem);
+                        } else if (composerMenu.mode === "slash-arg") {
+                          handleSelectSlashArg(chosen as SlashArgOption);
+                        } else {
+                          handleSelectMentionItem(chosen as MentionMenuItem);
+                        }
+                        return;
+                      }
+                      if (e.key === "Enter" && !e.shiftKey && menuItemCount > 0) {
+                        e.preventDefault();
+                        const chosen = composerMenu.items[menuActiveIndex];
+                        if (!chosen) return;
+                        if (composerMenu.mode === "slash") {
+                          handleSelectSlashItem(chosen as SlashMenuItem);
+                        } else if (composerMenu.mode === "slash-arg") {
+                          handleSelectSlashArg(chosen as SlashArgOption);
+                        } else {
+                          handleSelectMentionItem(chosen as MentionMenuItem);
+                        }
+                        return;
+                      }
+                    }
+
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSend();
+                    }
+                  }}
+                  placeholder={
+                    activeSession?.isArchived
+                      ? "此会话已归档，恢复后可继续聊天"
+                      : showNextStep ? nextStep! : "和 Codex 一起工作"
+                  }
+                  className={`min-h-[44px] border-0 bg-transparent px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-ink shadow-none ${showNextStep ? "absolute inset-0 h-full placeholder:text-transparent" : "placeholder:text-mute/75"} focus-visible:border-0 focus-visible:ring-0`}
+                />
+                </div>
+
+                {/* Inline Control Bar */}
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <div className="-ml-1 flex min-w-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      aria-label="添加文件附件"
+                      disabled={activeSession?.isArchived}
+                      title="添加文件附件"
+                      onClick={() => void handlePickAttachments()}
+                      className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel transition-[background-color,color,transform] duration-150 hover:bg-soft-cloud hover:text-ink active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40"
+                    >
+                      <ComposerPlusIcon className="h-[18px] w-[18px]" />
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label="插入 Slash 命令"
+                      disabled={activeSession?.isArchived}
+                      title="Slash 命令 (/)"
+                      onClick={handleInsertSlashTrigger}
+                      className={cn(
+                        "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40",
+                        composerMenu &&
+                          (composerMenu.mode === "slash" ||
+                            composerMenu.mode === "slash-arg")
+                          ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
+                          : "text-steel hover:bg-soft-cloud hover:text-ink",
                       )}
-                      <span className="truncate">{att.name}</span>
+                    >
+                      <ComposerSlashIcon className="h-[18px] w-[18px]" />
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label="引用文件或 Skill"
+                      disabled={activeSession?.isArchived}
+                      title="引用工作区文件或 Skill (@)"
+                      onClick={handleInsertMentionTrigger}
+                      className={cn(
+                        "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40",
+                        composerMenu?.mode === "mention"
+                          ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
+                          : "text-steel hover:bg-soft-cloud hover:text-ink",
+                      )}
+                    >
+                      <AtSign className="h-[16.5px] w-[16.5px] stroke-[1.9]" />
+                    </button>
+
+                    <span
+                      aria-hidden="true"
+                      className="mx-1 h-3.5 w-px shrink-0 bg-hairline"
+                    />
+
+                    <ApprovalPolicyPicker onError={setError} />
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <ProviderModelPicker
+                      providers={providers}
+                      defaultProviderId={effectiveProviderId}
+                      modelsByProvider={modelsByProvider}
+                      defaultModelPresets={DEFAULT_MODEL_PRESETS}
+                      isLoadingModels={isLoadingModels}
+                      model={model}
+                      effort={effort}
+                      effortOptions={effortOptions}
+                      effortShort={effortShort}
+                      onSelectProvider={handleSelectProvider}
+                      onSelectModel={(nextModel) => {
+                        handleSelectModel(nextModel);
+                      }}
+                      onSelectEffort={setEffort}
+                      onRefreshModels={(id) =>
+                        void fetchModelsForProvider(id, true)
+                      }
+                    />
+
+                    <ContextUsageRing
+                      model={model}
+                      messages={sessionMessages}
+                      draftText={prompt}
+                      usage={activeSessionTokenUsage}
+                      modelContextWindow={selectedModelMeta?.contextWindow}
+                    />
+
+                    {isBusy && (
+                      <Button
+                        size="icon"
+                        variant="default"
+                        className="h-8 w-8 shrink-0 rounded-full p-0"
+                        onClick={() => void handleInterrupt()}
+                        aria-label="停止"
+                        title="停止当前执行"
+                      >
+                        <Square className="h-3 w-3 rounded-[2px] fill-current" />
+                      </Button>
+                    )}
+                    {(!isBusy || hasSendableInput) && (
                       <button
                         type="button"
-                        aria-label={`移除附件 ${att.name}`}
-                        onClick={() => handleRemoveAttachment(att.path)}
-                        className="flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel transition-colors hover:bg-canvas hover:text-ink"
+                        aria-label={isBusy ? "加入队列" : "发送"}
+                        title={isBusy ? "加入队列，当前回复结束后发送" : "发送"}
+                        disabled={
+                          !hasSendableInput ||
+                          sending ||
+                          activeSession?.isArchived
+                        }
+                        onClick={() => void handleSend()}
+                        className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:opacity-85 active:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:bg-ink/20 disabled:text-canvas dark:disabled:bg-white/20 dark:disabled:text-black/75"
                       >
-                        <X className="h-3 w-3" />
+                        <ArrowUp className="h-4 w-4 stroke-[2]" />
                       </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {showNextStep && (
-                <div className="mb-2 flex items-start gap-2 text-[12px] text-mute">
-                  <button
-                    type="button"
-                    onClick={acceptNextStep}
-                    className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                    title="填入输入框，编辑后发送"
-                  >
-                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span><span className="mr-1.5 font-medium">下一步</span>{nextStep}</span>
-                    <kbd className="shrink-0 rounded border border-hairline px-1 text-[10px]">Tab</kbd>
-                  </button>
-                  <button type="button" aria-label="关闭下一步建议" onClick={() => setDismissedNextStep(nextStepKey)} className="rounded p-1 hover:bg-soft-cloud focus-visible:ring-2 focus-visible:ring-focus-ring">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
-              <Textarea
-                ref={textareaRef}
-                rows={1}
-                disabled={activeSession?.isArchived}
-                value={prompt}
-                onChange={(e) => {
-                  const nextVal = e.target.value;
-                  const nextPos = e.target.selectionStart ?? nextVal.length;
-                  setPrompt(nextVal);
-                  setCaretPos(nextPos);
-                }}
-                onClick={(e) => {
-                  setCaretPos(
-                    e.currentTarget.selectionStart ?? e.currentTarget.value.length,
-                  );
-                }}
-                onSelect={(e) => {
-                  setCaretPos(
-                    e.currentTarget.selectionStart ?? e.currentTarget.value.length,
-                  );
-                }}
-                onKeyUp={(e) => {
-                  if (
-                    e.key === "ArrowLeft" ||
-                    e.key === "ArrowRight" ||
-                    e.key === "Home" ||
-                    e.key === "End"
-                  ) {
-                    setCaretPos(
-                      e.currentTarget.selectionStart ??
-                        e.currentTarget.value.length,
-                    );
-                  }
-                }}
-                onCompositionStart={() => setIsComposing(true)}
-                onCompositionEnd={() => setIsComposing(false)}
-                onKeyDown={(e) => {
-                  const imeActive = isComposing || e.nativeEvent.isComposing;
-                  if (imeActive) return;
-
-                  if (showNextStep && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
-                    e.preventDefault();
-                    acceptNextStep();
-                    return;
-                  }
-                  if (showNextStep && e.key === "Escape") {
-                    e.preventDefault();
-                    setDismissedNextStep(nextStepKey);
-                    return;
-                  }
-
-                  if (composerMenu) {
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      setDismissedTriggerKey(activeTriggerKey);
-                      return;
-                    }
-                    if (e.key === "ArrowDown" && menuItemCount > 0) {
-                      e.preventDefault();
-                      setMenuActiveIndex((prev) => (prev + 1) % menuItemCount);
-                      return;
-                    }
-                    if (e.key === "ArrowUp" && menuItemCount > 0) {
-                      e.preventDefault();
-                      setMenuActiveIndex(
-                        (prev) => (prev - 1 + menuItemCount) % menuItemCount,
-                      );
-                      return;
-                    }
-                    if (e.key === "Tab" && menuItemCount > 0) {
-                      e.preventDefault();
-                      const chosen = composerMenu.items[menuActiveIndex];
-                      if (!chosen) return;
-                      if (composerMenu.mode === "slash") {
-                        handleCompleteSlashItemWithTab(chosen as SlashMenuItem);
-                      } else if (composerMenu.mode === "slash-arg") {
-                        handleSelectSlashArg(chosen as SlashArgOption);
-                      } else {
-                        handleSelectMentionItem(chosen as MentionMenuItem);
-                      }
-                      return;
-                    }
-                    if (e.key === "Enter" && !e.shiftKey && menuItemCount > 0) {
-                      e.preventDefault();
-                      const chosen = composerMenu.items[menuActiveIndex];
-                      if (!chosen) return;
-                      if (composerMenu.mode === "slash") {
-                        handleSelectSlashItem(chosen as SlashMenuItem);
-                      } else if (composerMenu.mode === "slash-arg") {
-                        handleSelectSlashArg(chosen as SlashArgOption);
-                      } else {
-                        handleSelectMentionItem(chosen as MentionMenuItem);
-                      }
-                      return;
-                    }
-                  }
-
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSend();
-                  }
-                }}
-                placeholder={
-                  activeSession?.isArchived
-                    ? "此会话已归档，恢复后可继续聊天"
-                    : "和 Codex 一起工作"
-                }
-                className="min-h-[44px] border-0 bg-transparent px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-ink shadow-none placeholder:text-mute/75 focus-visible:border-0 focus-visible:ring-0"
-              />
-
-              {/* Inline Control Bar */}
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <div className="-ml-1 flex min-w-0 items-center gap-0.5">
-                  <button
-                    type="button"
-                    aria-label="添加文件附件"
-                    disabled={activeSession?.isArchived}
-                    title="添加文件附件"
-                    onClick={() => void handlePickAttachments()}
-                    className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel transition-[background-color,color,transform] duration-150 hover:bg-soft-cloud hover:text-ink active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40"
-                  >
-                    <ComposerPlusIcon className="h-[18px] w-[18px]" />
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-label="插入 Slash 命令"
-                    disabled={activeSession?.isArchived}
-                    title="Slash 命令 (/)"
-                    onClick={handleInsertSlashTrigger}
-                    className={cn(
-                      "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40",
-                      composerMenu &&
-                        (composerMenu.mode === "slash" ||
-                          composerMenu.mode === "slash-arg")
-                        ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
-                        : "text-steel hover:bg-soft-cloud hover:text-ink",
                     )}
-                  >
-                    <ComposerSlashIcon className="h-[18px] w-[18px]" />
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-label="引用文件或 Skill"
-                    disabled={activeSession?.isArchived}
-                    title="引用工作区文件或 Skill (@)"
-                    onClick={handleInsertMentionTrigger}
-                    className={cn(
-                      "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40",
-                      composerMenu?.mode === "mention"
-                        ? "bg-soft-cloud text-ink ring-1 ring-inset ring-hairline"
-                        : "text-steel hover:bg-soft-cloud hover:text-ink",
-                    )}
-                  >
-                    <AtSign className="h-[16.5px] w-[16.5px] stroke-[1.9]" />
-                  </button>
-
-                  <span
-                    aria-hidden="true"
-                    className="mx-1 h-3.5 w-px shrink-0 bg-hairline"
-                  />
-
-                  <ApprovalPolicyPicker onError={setError} />
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <ProviderModelPicker
-                    providers={providers}
-                    defaultProviderId={defaultProviderId}
-                    modelsByProvider={modelsByProvider}
-                    defaultModelPresets={DEFAULT_MODEL_PRESETS}
-                    isLoadingModels={isLoadingModels}
-                    model={model}
-                    effort={effort}
-                    effortOptions={effortOptions}
-                    effortShort={effortShort}
-                    hasConversation={hasConversation}
-                    onSelectProvider={handleSelectProvider}
-                    onSelectModel={(nextModel) => {
-                      handleSelectModel(nextModel);
-                    }}
-                    onSelectEffort={setEffort}
-                    onRefreshModels={(id) =>
-                      void fetchModelsForProvider(id, true)
-                    }
-                  />
-
-                  <ContextUsageRing
-                    model={model}
-                    messages={sessionMessages}
-                    draftText={prompt}
-                    usage={activeSessionTokenUsage}
-                    modelContextWindow={selectedModelMeta?.contextWindow}
-                  />
-
-                  {isBusy && (
-                    <Button
-                      size="icon"
-                      variant="default"
-                      className="h-8 w-8 shrink-0 rounded-full p-0"
-                      onClick={() => void handleInterrupt()}
-                      aria-label="停止"
-                      title="停止当前执行"
-                    >
-                      <Square className="h-3 w-3 rounded-[2px] fill-current" />
-                    </Button>
-                  )}
-                  {(!isBusy || hasSendableInput) && (
-                    <button
-                      type="button"
-                      aria-label={isBusy ? "加入队列" : "发送"}
-                      title={isBusy ? "加入队列，当前回复结束后发送" : "发送"}
-                      disabled={
-                        !hasSendableInput ||
-                        !activeWorkspaceId ||
-                        sending ||
-                        activeSession?.isArchived
-                      }
-                      onClick={() => void handleSend()}
-                      className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:opacity-85 active:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:bg-ink/20 disabled:text-canvas dark:disabled:bg-white/20 dark:disabled:text-black/75"
-                    >
-                      <ArrowUp className="h-4 w-4 stroke-[2]" />
-                    </button>
-                  )}
+                  </div>
                 </div>
               </div>
-            </div>
-            {activeWorkspace && (
-              <div className="pointer-events-auto mt-2 flex min-w-0 items-center px-2 text-[12px] text-steel">
-                <ContextMenu.Root>
-                  <ContextMenu.Trigger asChild>
-                    <button
-                      type="button"
-                      aria-label={`项目：${activeWorkspace.name}`}
-                      title={activeWorkspace.rootPath}
-                      className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                    >
-                      <Folder className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{activeWorkspace.name}</span>
-                    </button>
-                  </ContextMenu.Trigger>
-                  <ContextMenu.Portal>
-                    <ContextMenu.Content
-                      className={`${menuSurfaceClass} z-[60] min-w-44 p-1`}
-                      collisionPadding={8}
-                    >
-                      <ContextMenu.Item
-                        className={menuItemClass}
-                        onSelect={() => {
-                          void navigator.clipboard.writeText(activeWorkspace.rootPath)
-                            .then(() => showNotice("已复制项目路径"))
-                            .catch((err) => setError(`复制路径失败：${String(err)}`));
-                        }}
-                      >
-                        复制路径
-                      </ContextMenu.Item>
-                      <ContextMenu.Item
-                        className={menuItemClass}
-                        disabled={!isTauriRuntime()}
-                        onSelect={() => {
-                          void ipc.fileOpen(activeWorkspace.rootPath, activeWorkspace.id)
-                            .catch((err) => setError(`打开项目失败：${String(err)}`));
-                        }}
-                      >
-                        {/Mac/i.test(navigator.userAgent) ? "在 Finder 中打开" : "在文件管理器中打开"}
-                      </ContextMenu.Item>
-                    </ContextMenu.Content>
-                  </ContextMenu.Portal>
-                </ContextMenu.Root>
-                {workspaceBranch?.workspaceId === activeWorkspaceId && (
+              {activeWorkspace && (
+                <div className="pointer-events-auto mt-2 flex min-w-0 items-center px-2 text-[12px] text-steel">
                   <ContextMenu.Root>
                     <ContextMenu.Trigger asChild>
                       <button
                         type="button"
-                        aria-label={`分支：${workspaceBranch.name}`}
-                        title={workspaceBranch.name}
-                        className="ml-3 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                        aria-label={`项目：${activeWorkspace.name}`}
+                        title={activeWorkspace.rootPath}
+                        className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                       >
-                        <GitBranch className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{workspaceBranch.name}</span>
+                        <Folder className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{activeWorkspace.name}</span>
                       </button>
                     </ContextMenu.Trigger>
                     <ContextMenu.Portal>
@@ -1972,19 +2025,61 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                         <ContextMenu.Item
                           className={menuItemClass}
                           onSelect={() => {
-                            void navigator.clipboard.writeText(workspaceBranch.name)
-                              .then(() => showNotice("已复制分支名"))
-                              .catch((err) => setError(`复制分支名失败：${String(err)}`));
+                            void navigator.clipboard.writeText(activeWorkspace.rootPath)
+                              .then(() => showNotice("已复制项目路径"))
+                              .catch((err) => setError(`复制路径失败：${String(err)}`));
                           }}
                         >
-                          复制分支名
+                          复制路径
+                        </ContextMenu.Item>
+                        <ContextMenu.Item
+                          className={menuItemClass}
+                          disabled={!hasNativeDesktop()}
+                          onSelect={() => {
+                            void ipc.fileOpen(activeWorkspace.rootPath, activeWorkspace.id)
+                              .catch((err) => setError(`打开项目失败：${String(err)}`));
+                          }}
+                        >
+                          {/Mac/i.test(navigator.userAgent) ? "在 Finder 中打开" : "在文件管理器中打开"}
                         </ContextMenu.Item>
                       </ContextMenu.Content>
                     </ContextMenu.Portal>
                   </ContextMenu.Root>
-                )}
-              </div>
-            )}
+                  {workspaceBranch?.workspaceId === activeWorkspaceId && (
+                    <ContextMenu.Root>
+                      <ContextMenu.Trigger asChild>
+                        <button
+                          type="button"
+                          aria-label={`分支：${workspaceBranch.name}`}
+                          title={workspaceBranch.name}
+                          className="ml-3 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                        >
+                          <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{workspaceBranch.name}</span>
+                        </button>
+                      </ContextMenu.Trigger>
+                      <ContextMenu.Portal>
+                        <ContextMenu.Content
+                          className={`${menuSurfaceClass} z-[60] min-w-44 p-1`}
+                          collisionPadding={8}
+                        >
+                          <ContextMenu.Item
+                            className={menuItemClass}
+                            onSelect={() => {
+                              void navigator.clipboard.writeText(workspaceBranch.name)
+                                .then(() => showNotice("已复制分支名"))
+                                .catch((err) => setError(`复制分支名失败：${String(err)}`));
+                            }}
+                          >
+                            复制分支名
+                          </ContextMenu.Item>
+                        </ContextMenu.Content>
+                      </ContextMenu.Portal>
+                    </ContextMenu.Root>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>

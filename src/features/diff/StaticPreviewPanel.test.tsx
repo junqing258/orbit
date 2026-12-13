@@ -1,19 +1,19 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { ipc } from "@/lib/ipc/client";
+import {
+  installDaemonRuntime,
+  installDesktopNative,
+  uninstallDaemonRuntime,
+  uninstallDesktopNative,
+} from "@/test/mockDaemon";
 import { useStaticServerStore } from "@/stores/staticServerStore";
 import { StaticPreviewPanel } from "./StaticPreviewPanel";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
-
 describe("StaticPreviewPanel", () => {
   beforeEach(() => {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      configurable: true,
-      value: {},
-    });
-    vi.mocked(openUrl).mockResolvedValue();
+    installDesktopNative();
+    installDaemonRuntime();
     useStaticServerStore.setState({
       status: {
         enabled: true,
@@ -47,7 +47,8 @@ describe("StaticPreviewPanel", () => {
   });
 
   afterEach(() => {
-    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    uninstallDesktopNative();
+    uninstallDaemonRuntime();
     Reflect.deleteProperty(navigator, "clipboard");
     vi.restoreAllMocks();
     vi.clearAllMocks();
@@ -70,7 +71,9 @@ describe("StaticPreviewPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "打开" }));
     await waitFor(() =>
-      expect(openUrl).toHaveBeenCalledWith("http://192.168.1.88:18420/sales-dashboard/"),
+      expect(window.orbitDesktopNative?.openExternal).toHaveBeenCalledWith(
+        "http://192.168.1.88:18420/sales-dashboard/",
+      ),
     );
 
     fireEvent.click(screen.getByRole("button", { name: "复制网址" }));

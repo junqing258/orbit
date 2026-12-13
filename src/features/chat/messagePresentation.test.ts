@@ -29,6 +29,33 @@ function item(
 }
 
 describe("message presentation", () => {
+  it("shows a readable automatic-report receipt while retaining raw result data", () => {
+    const report = item("report", "text", { text: "internal result JSON with source IDs and detailed output", orbitTaskReportId: "worker-task", orbitDisplayText: "收到任务会话的执行结果，正在主会话汇总。" }, "user");
+    expect(getMessageText(report)).toBe("收到任务会话的执行结果，正在主会话汇总。");
+    expect(report.content.text).toContain("detailed output");
+  });
+
+  it("describes delegated agents and their results", () => {
+    const activity = describeActivity(item("spawn", "collabAgentToolCall", {
+      tool: "spawnAgent", status: "completed", prompt: "检查接口",
+      receiverThreadIds: ["child"],
+      agentsStates: { child: { status: "completed", message: "接口正常" } },
+    }));
+    expect(activity.label).toBe("创建子 agent");
+    expect(activity.detail).toContain("检查接口");
+    expect(activity.detail).toContain("接口正常");
+    expect(activity.detail).toContain("child");
+    expect(describeActivity(item("wait", "collabAgentToolCall", {
+      tool: "wait", status: "inProgress",
+    })).status).toBe("running");
+    expect(describeActivity(item("active", "subAgentActivity", {
+      kind: "started", agentPath: "/root/review", agentThreadId: "child",
+    }))).toMatchObject({ label: "子 agent 已启动 · /root/review", status: "running" });
+    expect(describeActivity(item("done", "subAgentActivity", {
+      kind: "completed", agentPath: "/root/review",
+    })).status).toBe("completed");
+  });
+
   it("reads native reasoning summaries and command output without printing raw item JSON", () => {
     expect(
       getMessageText(

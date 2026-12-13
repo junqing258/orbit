@@ -1,7 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { hasNativeDesktop, ipc } from "@/lib/ipc/client";
 import { messageLinkTarget } from "@/lib/messageLinks";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { MessageLinkMenu } from "./MessageLinkMenu";
@@ -49,15 +48,15 @@ export function MessageLink({ href = "", children }: { href?: string; children?:
             onBlur={() => setShowHint(false)}
             className="cursor-pointer font-medium text-link no-underline underline-offset-[3px] transition-colors hover:text-link-hover hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring [&_strong]:text-inherit [&_code]:text-inherit [overflow-wrap:anywhere]"
             onClick={(event) => {
-              if (target.kind === "anchor" || (target.kind === "web" && !isTauriRuntime())) return;
+              if (target.kind === "anchor" || (target.kind === "web" && !hasNativeDesktop())) return;
               event.preventDefault();
               setFeedback(null);
               setShowHint(false);
               void (async () => {
                 try {
-                  if (target.kind === "web") await openUrl(target.value);
+                  if (target.kind === "web") await ipc.openExternal(target.value);
                   else {
-                    if (!isTauriRuntime()) throw new Error("请在 Orbit 桌面应用中打开本地文件");
+                    if (!hasNativeDesktop()) throw new Error("请在 Orbit 桌面应用中打开本地文件");
                     await ipc.fileOpen(target.value, useWorkspaceStore.getState().activeWorkspaceId);
                   }
                 } catch (err) {

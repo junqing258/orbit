@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { menuSurfaceClass } from "@/components/ui/menu-styles";
 import {
   Check,
   ArrowUp,
@@ -32,13 +33,13 @@ export function MessageQueue({ sessionId }: { sessionId: string }) {
   );
   if (!queue.length) return null;
   const buttonClass =
-    "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-steel transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40";
+    "flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-steel transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40";
   return (
     <section
       aria-label="待发送消息队列"
-      className="pointer-events-auto mb-2 overflow-hidden rounded-[18px] border border-hairline bg-surface-input shadow-lift"
+      className={`${menuSurfaceClass} pointer-events-auto mb-2 flex max-h-[min(18rem,36dvh)] min-h-0 min-w-0 flex-col overflow-hidden`}
     >
-      <div className="flex items-center gap-2 px-4 pt-2.5 pb-1.5 text-[12px] text-steel">
+      <div className="flex shrink-0 items-center gap-1.5 px-2 py-1 text-[12px] text-steel">
         <ListOrdered className="h-3.5 w-3.5" />
         <span className="flex-1">
           {immediateSends[sessionId]
@@ -54,7 +55,7 @@ export function MessageQueue({ sessionId }: { sessionId: string }) {
           onClick={() =>
             paused[sessionId] ? void resume(sessionId) : pause(sessionId)
           }
-          className="flex cursor-pointer items-center gap-1.5 rounded-full px-2 py-1 text-[11px] hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:opacity-40"
+          className="flex h-6 cursor-pointer items-center gap-1 rounded-[6px] px-1.5 text-[11px] hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:opacity-40"
         >
           {paused[sessionId] ? (
             <Play className="h-3 w-3" />
@@ -64,16 +65,16 @@ export function MessageQueue({ sessionId }: { sessionId: string }) {
           {paused[sessionId] ? "继续队列" : "暂停队列"}
         </button>
       </div>
-      <ol className="max-h-44 overflow-y-auto px-3 pb-2">
+      <ol className="min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain px-1 pb-1">
         {queue.map((message, index) => {
           const isEditing = editing === message.id;
           const sendingNow = immediateSends[sessionId]?.id === message.id;
           return (
             <li
               key={message.id}
-              className="flex min-w-0 items-start gap-2 rounded-lg px-1 py-1.5 text-[13px]"
+              className="flex min-w-0 items-start gap-1.5 rounded-[6px] px-1 py-1 text-xs"
             >
-              <span className="flex h-7 w-5 shrink-0 items-center justify-center text-[11px] text-steel">
+              <span className="flex h-6 w-4 shrink-0 items-center justify-center text-[11px] text-steel">
                 {index + 1}
               </span>
               {isEditing ? (
@@ -98,7 +99,7 @@ export function MessageQueue({ sessionId }: { sessionId: string }) {
                       }
                     }}
                     rows={2}
-                    className="w-full resize-y rounded-lg border border-hairline bg-surface-chat p-2 leading-relaxed text-ink focus:outline-none focus:ring-1 focus:ring-focus-ring"
+                    className="w-full resize-y rounded-[6px] border border-hairline bg-surface-chat px-2 py-1 leading-5 text-ink focus:outline-none focus:ring-1 focus:ring-focus-ring"
                   />
                   <div className="flex justify-end gap-1">
                     <button
@@ -125,7 +126,7 @@ export function MessageQueue({ sessionId }: { sessionId: string }) {
               ) : (
                 <div className="min-w-0 flex-1 self-center">
                   {message.prompt && (
-                    <p className="line-clamp-2 break-words leading-relaxed text-graphite [overflow-wrap:anywhere]">
+                    <p className="line-clamp-2 break-words leading-[18px] text-graphite [overflow-wrap:anywhere]">
                       {message.prompt}
                     </p>
                   )}
@@ -188,7 +189,7 @@ export function MessageQueue({ sessionId }: { sessionId: string }) {
           );
         })}
       </ol>
-      <p className="border-t border-hairline px-4 py-2 text-[11px] text-steel">
+      <p className="shrink-0 border-t border-hairline px-2 py-1 text-[11px] text-steel">
         {immediateSends[sessionId]
           ? "正在准备发送所选消息…"
           : paused[sessionId]

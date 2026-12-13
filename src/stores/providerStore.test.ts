@@ -42,6 +42,16 @@ describe("providerStore", () => {
     expect(state.ccswitchStatus?.installed).toBe(true);
   });
 
+  it("updates the default provider from a CC Switch refresh event", () => {
+    useProviderStore.setState({ defaultProviderId: "ccswitch:stale" });
+
+    useProviderStore
+      .getState()
+      .applyRefreshed([sampleProvider], true, "ccswitch:p1");
+
+    expect(useProviderStore.getState().defaultProviderId).toBe("ccswitch:p1");
+  });
+
   it("switches default provider via IPC without requiring app restart", async () => {
     const spy = vi.spyOn(ipc, "providerSetDefault").mockResolvedValue({
       codexPath: null,

@@ -71,8 +71,6 @@ export function BotSettingsTab() {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const providers = useProviderStore((s) => s.providers);
   const defaultProviderId = useProviderStore((s) => s.defaultProviderId);
-  const modelsByProvider = useProviderStore((s) => s.modelsByProvider);
-  const fetchModelsForProvider = useProviderStore((s) => s.fetchModelsForProvider);
 
   const wechat: BotChannelView | undefined = useMemo(
     () => channels.find((c) => c.channelType === "wechat_ilink") ?? channels[0],
@@ -101,35 +99,6 @@ export function BotSettingsTab() {
       ...wechat.settings,
     });
   }, [wechat]);
-
-  const effectiveProviderId =
-    settingsDraft.providerId || defaultProviderId || null;
-  const effectiveProvider = useMemo(
-    () => providers.find((p) => p.id === effectiveProviderId) ?? null,
-    [providers, effectiveProviderId],
-  );
-  const providerModels = useMemo(() => {
-    const key = effectiveProviderId ?? "default";
-    const fetched = modelsByProvider[key] ?? [];
-    const merged = [...fetched];
-    if (effectiveProvider?.models) {
-      for (const m of effectiveProvider.models) {
-        if (!merged.some((item) => item.id === m.id)) merged.push(m);
-      }
-    }
-    if (
-      effectiveProvider?.defaultModel &&
-      !merged.some((item) => item.id === effectiveProvider.defaultModel)
-    ) {
-      merged.unshift({ id: effectiveProvider.defaultModel });
-    }
-    return merged;
-  }, [effectiveProviderId, modelsByProvider, effectiveProvider]);
-
-  useEffect(() => {
-    if (!wechat) return;
-    void fetchModelsForProvider(effectiveProviderId);
-  }, [wechat, effectiveProviderId, fetchModelsForProvider]);
 
   const statusInfo = STATUS_META[wechat?.status ?? "unbound"];
   const isBound = Boolean(wechat?.hasCredential);
@@ -407,36 +376,9 @@ export function BotSettingsTab() {
               </select>
             </div>
 
-            <div className="space-y-1.5">
-              <label
-                htmlFor="bot-model-select"
-                className="block font-medium text-ink"
-              >
-                模型（留空自动使用供应商默认模型）
-              </label>
-              <Input
-                id="bot-model-select"
-                list="bot-model-options"
-                value={settingsDraft.model ?? ""}
-                onChange={(e) =>
-                  setSettingsDraft((prev) => ({
-                    ...prev,
-                    model: e.target.value.trim() || null,
-                  }))
-                }
-                placeholder={
-                  effectiveProvider?.defaultModel
-                    ? `自动：${effectiveProvider.defaultModel}`
-                    : "自动选择当前供应商默认模型"
-                }
-                className="h-8 font-mono text-[11px]"
-              />
-              <datalist id="bot-model-options">
-                {providerModels.map((m) => (
-                  <option key={m.id} value={m.id} />
-                ))}
-              </datalist>
-            </div>
+            <p className="text-xs text-muted-foreground">
+              模型按会话保存。在微信中发送 /model 查看，/model &lt;编号或模型ID&gt; 切换当前会话模型，/model auto 恢复默认。
+            </p>
           </div>
 
           <div className="space-y-1.5">
@@ -556,7 +498,7 @@ export function BotSettingsTab() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <span className="text-[11px] text-graphite">
-              审批策略沿用「引擎与路径」全局设置；微信常用指令：/status、/sessions all、/peek、/ws、/new、/model、/stop
+              审批策略沿用「引擎与路径」全局设置；微信常用指令：/status、/sessions all、/peek、/ws、/new、/rename、/delete、/model、/stop
             </span>
             <Button
               size="sm"

@@ -105,7 +105,7 @@ const ChatEmptyState = memo(function ChatEmptyState() {
   return (
     <div className="mx-auto flex min-h-full max-w-[900px] flex-col items-center justify-center gap-9 px-4 py-12 text-center">
       <OrbitLogo variant="mono" className="h-16 w-16 text-steel/60" />
-      <h2 className="text-[18px] font-normal leading-[1.5] tracking-[-0.015em] text-ink">
+      <h2 className="text-[18px] font-normal leading-[1.5] tracking-[-0.015em] text-steel">
         {workspaceName ? (
           <>你想让我们在 {workspaceName} 中构建什么？</>
         ) : (
@@ -128,9 +128,10 @@ const UserMessageRow = memo(function UserMessageRow({
   const msgText = useMemo(() => getMessageText(message), [message]);
 
   return (
-    <div className="flex justify-end" aria-label="用户消息">
+    <div className="flex justify-end" aria-label={typeof message.content.orbitTaskReportId === "string" ? "自动任务回报" : "用户消息"}>
       <div className="group/message min-w-0 max-w-[90%] sm:max-w-[85%]">
-        <div className="space-y-2 rounded-[24px] bg-surface-bubble px-4 py-2.5 text-message-human">
+        <div className="ml-auto w-fit max-w-full space-y-2 rounded-[24px] bg-surface-bubble px-4 py-2.5 text-message-human">
+          {typeof message.content.orbitTaskReportId === "string" && <span className="text-[11px] text-steel">自动回报</span>}
           {msgAttachments.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
               {msgAttachments.map((att) => (

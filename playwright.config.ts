@@ -8,16 +8,21 @@ const useSystemChrome =
 
 export default defineConfig({
   testDir: "./e2e",
+  globalSetup: "./e2e/helpers/global-setup.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 2 : undefined,
+  workers: process.env.CI ? 2 : 4,
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
     baseURL: "http://127.0.0.1:1420",
     trace: "on-first-retry",
     screenshot: "only-on-failure",
     viewport: { width: 1360, height: 860 },
+  },
+  expect: {
+    // 每个用例都会启动独立 daemon 和 mock Codex，并行满载时首轮响应可能超过 5 秒。
+    timeout: 10_000,
   },
   projects: [
     {

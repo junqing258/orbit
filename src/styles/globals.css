@@ -48,6 +48,9 @@
   --color-danger-soft: var(--oai-danger-soft);
   --color-danger-border: var(--oai-danger-border);
   --color-warning-soft: var(--oai-warning-soft);
+  --color-caution: var(--oai-caution);
+  --color-caution-soft: var(--oai-caution-soft);
+  --color-caution-border: var(--oai-caution-border);
 
   /* Imagery accents (strictly for in-content gradient mesh artwork, never chrome) */
   --color-accent-marigold: #ffea8f;
@@ -100,6 +103,9 @@
   --oai-danger-soft: rgba(201, 59, 0, 0.07);
   --oai-danger-border: rgba(201, 59, 0, 0.24);
   --oai-warning-soft: rgba(255, 225, 91, 0.28);
+  --oai-caution: #e0761a;
+  --oai-caution-soft: rgba(237, 124, 32, 0.12);
+  --oai-caution-border: rgba(237, 124, 32, 0.4);
 
   --background: #ffffff;
   --foreground: #000000;
@@ -162,6 +168,9 @@
   --oai-danger-soft: rgba(224, 82, 38, 0.14);
   --oai-danger-border: rgba(224, 82, 38, 0.34);
   --oai-warning-soft: rgba(255, 225, 91, 0.14);
+  --oai-caution: #f5934a;
+  --oai-caution-soft: rgba(245, 147, 74, 0.16);
+  --oai-caution-border: rgba(245, 147, 74, 0.42);
 
   --background: #0d0d0d;
   --foreground: #ffffff;

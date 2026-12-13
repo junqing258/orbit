@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type {
   RuntimeInfo,
   StructuredFileDiff,
@@ -36,7 +36,7 @@ export function RightPanel({ headerActions }: RightPanelProps) {
   const [loading, setLoading] = useState(false);
 
   const loadGit = async () => {
-    if (!activeWorkspaceId || !isTauriRuntime()) return;
+    if (!activeWorkspaceId || !hasDaemonRuntime()) return;
     setLoading(true);
     try {
       const list = await ipc.diffWorkspaceStatus(activeWorkspaceId);
@@ -49,7 +49,7 @@ export function RightPanel({ headerActions }: RightPanelProps) {
   };
 
   const loadRuntimes = async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     setLoading(true);
     try {
       const list = await ipc.runtimeList();
@@ -70,7 +70,7 @@ export function RightPanel({ headerActions }: RightPanelProps) {
   }, [activeWorkspaceId, rightPanelTab, refreshStaticPreview]);
 
   const openDiff = async (relPath: string) => {
-    if (!activeWorkspaceId || !isTauriRuntime()) return;
+    if (!activeWorkspaceId || !hasDaemonRuntime()) return;
     setSelectedFile(relPath);
     const diff = await ipc.diffGetFileHunks(activeWorkspaceId, relPath);
     setFileDiff(diff);
@@ -80,7 +80,6 @@ export function RightPanel({ headerActions }: RightPanelProps) {
     <aside className="flex h-full w-[420px] shrink-0 flex-col border-l border-hairline bg-surface-panel">
       {/* Aligned 52px Top Header — mirrors Nexo InspectorDrawer */}
       <header
-        data-tauri-drag-region
         className="titlebar-drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-titlebar px-4 select-none"
       >
         <span className="pointer-events-none truncate text-[13px] font-semibold tracking-[-0.01em] text-ink">

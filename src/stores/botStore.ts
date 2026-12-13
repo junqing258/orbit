@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type {
   BotChannelRuntimeState,
   BotChannelUpdateInput,
@@ -43,7 +43,7 @@ export const useBotStore = create<BotState>((set, get) => ({
   error: null,
 
   loadChannels: async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     set({ loading: true });
     try {
       const channels = await ipc.botChannelList();
@@ -57,7 +57,7 @@ export const useBotStore = create<BotState>((set, get) => ({
   },
 
   loadBindings: async () => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     try {
       const bindings = await ipc.botBindingsList();
       set({ bindings });
@@ -67,7 +67,7 @@ export const useBotStore = create<BotState>((set, get) => ({
   },
 
   loadLogs: async (channelId) => {
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     try {
       const logs = await ipc.botMessageLogs(channelId, 40);
       set((state) => ({
@@ -101,7 +101,7 @@ export const useBotStore = create<BotState>((set, get) => ({
 
   cancelWechatQr: async () => {
     try {
-      if (isTauriRuntime()) {
+      if (hasDaemonRuntime()) {
         await ipc.botWechatQrCancel();
       }
     } finally {

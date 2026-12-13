@@ -5,7 +5,8 @@ import { ChatPane } from "@/features/chat/ChatPane";
 import { RightPanel } from "@/features/diff/RightPanel";
 import { SettingsDialog } from "@/features/settings/SettingsDialog";
 import { Sidebar } from "@/features/workspace/Sidebar";
-import { ipc } from "@/lib/ipc/client";
+import { hasDesktopBridge, ipc } from "@/lib/ipc/client";
+import type { BackendStatus } from "@/lib/ipc/desktop-contract";
 import { cn } from "@/lib/utils";
 import { useBotStore } from "@/stores/botStore";
 import { useChatStore } from "@/stores/chatStore";
@@ -34,6 +35,8 @@ export function App() {
   const updateSessionTitle = useSessionStore((s) => s.updateSessionTitle);
   const pendingApprovalCount = useChatStore((s) => s.pendingApprovals.length);
   const loadSessionMessages = useChatStore((s) => s.loadSessionMessages);
+  const recoverSessionMessages = useChatStore((s) => s.recoverSessionMessages);
+  const replaceApprovals = useChatStore((s) => s.replaceApprovals);
   const applyStreamBatch = useChatStore((s) => s.applyStreamBatch);
   const upsertItem = useChatStore((s) => s.upsertItem);
   const addApproval = useChatStore((s) => s.addApproval);
@@ -61,6 +64,43 @@ export function App() {
   const openSettingsTab = useUiStore((s) => s.openSettingsTab);
 
   const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(theme));
+  const [backendFailure, setBackendFailure] = useState<string | null>(null);
+  const [backendRetrying, setBackendRetrying] = useState(false);
+
+  // Electron shows a readable daemon failure and an explicit retry entry.
+  useEffect(() => {
+    if (!hasDesktopBridge()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const sync = async (status?: BackendStatus) => {
+      const current = status ?? (await ipc.getBackendStatus());
+      if (disposed) return;
+      if (current === "failed" || current === "disconnected") {
+        const reason = await ipc.getBackendError();
+        if (!disposed) {
+          setBackendFailure(
+            reason ??
+              (current === "failed"
+                ? "Orbit 后端启动失败"
+                : "Orbit 后端连接已断开"),
+          );
+        }
+      } else {
+        setBackendFailure(null);
+      }
+    };
+    void sync().catch(() => {});
+    void ipc.onBackendStatusChanged((status) => {
+      void sync(status).catch(() => {});
+    }).then((off) => {
+      if (disposed) off();
+      else unlisten = off;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   // Sync theme classes & system color-scheme listener (aligned with Nexo)
   useEffect(() => {
@@ -78,9 +118,10 @@ export function App() {
     };
   }, [theme]);
 
-  // Initial hydration + Tauri event subscriptions
+  // Initial hydration + backend event subscriptions
   useEffect(() => {
-    void loadWorkspaces();
+    const workspaceLoadError = "无法加载项目，请检查 Orbit 后端服务是否已启动。";
+    void loadWorkspaces().catch(() => setError(workspaceLoadError));
     void loadProviders();
     void loadSettings();
     void refreshStaticPreview();
@@ -89,10 +130,59 @@ export function App() {
 
     const unlisteners: Array<() => void> = [];
     let disposed = false;
+    let recovering = false;
+
+    const recoverBackend = async () => {
+      if (recovering) return;
+      recovering = true;
+      try {
+        await Promise.all([loadWorkspaces(), loadProviders(), loadSettings()]);
+        const workspaceId = useWorkspaceStore.getState().activeWorkspaceId;
+        const sessionId = useSessionStore.getState().activeSessionId;
+        const tasks: Promise<unknown>[] = [
+          ipc.approvalListPending().then(replaceApprovals),
+        ];
+        if (workspaceId) {
+          tasks.push(loadSessions(workspaceId, { preserveActive: true }));
+        }
+        if (sessionId) tasks.push(recoverSessionMessages(sessionId));
+        await Promise.all(tasks);
+        if (useChatStore.getState().errorBanner === workspaceLoadError) setError(null);
+      } catch (error) {
+        console.error("Orbit 后端重连后的状态恢复失败", error);
+        setError("后端已重连，但状态恢复失败，请刷新页面后重试");
+      } finally {
+        recovering = false;
+      }
+    };
 
     void (async () => {
       const fns = await Promise.all([
+        ipc.onBackendRecovered(() => {
+          void recoverBackend();
+        }),
         ipc.onSessionTitleUpdated(updateSessionTitle),
+        ipc.onSessionChanged(({ workspaceId, deletedSessionId }) => {
+          if (deletedSessionId) {
+            // Clear the deleted session synchronously, before the terminal task
+            // event can dispatch its next queued message.
+            useMessageQueueStore.setState(state => ({ queues: { ...state.queues, [deletedSessionId]: [] }, paused: { ...state.paused, [deletedSessionId]: true } }));
+            useSessionStore.setState(state => {
+              const sessions = (state.sessionsByWorkspace[workspaceId] ?? []).filter(s => s.id !== deletedSessionId);
+              return { sessionsByWorkspace: { ...state.sessionsByWorkspace, [workspaceId]: sessions },
+                activeSessionId: state.activeSessionId === deletedSessionId ? sessions.find(s => !s.isArchived)?.id ?? null : state.activeSessionId };
+            });
+          }
+          const store = useSessionStore.getState();
+          const activeBelongsHere = (store.sessionsByWorkspace[workspaceId] ?? []).some(s => s.id === store.activeSessionId);
+          void loadSessions(workspaceId, { preserveActive: !activeBelongsHere });
+        }),
+        ipc.onSessionSelected((session) => {
+          useSessionStore.setState(state => ({ sessionsByWorkspace: { ...state.sessionsByWorkspace,
+            [session.workspaceId]: [session, ...(state.sessionsByWorkspace[session.workspaceId] ?? []).filter(s => s.id !== session.id)] }, activeSessionId: session.id }));
+          useWorkspaceStore.getState().selectWorkspace(session.workspaceId);
+          useProviderStore.getState().setDefaultProvider(session.providerId);
+        }),
         ipc.onSessionCreated((session) => {
           void loadSessions(session.workspaceId, { preserveActive: true });
         }),
@@ -112,9 +202,11 @@ export function App() {
         ipc.onTaskStatusChanged((event) => {
           void useMessageQueueStore.getState().handleTaskStatus(event);
         }),
-        ipc.onProviderRefreshed(({ providers, ccswitchDetected }) => {
-          applyRefreshed(providers, ccswitchDetected);
-        }),
+        ipc.onProviderRefreshed(
+          ({ providers, ccswitchDetected, defaultProviderId }) => {
+            applyRefreshed(providers, ccswitchDetected, defaultProviderId);
+          },
+        ),
         ipc.onStaticServerStatusChanged((status) => {
           setStaticServerStatus(status);
         }),
@@ -160,6 +252,8 @@ export function App() {
     loadBotLogs,
     applyBotRuntimeState,
     applyBotQrStatus,
+    replaceApprovals,
+    recoverSessionMessages,
     setError,
   ]);
 
@@ -253,7 +347,26 @@ export function App() {
   );
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+    <div className="relative flex h-screen w-screen overflow-hidden bg-background text-foreground">
+      {backendFailure && (
+        <div
+          role="alert"
+          className="absolute left-1/2 top-3 z-50 flex max-w-[min(720px,90vw)] -translate-x-1/2 items-center gap-3 rounded-lg border border-destructive/30 bg-card px-4 py-2 text-xs text-card-foreground shadow-lg"
+        >
+          <span className="min-w-0 flex-1 break-words text-destructive">{backendFailure}</span>
+          <button
+            type="button"
+            className="shrink-0 rounded-md bg-ink px-2.5 py-1 text-xs font-medium text-white disabled:opacity-60"
+            disabled={backendRetrying}
+            onClick={() => {
+              setBackendRetrying(true);
+              void ipc.retryBackend().finally(() => setBackendRetrying(false));
+            }}
+          >
+            {backendRetrying ? "正在重试…" : "重试后端"}
+          </button>
+        </div>
+      )}
       <Sidebar />
       <div className="flex min-w-0 flex-1 overflow-hidden bg-surface-chat">
         <ChatPane

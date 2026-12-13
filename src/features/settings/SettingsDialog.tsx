@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import {
   Bot,
   CheckCircle2,
@@ -11,6 +11,7 @@ import {
   Moon,
   Palette,
   RefreshCw,
+  Search,
   Sun,
   Terminal,
   Trash2,
@@ -24,12 +25,11 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ipc, isTauriRuntime } from "@/lib/ipc/client";
+import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type {
   AppSettings,
   CodexBinaryInfo,
@@ -66,6 +66,45 @@ const THEME_OPTIONS: Array<{
     desc: "自动与 macOS / 操作系统外观保持同步",
     icon: Monitor,
   },
+];
+
+type SettingsTabMeta = {
+  label: string;
+  description: string;
+  icon: typeof Sun;
+};
+
+const SETTINGS_TAB_META: Record<SettingsTabKey, SettingsTabMeta> = {
+  providers: {
+    label: "供应商管理",
+    description: "统一由 CC Switch 管理，Orbit 只读同步配置。",
+    icon: KeyRound,
+  },
+  engine: {
+    label: "引擎与路径",
+    description: "配置 Codex CLI 的自动探测与自定义二进制路径。",
+    icon: Terminal,
+  },
+  preview: {
+    label: "静态预览",
+    description: "托管 Agent 生成的静态页面，并返回局域网访问地址。",
+    icon: Globe,
+  },
+  appearance: {
+    label: "界面外观",
+    description: "选择 Orbit 的界面主题与显示模式。",
+    icon: Palette,
+  },
+  bot: {
+    label: "微信 Bot",
+    description: "配置微信远程 Bot 的扫码绑定与消息行为。",
+    icon: Bot,
+  },
+};
+
+const SETTINGS_TAB_GROUPS: Array<{ label?: string; tabs: SettingsTabKey[] }> = [
+  { tabs: ["providers", "engine", "appearance"] },
+  { label: "连接", tabs: ["preview", "bot"] },
 ];
 
 export function SettingsDialog() {
@@ -108,8 +147,26 @@ export function SettingsDialog() {
     ...(settings?.staticServer ?? {}),
   };
 
+  const [navQuery, setNavQuery] = useState("");
+  const normalizedQuery = navQuery.trim().toLowerCase();
+  const visibleGroups = SETTINGS_TAB_GROUPS.map((group) => ({
+    ...group,
+    tabs: group.tabs.filter((key) => {
+      if (!normalizedQuery) return true;
+      const meta = SETTINGS_TAB_META[key];
+      return `${meta.label} ${meta.description}`
+        .toLowerCase()
+        .includes(normalizedQuery);
+    }),
+  })).filter((group) => group.tabs.length > 0);
+  const activeMeta = SETTINGS_TAB_META[activeTab];
+
   useEffect(() => {
-    if (!settingsOpen || !isTauriRuntime()) return;
+    if (!settingsOpen) setNavQuery("");
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!settingsOpen || !hasDaemonRuntime()) return;
     void (async () => {
       const s = await ipc.settingsGet();
       setSettings(s);
@@ -122,7 +179,7 @@ export function SettingsDialog() {
   const handleSaveSettings = async (next: AppSettings) => {
     setSettings(next);
     setStoreSettings(next);
-    if (!isTauriRuntime()) return;
+    if (!hasDaemonRuntime()) return;
     const saved = await ipc.settingsUpdate(next);
     setSettings(saved);
     setStoreSettings(saved);
@@ -192,44 +249,92 @@ export function SettingsDialog() {
 
   return (
     <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Orbit 本地偏好与供应商设置</DialogTitle>
-          <DialogDescription>
-            供应商统一由 CC Switch 管理，Orbit 只读同步配置。
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogContent className="h-[min(85vh,760px)] max-w-5xl overflow-hidden p-0">
         <Tabs
           value={activeTab}
           onValueChange={(v) => setActiveTab(v as SettingsTabKey)}
+          orientation="vertical"
+          className="flex h-full min-h-0"
         >
-          {/* Segmented Pill Tabs — aligned with Nexo SettingsDialog */}
-          <TabsList variant="pill" className="w-full">
-            <TabsTrigger value="providers" className="flex-1 gap-1.5 py-2">
-              <KeyRound className="h-3.5 w-3.5" />
-              供应商管理 ({providers.length})
-            </TabsTrigger>
-            <TabsTrigger value="engine" className="flex-1 gap-1.5 py-2">
-              <Terminal className="h-3.5 w-3.5" />
-              引擎与路径
-            </TabsTrigger>
-            <TabsTrigger value="preview" className="flex-1 gap-1.5 py-2">
-              <Globe className="h-3.5 w-3.5" />
-              静态预览
-            </TabsTrigger>
-            <TabsTrigger value="bot" className="flex-1 gap-1.5 py-2">
-              <Bot className="h-3.5 w-3.5" />
-              微信 Bot
-            </TabsTrigger>
-            <TabsTrigger value="appearance" className="flex-1 gap-1.5 py-2">
-              <Palette className="h-3.5 w-3.5" />
-              界面外观
-            </TabsTrigger>
-          </TabsList>
+          {/* Left navigation rail — grouped settings categories */}
+          <aside className="flex w-[236px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar">
+            <div className="px-5 pb-4 pt-5">
+              <DialogTitle className="text-[18px]">设置</DialogTitle>
+              <DialogDescription className="sr-only">
+                Orbit 本地偏好与供应商设置
+              </DialogDescription>
+            </div>
 
+            <div className="px-3 pb-3">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-steel" />
+                <Input
+                  value={navQuery}
+                  onChange={(e) => setNavQuery(e.target.value)}
+                  aria-label="搜索设置"
+                  placeholder="搜索"
+                  className="h-9 rounded-[8px] pl-9 pr-3 text-[13px]"
+                />
+              </div>
+            </div>
+
+            <TabsList
+              variant="sidebar"
+              aria-label="设置分类"
+              className="min-h-0 flex-1 overflow-y-auto px-3 pb-4"
+            >
+              {visibleGroups.map((group, groupIndex) => (
+                <Fragment key={group.label ?? `group-${groupIndex}`}>
+                  {group.label && (
+                    <div
+                      role="presentation"
+                      className="px-2.5 pb-1.5 pt-4 text-[11px] font-medium text-steel"
+                    >
+                      {group.label}
+                    </div>
+                  )}
+                  {group.tabs.map((key) => {
+                    const meta = SETTINGS_TAB_META[key];
+                    const Icon = meta.icon;
+                    return (
+                      <TabsTrigger key={key} value={key}>
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="truncate">{meta.label}</span>
+                        {key === "providers" && (
+                          <span
+                            aria-hidden="true"
+                            className="ml-auto shrink-0 text-[11px] tabular-nums text-steel"
+                          >
+                            {providers.length}
+                          </span>
+                        )}
+                      </TabsTrigger>
+                    );
+                  })}
+                </Fragment>
+              ))}
+              {visibleGroups.length === 0 && (
+                <p className="px-2.5 py-6 text-center text-[12px] text-steel">
+                  没有匹配的设置项
+                </p>
+              )}
+            </TabsList>
+          </aside>
+
+          {/* Right content pane */}
+          <div className="flex min-w-0 flex-1 flex-col">
+            <header className="shrink-0 px-8 pb-5 pr-16 pt-7">
+              <h2 className="text-[20px] font-medium tracking-[-0.01em] text-ink">
+                {activeMeta.label}
+              </h2>
+              <p className="mt-1 text-[13px] leading-relaxed text-steel">
+                {activeMeta.description}
+              </p>
+            </header>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8">
           {/* Providers Tab */}
-          <TabsContent value="providers" className="space-y-4">
+          <TabsContent value="providers" className="mt-0 space-y-4">
             <Card>
               <CardHeader className="pb-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -349,7 +454,7 @@ export function SettingsDialog() {
           </TabsContent>
 
           {/* Engine Tab */}
-          <TabsContent value="engine" className="space-y-4">
+          <TabsContent value="engine" className="mt-0 space-y-4">
             <Card>
               <CardHeader className="pb-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -417,7 +522,7 @@ export function SettingsDialog() {
           </TabsContent>
 
           {/* Static Preview Server Tab */}
-          <TabsContent value="preview" className="space-y-4">
+          <TabsContent value="preview" className="mt-0 space-y-4">
             <Card>
               <CardHeader className="pb-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -616,7 +721,7 @@ export function SettingsDialog() {
           </TabsContent>
 
           {/* Appearance Tab */}
-          <TabsContent value="appearance" className="space-y-4">
+          <TabsContent value="appearance" className="mt-0 space-y-4">
             <Card>
               <CardHeader className="pb-2.5">
                 <CardTitle className="text-[13px]">界面主题</CardTitle>
@@ -662,9 +767,11 @@ export function SettingsDialog() {
               </CardContent>
             </Card>
           </TabsContent>
-          <TabsContent value="bot" className="space-y-4">
+          <TabsContent value="bot" className="mt-0 space-y-4">
             <BotSettingsTab />
           </TabsContent>
+            </div>
+          </div>
         </Tabs>
       </DialogContent>
     </Dialog>
