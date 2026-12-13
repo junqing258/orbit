@@ -89,7 +89,7 @@ export function ApprovalPolicyPicker({
           <TriggerIcon className="h-[18px] w-[18px] shrink-0 stroke-[1.85]" />
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" className="w-[min(320px,calc(100vw-24px))] space-y-3 rounded-xl border border-hairline p-2 shadow-modal">
+      <PopoverContent side="top" align="start" className="w-[min(320px,calc(100vw-24px))] space-y-3 p-2">
         <div className="space-y-1.5">
           <div className="px-2 py-1 text-[11px] font-medium text-steel">
             审批权限策略
@@ -106,7 +106,7 @@ export function ApprovalPolicyPicker({
                   aria-checked={selected}
                   onClick={() => void handleUpdate({ approvalPolicy: opt.value })}
                   className={cn(
-                    "flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2.5 text-left transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+                    "flex w-full cursor-pointer items-start gap-2.5 rounded-[6px] px-2.5 py-2.5 text-left transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
                     selected && "bg-soft-cloud",
                   )}
                 >
@@ -157,7 +157,7 @@ export function ApprovalPolicyPicker({
           <div
             role="radiogroup"
             aria-label="工作区沙箱"
-            className="grid grid-cols-3 gap-1 rounded-lg bg-soft-cloud p-1"
+            className="grid grid-cols-3 gap-1 rounded-[6px] bg-soft-cloud p-1"
           >
             {SANDBOX_OPTIONS.map((opt) => {
               const selected = opt.value === sandbox;
@@ -169,7 +169,7 @@ export function ApprovalPolicyPicker({
                   aria-checked={selected}
                   onClick={() => void handleUpdate({ sandboxMode: opt.value })}
                   className={cn(
-                    "cursor-pointer rounded-md py-1.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring font-medium transition-all",
+                    "cursor-pointer rounded-[4px] py-1.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring font-medium transition-all",
                     selected
                       ? "bg-canvas text-ink shadow-lift"
                       : "text-graphite hover:text-ink",

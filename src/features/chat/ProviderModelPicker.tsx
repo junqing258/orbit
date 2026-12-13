@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
   Check,
   ChevronDown,
   RefreshCw,
@@ -35,7 +34,6 @@ interface ProviderModelPickerProps {
   effort: string;
   effortOptions: readonly EffortOption[];
   effortShort: string;
-  hasConversation?: boolean;
   onSelectProvider: (
     providerId: string | null,
     preferredModelId?: string,
@@ -84,7 +82,6 @@ export function ProviderModelPicker({
   effort,
   effortOptions,
   effortShort,
-  hasConversation = false,
   onSelectProvider,
   onSelectModel,
   onSelectEffort,
@@ -255,17 +252,6 @@ export function ProviderModelPicker({
             />
           </button>
         </div>
-
-        {/* In-conversation model switch performance reminder */}
-        {hasConversation && (
-          <div
-            role="note"
-            className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-50/75 px-3 py-1.5 text-[11px] leading-snug text-amber-800 dark:border-amber-400/20 dark:bg-amber-950/35 dark:text-amber-300"
-          >
-            <AlertTriangle className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span>会话中切换模型可能导致提示词缓存失效与性能下降</span>
-          </div>
-        )}
 
         {/* Two-column Provider Rail + Model List (matching reference screenshot 2) */}
         <div className="flex h-[224px] min-h-0">

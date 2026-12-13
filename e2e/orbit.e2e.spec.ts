@@ -141,7 +141,7 @@ test.describe("Orbit Desktop E2E", () => {
     // Open Settings & Provider dialog.
     await page.getByRole("button", { name: "设置与供应商管理" }).click();
     await expect(
-      page.getByRole("heading", { name: "Orbit 本地偏好与供应商设置" }),
+      page.getByRole("heading", { name: "设置" }),
     ).toBeVisible();
     await expect(page.getByText("未检测到 CC Switch")).toBeVisible();
     await expect(page.getByRole("button", { name: "打开 CC Switch" })).toBeVisible();

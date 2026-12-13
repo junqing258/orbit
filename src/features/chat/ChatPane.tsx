@@ -1644,9 +1644,10 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         )}
 
         {/* Floating Prompt Composer — minimal Codex/ChatGPT card */}
+        {/* 输入区背景遮罩用 w-screen 横向铺满面板，必须裁掉横向溢出，避免底部出现横向滚动条。 */}
         <div
           ref={composerOverlayRef}
-          className="chat-gutter pointer-events-none absolute inset-x-0 bottom-0 z-20 max-h-full overflow-y-auto bg-transparent pt-2 pb-5 [scrollbar-gutter:stable_both-edges]"
+          className="chat-gutter pointer-events-none absolute inset-x-0 bottom-0 z-20 max-h-full overflow-x-hidden overflow-y-auto bg-transparent pt-2 pb-5 [scrollbar-gutter:stable_both-edges]"
         >
           <div className="chat-content relative">
             {modelSwitchWarning &&
@@ -1963,7 +1964,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                       effort={effort}
                       effortOptions={effortOptions}
                       effortShort={effortShort}
-                      hasConversation={hasConversation}
                       onSelectProvider={handleSelectProvider}
                       onSelectModel={(nextModel) => {
                         handleSelectModel(nextModel);

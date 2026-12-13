@@ -146,12 +146,9 @@ test.describe("Composer Slash Command & @ Mention E2E", () => {
     await input.press("Enter");
     await expect(page.getByText("先检查当前代码结构", { exact: true })).toBeVisible();
 
-    // Opening model picker during an ongoing session shows preventive reminder
+    // Open the model picker and switch to another model
     const picker = page.getByTitle(/切换供应商、模型与推理强度/);
     await picker.click();
-    await expect(page.getByRole("note")).toContainText(
-      "会话中切换模型可能导致提示词缓存失效与性能下降",
-    );
 
     // Switching to another model shows the alert banner above the composer
     await page.getByRole("button", { name: /account-model/ }).click();

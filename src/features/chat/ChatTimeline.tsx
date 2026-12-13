@@ -105,7 +105,7 @@ const ChatEmptyState = memo(function ChatEmptyState() {
   return (
     <div className="mx-auto flex min-h-full max-w-[900px] flex-col items-center justify-center gap-9 px-4 py-12 text-center">
       <OrbitLogo variant="mono" className="h-16 w-16 text-steel/60" />
-      <h2 className="text-[18px] font-normal leading-[1.5] tracking-[-0.015em] text-ink">
+      <h2 className="text-[18px] font-normal leading-[1.5] tracking-[-0.015em] text-steel">
         {workspaceName ? (
           <>你想让我们在 {workspaceName} 中构建什么？</>
         ) : (

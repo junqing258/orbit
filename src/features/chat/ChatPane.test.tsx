@@ -928,12 +928,9 @@ describe("ChatPane integration", () => {
       screen.queryByRole("alert", { name: "会话中切换模型性能提醒" }),
     ).not.toBeInTheDocument();
 
-    // Opening model picker in an ongoing session shows preventive reminder note
+    // Open the model picker and select a different model
     const pickerTrigger = screen.getByTitle(/切换供应商、模型与推理强度/);
     fireEvent.click(pickerTrigger);
-    expect(screen.getByRole("note")).toHaveTextContent(
-      /会话中切换模型可能导致提示词缓存失效与性能下降/,
-    );
 
     // Selecting a different model triggers the performance degradation alert banner
     fireEvent.click(screen.getByText("gpt-5.4"));
