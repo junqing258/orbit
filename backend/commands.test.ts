@@ -53,6 +53,19 @@ async function call(
 }
 
 describe("RPC dispatch", () => {
+  it("creates and reuses a general chat workspace when no project is selected", async () => {
+    const state = stateForTest();
+    const first = await call(state, "session_create", {}) as { id: string; workspaceId: string };
+    const second = await call(state, "session_create", { workspaceId: null }) as { id: string; workspaceId: string };
+    expect(second.id).not.toBe(first.id);
+    expect(second.workspaceId).toBe(first.workspaceId);
+    const workspace = state.db.getWorkspace(first.workspaceId)!;
+    expect(workspace.name).toBe("通用聊天");
+    expect(workspace.rootPath).toBe(path.join(state.homeDir, ".orbit", "general-chat"));
+    expect(fs.statSync(workspace.rootPath).isDirectory()).toBe(true);
+    expect(state.db.listSessions(first.workspaceId, false)).toHaveLength(2);
+  });
+
   it("accepts camelCase arguments and reports unknown names", async () => {
     const state = stateForTest();
     const added = (await call(state, "workspace_add", {

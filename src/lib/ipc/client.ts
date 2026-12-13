@@ -421,7 +421,7 @@ export const ipc = {
   sessionList: (workspaceId: string, includeArchived = false) =>
     call<Session[]>("session_list", { workspaceId, includeArchived }),
   sessionCreate: (params: {
-    workspaceId: string;
+    workspaceId: string | null;
     title?: string;
     providerId?: string | null;
     model?: string | null;

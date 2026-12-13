@@ -200,7 +200,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const [sending, setSending] = useState(false);
   const sendInFlightRef = useRef(false);
   const [pendingSend, setPendingSend] = useState<{
-    workspaceId: string;
+    workspaceId: string | null;
     sessionId: string | null;
     dispatch: PendingDispatchMessage;
   } | null>(null);
@@ -624,10 +624,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   ]);
 
   const handleCreateSessionWithCurrentModel = useCallback(async () => {
-    if (!activeWorkspaceId) {
-      setError("请先在左侧添加项目目录后再新建会话");
-      return;
-    }
     setModelSwitchWarning(null);
     setError(null);
     try {
@@ -1012,7 +1008,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     turnAttachments: TurnAttachment[],
   ) => {
     if (sendInFlightRef.current) return;
-    if (!activeWorkspaceId) { setError("请先在左侧添加或选择项目目录"); return; }
     sendInFlightRef.current = true;
     const requestId = `send-${crypto.randomUUID()}`;
     const chatAtSend = useChatStore.getState();
@@ -1026,7 +1021,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     setError(null);
     timelineRef.current?.pinAndScrollToBottom();
     try {
-      let sid = activeSessionId;
+      let sid = activeSession?.id;
       if (!sid) {
         const created = await createSession(activeWorkspaceId, { providerId: effectiveProviderId, model });
         sid = created.id;
@@ -1083,10 +1078,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     switch (name) {
       case "new":
       case "reset": {
-        if (!activeWorkspaceId) {
-          setError("请先在左侧添加项目目录后再新建会话");
-          return true;
-        }
         clearDraft();
         setAttachments([]);
         setError(null);
@@ -1483,7 +1474,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
       if (handled) return;
     }
 
-    if (!activeWorkspaceId) return;
     // A running model cannot read its next queued message. Recognize these
     // explicit interrupt phrases locally, without a classifier model.
     if (isBusy && ["停止当前任务", "暂停当前任务", "取消当前任务", "中断当前任务", "停止当前执行", "请停止当前任务"].includes(trimmed.replace(/[。！!]+$/u, ""))) {
@@ -2001,7 +1991,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                         title={isBusy ? "加入队列，当前回复结束后发送" : "发送"}
                         disabled={
                           !hasSendableInput ||
-                          !activeWorkspaceId ||
                           sending ||
                           activeSession?.isArchived
                         }

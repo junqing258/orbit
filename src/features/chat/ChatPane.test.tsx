@@ -127,6 +127,22 @@ describe("ChatPane integration", () => {
     });
   });
 
+  it("sends without a selected project and creates a general chat session", async () => {
+    const session = { ...useSessionStore.getState().sessionsByWorkspace["ws-1"][0], id: "general-session", workspaceId: "general-workspace" };
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null });
+    useSessionStore.setState({ sessionsByWorkspace: {}, activeSessionId: null });
+    const createSpy = vi.spyOn(ipc, "sessionCreate").mockResolvedValue(session);
+    vi.spyOn(ipc, "workspaceList").mockResolvedValue([{ id: "general-workspace", name: "通用聊天", rootPath: "/tmp/general-chat", createdAt: 1, updatedAt: 1, lastOpenedAt: 1 }]);
+    const sendSpy = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({ taskId: "general-task", runtimeId: "general-runtime", userMessage: { id: "general-message", sessionId: "general-session", taskId: "general-task", nativeItemId: null, seq: 1, role: "user", msgType: "text", content: { text: "你好" }, createdAt: 1 } });
+    render(<ChatPane />);
+    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), { target: { value: "你好" } });
+    expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: null })));
+    await waitFor(() => expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "general-session", prompt: "你好" })));
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("general-workspace");
+  });
+
   it("sends ordinary text directly to the session without a classifier and acknowledges Enter immediately", async () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);

@@ -1,4 +1,5 @@
 import path from "node:path";
+import fs from "node:fs";
 import { spawn } from "node:child_process";
 
 import type {
@@ -568,7 +569,12 @@ export async function dispatch(
         };
       }
       case "session_create": {
-        const workspaceId = requiredString(args, "workspaceId");
+        let workspaceId = optionalString(args, "workspaceId");
+        if (!workspaceId) {
+          const rootPath = path.join(state.homeDir, ".orbit", "general-chat");
+          fs.mkdirSync(rootPath, { recursive: true });
+          workspaceId = state.db.addWorkspace("通用聊天", rootPath).id;
+        }
         const settings = state.db.loadSettings();
         const requestedProvider = optionalString(args, "providerId");
         const chosenProvider = requestedProvider ?? state.effectiveDefaultProviderId();

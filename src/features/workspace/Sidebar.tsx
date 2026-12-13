@@ -489,10 +489,10 @@ export const Sidebar = memo(function Sidebar() {
   );
 
   const handleCreateSessionInWorkspace = useCallback(
-    (workspaceId: string) => {
+    (workspaceId: string | null) => {
       setShowArchived(false);
-      setWorkspaceCollapsed(workspaceId, false);
-      if (workspaceId !== activeWorkspaceId) {
+      if (workspaceId) setWorkspaceCollapsed(workspaceId, false);
+      if (workspaceId && workspaceId !== activeWorkspaceId) {
         selectWorkspace(workspaceId);
       }
       void createSession(workspaceId, {
@@ -656,11 +656,8 @@ export const Sidebar = memo(function Sidebar() {
       <div className="space-y-0.5 px-3 pb-2">
         <button
           type="button"
-          disabled={!activeWorkspaceId}
           onClick={() => {
-            if (activeWorkspaceId) {
-              handleCreateSessionInWorkspace(activeWorkspaceId);
-            }
+            handleCreateSessionInWorkspace(activeWorkspaceId);
           }}
           className="flex w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-[13px] font-medium text-charcoal transition-colors hover:bg-canvas/75 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
         >
