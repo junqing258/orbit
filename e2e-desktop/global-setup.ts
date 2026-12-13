@@ -7,11 +7,16 @@ export default async function globalSetup() {
     stdio: "inherit",
     timeout: 15 * 60 * 1000,
   });
-  execFileSync(
-    "cargo",
-    ["build", "-p", "orbit-daemon", "-p", "orbit-testkit", "--bins"],
-    { cwd: root, stdio: "inherit", timeout: 15 * 60 * 1000 },
-  );
+  execFileSync(process.execPath, ["scripts/build-electron.mjs"], {
+    cwd: root,
+    stdio: "inherit",
+    timeout: 5 * 60 * 1000,
+  });
+  execFileSync("sh", ["scripts/build-native-helpers.sh"], {
+    cwd: root,
+    stdio: "inherit",
+    timeout: 5 * 60 * 1000,
+  });
   execFileSync(process.execPath, ["scripts/build-electron-test.mjs"], {
     cwd: root,
     stdio: "inherit",

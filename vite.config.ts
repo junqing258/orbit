@@ -16,7 +16,7 @@ function daemonBootstrap(): Plugin {
     token: DEV_DAEMON_TOKEN,
   });
   return {
-    name: "orbit-daemon-bootstrap",
+    name: "orbit-backend-bootstrap",
     apply: "serve",
     transformIndexHtml() {
       // Electron 开发模式下 renderer 必须通过 preload 桥拿到后端连接，
@@ -45,7 +45,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: ["**/src-tauri/**", "**/crates/**", "**/target/**", "**/dist-electron/**"],
+      ignored: ["**/dist-electron/**"],
     },
   },
 });

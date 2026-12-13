@@ -80,7 +80,6 @@ export function RightPanel({ headerActions }: RightPanelProps) {
     <aside className="flex h-full w-[420px] shrink-0 flex-col border-l border-hairline bg-surface-panel">
       {/* Aligned 52px Top Header — mirrors Nexo InspectorDrawer */}
       <header
-        data-tauri-drag-region
         className="titlebar-drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-titlebar px-4 select-none"
       >
         <span className="pointer-events-none truncate text-[13px] font-semibold tracking-[-0.01em] text-ink">

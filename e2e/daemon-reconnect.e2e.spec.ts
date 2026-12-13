@@ -1,6 +1,6 @@
 import { expect, test } from "./helpers/fixtures";
 
-test("只重启 orbit-daemon 时窗口保留页面状态并自动恢复事件流", async ({
+test("只重启 Orbit 后端 时窗口保留页面状态并自动恢复事件流", async ({
   page,
   daemon,
 }) => {

@@ -3,8 +3,11 @@ import path from "node:path";
 import { expect, test } from "./helpers/fixtures";
 
 interface NativeCall {
-  cmd: string;
-  args?: Record<string, unknown>;
+  op: string;
+  path?: string;
+  url?: string;
+  workspaceId?: string | null;
+  destinationPath?: string;
 }
 
 test("消息中的网页和文件引用通过系统打开接口打开，保留当前会话", async ({
@@ -22,8 +25,8 @@ test("消息中的网页和文件引用通过系统打开接口打开，保留�
   fs.mkdirSync(savedDir, { recursive: true });
   const savedPath = path.join(savedDir, "方案.md");
 
-  // 浏览器里没有 Tauri 原生插件：安装一个记录调用的最小实现，
-  // 业务数据仍然由真实 orbit-daemon 提供。
+  // Browser E2E stands in for Electron's preload native bridge. Business data
+  // still comes from the real daemon.
   await page.addInitScript(
     ({ savedPath }: { savedPath: string }) => {
       const w = window as unknown as Record<string, unknown>;
@@ -37,19 +40,61 @@ test("消息中的网页和文件引用通过系统打开接口打开，保留�
           },
         },
       });
-      w.__TAURI_INTERNALS__ = {
-        invoke: async (cmd: string, args?: Record<string, unknown>) => {
-          (w.__NATIVE_CALLS__ as NativeCall[]).push({ cmd, args });
-          if (cmd === "plugin:opener|open_path" && w.__FAIL_OPENER__) {
+      const record = (call: NativeCall) => {
+        (w.__NATIVE_CALLS__ as NativeCall[]).push(call);
+      };
+      w.orbitDesktopNative = {
+        pickDirectory: async () => null,
+        pickFiles: async () => [],
+        openExternal: async (url: string) => {
+          record({ op: "openExternal", url });
+        },
+        getPathForFile: () => "",
+        fileAction: async (input: {
+          path: string;
+          workspaceId: string | null;
+          action: string;
+        }) => {
+          if (input.action === "open" && (w as { __FAIL_OPENER__?: boolean }).__FAIL_OPENER__) {
             throw new Error("文件不存在");
           }
-          if (cmd === "plugin:dialog|open") return "/Applications/Fake.app";
-          if (cmd === "plugin:dialog|save") return savedPath;
+          record({
+            op: input.action,
+            path: input.path,
+            workspaceId: input.workspaceId,
+          });
+          if (input.action === "save_as") {
+            const connection = (
+              w as {
+                __ORBIT_DAEMON__?: { url: string; token: string };
+              }
+            ).__ORBIT_DAEMON__;
+            if (!connection) throw new Error("daemon unavailable");
+            const response = await fetch(`${connection.url}/rpc`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${connection.token}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                cmd: "file_copy",
+                args: {
+                  path: input.path,
+                  workspaceId: input.workspaceId,
+                  destinationPath: savedPath,
+                },
+              }),
+            });
+            const body = (await response.json()) as {
+              ok: boolean;
+              data?: string;
+              error?: string;
+            };
+            if (!body.ok) throw new Error(body.error ?? "file_copy failed");
+            return body.data ?? savedPath;
+          }
           return null;
         },
-        transformCallback: (cb: unknown) => cb,
-        unregisterCallback: () => {},
-        convertFileSrc: (filePath: string) => filePath,
       };
     },
     { savedPath },
@@ -86,14 +131,14 @@ test("消息中的网页和文件引用通过系统打开接口打开，保留�
     (window as unknown as { __NATIVE_CALLS__: NativeCall[] }).__NATIVE_CALLS__,
   );
   expect(calls).toContainEqual({
-    cmd: "plugin:opener|open_url",
-    args: { url: "https://example.com/report", with: undefined },
+    op: "openExternal",
+    url: "https://example.com/report",
   });
   for (const relPath of ["docs/方案.md", "src/App.tsx", "docs/方案.md"]) {
-    const resolved = path.join(workspaceRoot, relPath);
     expect(calls).toContainEqual({
-      cmd: "plugin:opener|open_path",
-      args: { path: resolved, with: undefined },
+      op: "open",
+      path: relPath,
+      workspaceId: workspace.id,
     });
   }
   await expect(page.locator("main header h1")).toHaveText("初始研发会话");
@@ -125,8 +170,9 @@ test("消息中的网页和文件引用通过系统打开接口打开，保留�
     (window as unknown as { __NATIVE_CALLS__: NativeCall[] }).__NATIVE_CALLS__,
   );
   expect(afterChoose).toContainEqual({
-    cmd: "plugin:opener|open_path",
-    args: { path: resolvedApp, with: "/Applications/Fake.app" },
+    op: "choose_app",
+    path: "src/App.tsx",
+    workspaceId: workspace.id,
   });
 
   await page.getByRole("link", { name: "网页报告", exact: true }).click({ button: "right" });

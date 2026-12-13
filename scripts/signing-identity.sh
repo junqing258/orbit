@@ -1,6 +1,6 @@
 #!/bin/sh
-# Shared by the Cargo runner and Tauri wrapper. Return the certificate name:
-# Tauri resolves identities by name, while codesign accepts names or fingerprints.
+# Shared by the Electron build and packaging scripts. Return the certificate
+# name used for signing; codesign accepts names or fingerprints.
 orbit_signing_identity() {
     requested=${APPLE_SIGNING_IDENTITY:-${ORBIT_CODESIGN_IDENTITY:-}}
     identities=$(/usr/bin/security find-identity -v -p codesigning)

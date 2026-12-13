@@ -258,13 +258,18 @@ export class DaemonSupervisor implements BackendRuntime {
     return env;
   }
 
-  private daemonBinary(): string {
+  private backendEntry(): string {
     if (this.options.isPackaged) {
-      return path.join(this.options.resourcesPath, "orbit-daemon");
+      return path.join(this.options.resourcesPath, "backend.cjs");
     }
-    const configured = process.env.ORBIT_DAEMON_BIN?.trim();
-    if (configured) return configured;
-    return path.join(this.options.appPath, "target", "debug", "orbit-daemon");
+    return path.join(this.options.appPath, "dist-electron", "backend.cjs");
+  }
+
+  private nativeHelperDir(): string {
+    if (this.options.isPackaged) {
+      return this.options.resourcesPath;
+    }
+    return path.join(this.options.appPath, "native", "macos", "bin");
   }
 
   private prepareDataDir(): string {
@@ -290,17 +295,22 @@ export class DaemonSupervisor implements BackendRuntime {
     this.failureReason = null;
     const token = this.options.randomToken();
     const dataDir = this.prepareDataDir();
-    const args = ["--desktop-sidecar"];
+    const args = [this.backendEntry(), "--desktop-sidecar"];
     if (dataDir) args.push("--data-dir", dataDir);
     if (!this.options.isPackaged) args.push("--fallback-credentials");
 
-    const child = this.options.spawnImpl(this.daemonBinary(), args, {
+    const child = this.options.spawnImpl(process.execPath, args, {
       // In a packaged app `appPath` points at app.asar (a file), which cannot
       // be used as a working directory. Run beside the packaged resources.
       cwd: this.options.isPackaged
         ? this.options.resourcesPath
         : this.options.appPath,
-      env: this.sanitizedEnv(),
+      env: {
+        ...this.sanitizedEnv(),
+        // Electron's binary doubles as Node for the owned TypeScript backend.
+        ELECTRON_RUN_AS_NODE: "1",
+        ORBIT_NATIVE_HELPER_DIR: this.nativeHelperDir(),
+      },
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
@@ -332,7 +342,7 @@ export class DaemonSupervisor implements BackendRuntime {
       this.readyOnce = true;
       this.failureReason = null;
       this.setStatus("ready");
-      this.log(`orbit-daemon ready at ${ready.url}`);
+      this.log(`orbit-backend ready at ${ready.url}`);
       this.resolveReadyWaiters(this.connection);
       return this.connection;
     } catch (error) {
@@ -416,7 +426,7 @@ export class DaemonSupervisor implements BackendRuntime {
     this.child = null;
     if (this.stopping) return;
     this.connection = null;
-    this.log(`orbit-daemon exited (${signal ?? `code=${code}`})`);
+    this.log(`orbit-backend exited (${signal ?? `code=${code}`})`);
 
     if (!this.readyOnce) {
       // The launch promise rejects through readReadyFrame; nothing to restart.

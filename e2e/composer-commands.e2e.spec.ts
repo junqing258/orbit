@@ -154,14 +154,14 @@ test.describe("Composer Slash Command & @ Mention E2E", () => {
     );
 
     // Switching to another model shows the alert banner above the composer
-    await page.getByRole("button", { name: "gpt-5.4" }).click();
+    await page.getByRole("button", { name: /account-model/ }).click();
     await page.keyboard.press("Escape");
 
     const warning = page.getByRole("alert", {
       name: "会话中切换模型性能提醒",
     });
     await expect(warning).toBeVisible();
-    await expect(warning).toContainText("gpt-5.3-codex → gpt-5.4");
+    await expect(warning).toContainText("gpt-5.3-codex → account-model");
     await expect(warning).toContainText("性能下降");
 
     // Restoring previous model clears the warning
@@ -170,14 +170,14 @@ test.describe("Composer Slash Command & @ Mention E2E", () => {
     await expect(picker).toContainText("gpt-5.3-codex");
 
     // Switching again via `/model` triggers the warning and allows creating a new session
-    await input.fill("/model gpt-5.4");
+    await input.fill("/model account-model");
     await input.press("Enter");
     await expect(warning).toBeVisible();
 
     await warning.getByRole("button", { name: "新建会话" }).click();
     await expect(warning).toBeHidden();
     await expect(page.getByRole("status")).toContainText(
-      "已使用 gpt-5.4 创建新会话",
+      "已使用 account-model 创建新会话",
     );
   });
 });

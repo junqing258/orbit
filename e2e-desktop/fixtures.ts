@@ -40,19 +40,11 @@ interface DesktopControl {
   rpc(cmd: string, args?: Record<string, unknown>): Promise<unknown>;
 }
 
-function targetDir(): string {
-  const configured = process.env.CARGO_TARGET_DIR;
-  return configured
-    ? path.resolve(REPO_ROOT, configured)
-    : path.join(REPO_ROOT, "target");
-}
-
 function baseEnv(
   homeDir: string,
   dataDir: string,
   userDataDir: string,
   mockCodexPath: string,
-  daemonPath: string,
 ): Record<string, string> {
   const env: Record<string, string> = Object.fromEntries(
     Object.entries(process.env).filter(
@@ -80,8 +72,6 @@ function baseEnv(
     ORBIT_E2E_DATA_DIR: dataDir,
     ORBIT_ELECTRON_USER_DATA: userDataDir,
     ORBIT_ELECTRON_FORCE_PROD: "1",
-    ORBIT_DAEMON_BIN: daemonPath,
-    RUST_LOG: "warn",
   };
 }
 
@@ -126,7 +116,6 @@ export class DesktopHarness {
   readonly dataDir: string;
   readonly userDataDir: string;
   readonly mockCodexPath: string;
-  readonly daemonPath: string;
   app!: ElectronApplication;
   page!: Page;
 
@@ -135,9 +124,7 @@ export class DesktopHarness {
     this.homeDir = path.join(rootDir, "home");
     this.dataDir = path.join(rootDir, "data");
     this.userDataDir = path.join(rootDir, "userData");
-    const target = targetDir();
-    this.mockCodexPath = path.join(target, "debug", "mock-codex");
-    this.daemonPath = path.join(target, "debug", "orbit-daemon");
+    this.mockCodexPath = path.join(REPO_ROOT, "testkit", "mock-codex.mjs");
     for (const directory of [this.homeDir, this.dataDir, this.userDataDir]) {
       fs.mkdirSync(directory, { recursive: true });
     }
@@ -168,7 +155,6 @@ export class DesktopHarness {
       this.dataDir,
       this.userDataDir,
       this.mockCodexPath,
-      this.daemonPath,
     );
   }
 

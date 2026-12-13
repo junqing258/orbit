@@ -428,6 +428,14 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     fetchModelsForProvider,
   ]);
 
+  // Account access can change without a provider configuration change (for example,
+  // after signing in again). Refresh when the user returns to the app.
+  useEffect(() => {
+    const refresh = () => { void fetchModelsForProvider(effectiveProviderId, true); };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [effectiveProviderId, fetchModelsForProvider]);
+
   // Keep reasoning effort valid when switching to a model with restricted reasoningLevels
   useEffect(() => {
     if (!effortOptions.some((opt) => opt.value === effort)) {
@@ -1528,14 +1536,12 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     >
       {/* Unified Top Workbench Header — 52px integrated titlebar aligned with RightPanel */}
       <header
-        data-tauri-drag-region
         className={cn(
           "titlebar-drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-between gap-3 border-b border-hairline bg-surface-titlebar pl-5 select-none",
           headerActions ? "pr-3.5" : "pr-5",
         )}
       >
         <div
-          data-tauri-drag-region
           className="flex min-w-0 flex-1 items-center gap-2.5"
         >
           <div className="pointer-events-none flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] bg-soft-cloud text-ink">

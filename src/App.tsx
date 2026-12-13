@@ -118,7 +118,7 @@ export function App() {
     };
   }, [theme]);
 
-  // Initial hydration + Tauri event subscriptions
+  // Initial hydration + backend event subscriptions
   useEffect(() => {
     const workspaceLoadError = "无法加载项目，请检查 Orbit 后端服务是否已启动。";
     void loadWorkspaces().catch(() => setError(workspaceLoadError));

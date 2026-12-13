@@ -569,7 +569,7 @@ MVP 可优先支持 macOS，再逐步完成其他平台适配。
 
 ## 12. 技术选型要求
 
-本项目在架构上保持核心业务与 GUI 解耦，当前已确定采用 **方案 C（Tauri v2 + React + Rust）** 作为首选技术栈。详细架构、目录结构、IPC 契约与数据库设计见 `docs/architecture.md`。
+本项目在架构上保持核心业务与 GUI 解耦。自 2026-12-13 起，默认技术栈为 **Electron + TypeScript 后端 + React**；Rust daemon、Cargo workspace 与 Tauri 宿主已移除。详细架构、目录结构、IPC 契约与数据库设计见 `docs/architecture.md`。
 
 ### 12.1 候选技术方案对比
 
@@ -577,7 +577,7 @@ MVP 可优先支持 macOS，再逐步完成其他平台适配。
 |---|---|---|---|
 | A | Qt 6 + QML + C++ | 成熟原生桌面框架，但富文本 Markdown / Diff 生态弱且存在 LGPL/商业授权限制 | 暂不采用 |
 | B | GPUI + Rust | GPU 渲染、纯 Rust、极低内存，但 UI 研发成本高、API 演进快、跨端 IME 仍有风险 | 长期备选 |
-| C | Tauri v2 + React + Rust | 原生 WebView 轻量快速、Web 富文本/Diff 生态成熟、Rust 核心高性能、MIT/Apache-2.0 友好 | **已选定** |
+| C | Electron + TypeScript + React | Web 富文本/Diff/虚拟列表生态成熟，单一语言栈便于前后端共享契约与测试，打包链不再依赖 Rust 工具链 | **已选定** |
 | D | Qt + QML + Rust | 混合构建链复杂（Cargo + CMake + C++），维护成本高 | 暂不采用 |
 
 ### 12.2 确定技术栈清单
@@ -588,17 +588,20 @@ MVP 可优先支持 macOS，再逐步完成其他平台适配。
 - 样式与组件：Tailwind CSS 4（`@tailwindcss/vite`）、Radix UI（`collapsible` / `dialog` / `popover` / `scroll-area` / `select` / `separator` / `slot` / `switch` / `tabs`）、`class-variance-authority`、`clsx`、`tailwind-merge`、`lucide-react`
 - 状态管理：Zustand 5
 - 内容渲染：`react-markdown`、`remark-gfm`、`remark-breaks`、`rehype-highlight`、`@tanstack/react-virtual`（长会话虚拟列表）
-- 宿主通信：`@tauri-apps/api` 及按需引入 Tauri v2 官方插件（`dialog`、`opener` 等）
+- 桌面宿主通信：Electron preload 暴露的 IPC 与原生能力桥（文件、对话框、剪贴板、系统打开）
 
-**后端（Rust / Tauri v2）**
+**桌面宿主与后端（Electron / TypeScript）**
 
-- 桌面宿主与异步运行时：Tauri v2、Tokio、Serde、Tracing
-- 核心模块（独立 Cargo Workspace Crates，不依赖 GUI）：
-  - `orbit-core`：统一领域模型、Agent Adapter 抽象、事件总线与业务编排
-  - `orbit-runtime-codex`：Codex App Server stdio JSON-RPC 通信与多 Runtime Pool 管理
-  - `orbit-provider-ccswitch`：CC Switch 只读配置解析、`notify` 文件监听与供应商隔离
-  - `orbit-storage`：`rusqlite`（SQLite 索引/缓存）与 `keyring`（操作系统安全凭证）
-  - `orbit-git`：Git 状态、结构化 Diff 计算与 Agent 变更隔离
+- 桌面宿主：Electron 45、Electron Forge（打包、签名、公证）
+- 业务后端：独立 Node 进程（`backend/`），HTTP `POST /rpc` + WebSocket `GET /events`
+- 桌面生命周期：`electron/supervisor.ts` 管理 sidecar 启动、就绪握手、重启与退出
+- 数据与凭据：Node 内置 `node:sqlite`（SQLite）、macOS Swift helper（Keychain、`flock`）
+- 核心模块（`backend/`）：
+  - `agent-service.ts`、`codex/`：统一领域模型、Codex App Server stdio JSON-RPC 通信与多 Runtime Pool 管理
+  - `providers/`：CC Switch 只读配置解析、文件监听与供应商隔离
+  - `storage/`：SQLite 迁移与仓储、跨版本文件锁、凭据存储
+  - `workspace/`：Git 状态、结构化 Diff 计算与文件操作
+  - `static/`、`bot/`：静态预览服务与微信 Bot 工作流
 
 ### 12.3 公共技术要求
 

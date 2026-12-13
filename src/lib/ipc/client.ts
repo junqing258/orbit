@@ -1,5 +1,3 @@
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   getDesktopNative,
   getDesktopTransport,
@@ -56,16 +54,12 @@ declare global {
   }
 }
 
-export function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
 /** Electron's preload transport bridge. */
 export function hasDesktopBridge(): boolean {
   return hasDesktopBridgeContract();
 }
 
-/** Electron's native bridge, or Tauri's native plugins during the transition. */
+/** Electron's native preload bridge. */
 export function hasNativeDesktop(): boolean {
   return hasNativeDesktopContract();
 }
@@ -89,7 +83,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   }
   const connection = daemonConnection();
   if (!connection) {
-    throw new Error("未配置 Orbit 后端连接，请先启动 orbit-daemon。");
+    throw new Error("未配置 Orbit 后端连接，请先启动 Orbit 后端。");
   }
   const response = await fetch(`${connection.url}/rpc`, {
     method: "POST",
@@ -321,10 +315,8 @@ function onBackendRecovered(callback: RecoveryCallback): Promise<UnlistenFn> {
   });
 }
 
-function requireTauriRuntime() {
-  if (!isTauriRuntime()) {
-    throw new Error("此文件动作仅在 Orbit 桌面应用中可用");
-  }
+function requireDesktopNative(): never {
+  throw new Error("此文件动作仅在 Orbit 桌面应用中可用");
 }
 
 async function resolveFile(path: string, workspaceId: string | null): Promise<string> {
@@ -347,23 +339,15 @@ const NATIVE_FILE_ACTIONS: Record<string, FileActionName> = {
 
 async function fileOpen(path: string, workspaceId: string | null): Promise<void> {
   const native = getDesktopNative();
-  if (native) {
-    await native.fileAction({ path, workspaceId, action: "open" });
-    return;
-  }
-  requireTauriRuntime();
-  await openPath(await resolveFile(path, workspaceId));
+  if (!native) return requireDesktopNative();
+  await native.fileAction({ path, workspaceId, action: "open" });
 }
 
-/** Opens an http(s) URL through the desktop shell, Tauri opener, or a popup. */
+/** Opens an http(s) URL through the desktop shell or the browser. */
 export async function openExternalUrl(url: string): Promise<void> {
   const native = getDesktopNative();
   if (native) {
     await native.openExternal(url);
-    return;
-  }
-  if (isTauriRuntime()) {
-    await openUrl(url);
     return;
   }
   window.open(url, "_blank", "noopener,noreferrer");
@@ -373,8 +357,6 @@ export async function openExternalUrl(url: string): Promise<void> {
 export function getAttachmentPath(file: File): string {
   const native = getDesktopNative();
   if (native) return native.getPathForFile(file);
-  const tauriPath = (file as File & { path?: string }).path;
-  if (isTauriRuntime() && tauriPath) return tauriPath;
   // Browser fallback preserves the existing Web behavior.
   return file.name;
 }
@@ -394,51 +376,7 @@ async function fileAction(
   if (native && nativeAction) {
     return native.fileAction({ path, workspaceId, action: nativeAction });
   }
-
-  requireTauriRuntime();
-  const resolved = await resolveFile(path, workspaceId);
-  switch (action) {
-    case "reveal":
-      await revealItemInDir(resolved);
-      return null;
-    case "vscode": {
-      const application = await call<string | null>("file_action", {
-        path,
-        workspaceId,
-        action,
-      });
-      if (!application) throw new Error("未找到 VS Code");
-      await openPath(resolved, application);
-      return null;
-    }
-    case "choose_app": {
-      const mac = navigator.userAgent.includes("Mac");
-      const windows = navigator.userAgent.includes("Windows");
-      const selected = await openDialog({
-        title: "选择打开此文件的应用",
-        directory: false,
-        multiple: false,
-        defaultPath: mac ? "/Applications" : undefined,
-        filters: mac || windows
-          ? [{ name: "应用程序", extensions: [mac ? "app" : "exe"] }]
-          : undefined,
-      });
-      if (typeof selected !== "string") return null;
-      await openPath(resolved, selected);
-      return null;
-    }
-    case "save_as": {
-      const destination = await saveDialog({ title: "文件另存为", defaultPath: resolved });
-      if (!destination) return null;
-      return call<string | null>("file_copy", {
-        path,
-        workspaceId,
-        destinationPath: destination,
-      });
-    }
-    default:
-      return null;
-  }
+  return requireDesktopNative();
 }
 
 export const ipc = {
@@ -454,9 +392,7 @@ export const ipc = {
     }
     const native = getDesktopNative();
     if (native) return native.pickDirectory();
-    if (!isTauriRuntime()) return null;
-    const selected = await openDialog({ directory: true, multiple: false });
-    return typeof selected === "string" ? selected : null;
+    return null;
   },
   pickFiles: async (): Promise<string[]> => {
     if (typeof window !== "undefined" && window.__ORBIT_TEST_PICK__) {
@@ -464,12 +400,7 @@ export const ipc = {
     }
     const native = getDesktopNative();
     if (native) return native.pickFiles();
-    if (!isTauriRuntime()) return [];
-    const selected = await openDialog({ directory: false, multiple: true });
-    if (Array.isArray(selected)) {
-      return selected.filter((item): item is string => typeof item === "string");
-    }
-    return typeof selected === "string" ? [selected] : [];
+    return [];
   },
   openExternal: openExternalUrl,
   getAttachmentPath,

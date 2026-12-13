@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ipc } from "@/lib/ipc/client";
 import type { Session } from "@/lib/ipc/types";
-import { installDaemonRuntime, uninstallDaemonRuntime } from "@/test/mockTauri";
+import { installDaemonRuntime, uninstallDaemonRuntime } from "@/test/mockDaemon";
 import { useSessionStore } from "./sessionStore";
 
 afterEach(() => vi.restoreAllMocks());

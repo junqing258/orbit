@@ -62,8 +62,7 @@ export function getDesktopNative(): NativeDesktop | null {
   return window.orbitDesktopNative ?? null;
 }
 
-/** Electron's native bridge, or the Tauri plugins used during the transition. */
+/** Electron's native bridge. */
 export function hasNativeDesktop(): boolean {
-  if (getDesktopNative()) return true;
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  return getDesktopNative() !== null;
 }

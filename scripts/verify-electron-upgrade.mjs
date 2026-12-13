@@ -33,19 +33,46 @@ async function daemonRpc(url, token, cmd, args = {}) {
   return body.data;
 }
 
+/**
+ * Rollback reader: prefer the backend embedded in a signed old Electron+Rust
+ * package (`ORBIT_OLD_ELECTRON_APP`). When unset, the current TypeScript
+ * backend is used for a schema-level readability check.
+ */
+function rollbackReader() {
+  const oldApp = process.env.ORBIT_OLD_ELECTRON_APP?.trim();
+  if (oldApp) {
+    const daemon = path.join(oldApp, "Contents", "Resources", "orbit-daemon");
+    if (!fs.existsSync(daemon)) {
+      throw new Error(`旧安装包缺少 orbit-daemon: ${daemon}`);
+    }
+    return { command: daemon, prefix: [], label: "old-electron-rust" };
+  }
+  return {
+    command: process.execPath,
+    prefix: [path.join(ROOT, "dist-electron", "backend.cjs")],
+    label: "typescript-backend",
+  };
+}
+
 async function runBackend(home, dataDir, action) {
   const port = 45991;
   const token = "upgrade-verify-token";
+  const reader = rollbackReader();
   const child = spawn(
-    path.join(ROOT, "target", "debug", "orbit-daemon"),
-    ["--port", String(port), "--token", token, "--data-dir", dataDir],
+    reader.command,
+    [...reader.prefix, "--port", String(port), "--token", token, "--data-dir", dataDir],
     {
       env: {
         ...process.env,
         HOME: home,
-  ORBIT_ELECTRON_USER_DATA: path.join(home, "electron-user-data"),
+        ORBIT_ELECTRON_USER_DATA: path.join(home, "electron-user-data"),
         CODEX_HOME: path.join(home, ".codex"),
-        RUST_LOG: "warn",
+        ORBIT_NATIVE_HELPER_DIR: path.join(
+          ROOT,
+          "native",
+          "macos",
+          "bin",
+        ),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -80,7 +107,7 @@ if (!fs.existsSync(path.join(dataDir, "orbit.db"))) {
   throw new Error(`缺少升级夹具数据库: ${dataDir}。请先用 daemon 在相同 HOME 下创建数据`);
 }
 
-const env = { ...process.env, HOME: home, RUST_LOG: "warn" };
+const env = { ...process.env, HOME: home };
 for (const key of ["ORBIT_DAEMON_URL", "ORBIT_DAEMON_TOKEN", "ORBIT_DAEMON_DATA_DIR"]) {
   delete env[key];
 }
@@ -150,6 +177,7 @@ console.log(
       home,
       upgradedStatus: upgraded.status,
       seededWorkspaces: upgraded.workspaces.length,
+      rollbackReader: rollbackReader().label,
       rollbackSessions: rollback.map((session) => session.title),
       rollbackHasOldMessage: electronTexts.includes("旧版历史回复"),
       rollbackHasNewMessage: electronTexts.includes("Electron 新版回复"),

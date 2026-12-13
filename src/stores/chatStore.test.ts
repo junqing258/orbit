@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ipc } from "@/lib/ipc/client";
-import { installDaemonRuntime, uninstallDaemonRuntime } from "@/test/mockTauri";
+import { installDaemonRuntime, uninstallDaemonRuntime } from "@/test/mockDaemon";
 import { useChatStore } from "./chatStore";
 
 describe("chatStore", () => {

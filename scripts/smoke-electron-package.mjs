@@ -29,8 +29,9 @@ function rssKb(pid) {
 
 function daemonPid(appPath) {
   const output = execFileSync("ps", ["-axo", "pid=,command="]).toString();
+  const backend = path.join(appPath, "Contents", "Resources", "backend.cjs");
   for (const line of output.split("\n")) {
-    if (line.includes(path.join(appPath, "Contents", "Resources", "orbit-daemon"))) {
+    if (line.includes(backend)) {
       return Number(line.trim().split(/\s+/)[0]);
     }
   }
@@ -54,7 +55,6 @@ Object.assign(env, {
   HOME: home,
   ORBIT_ELECTRON_USER_DATA: path.join(home, "electron-user-data"),
   CODEX_HOME: path.join(home, ".codex"),
-  RUST_LOG: "warn",
 });
 
 const startedAt = Date.now();
@@ -87,7 +87,8 @@ const info = await page.evaluate(async () => {
 });
 if (info.status !== "ready") throw new Error(`后端未就绪: ${JSON.stringify(info)}`);
 
-const mockCodex = process.env.ORBIT_SMOKE_CODEX ?? path.join(ROOT, "target", "debug", "mock-codex");
+const mockCodex =
+  process.env.ORBIT_SMOKE_CODEX ?? path.join(ROOT, "testkit", "mock-codex.mjs");
 const workspace = await page.evaluate(async ({ rootPath, codexPath }) => {
   const transport = window.orbitDesktopTransport;
   const settings = await transport.rpc("settings_get", {});
@@ -164,5 +165,5 @@ const deadline = Date.now() + 10_000;
 while (daemonPid(appPath) && Date.now() < deadline) {
   await new Promise((resolve) => setTimeout(resolve, 250));
 }
-if (daemonPid(appPath)) throw new Error("退出后 orbit-daemon 仍在运行");
+if (daemonPid(appPath)) throw new Error("退出后 Orbit 后端进程仍在运行");
 fs.rmSync(rootDir, { recursive: true, force: true });

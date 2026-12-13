@@ -1,20 +1,17 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { ipc } from "@/lib/ipc/client";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { installDesktopNative, uninstallDesktopNative } from "@/test/mockDaemon";
 import { MarkdownMessage } from "./MarkdownMessage";
-
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
 describe("clickable message links", () => {
   beforeEach(() => {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    installDesktopNative();
     useWorkspaceStore.setState({ activeWorkspaceId: "ws-1" });
-    vi.mocked(openUrl).mockResolvedValue();
   });
   afterEach(() => {
-    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    uninstallDesktopNative();
     vi.restoreAllMocks();
     vi.clearAllMocks();
     Reflect.deleteProperty(navigator, "clipboard");
@@ -24,9 +21,15 @@ describe("clickable message links", () => {
     render(<MarkdownMessage text={"[报告](https://example.com/report) https://example.com/shop"} />);
     fireEvent.click(screen.getByRole("link", { name: "报告" }));
     fireEvent.click(screen.getByRole("link", { name: "https://example.com/shop" }));
-    await waitFor(() => expect(openUrl).toHaveBeenCalledTimes(2));
-    expect(openUrl).toHaveBeenCalledWith("https://example.com/report");
-    expect(openUrl).toHaveBeenCalledWith("https://example.com/shop");
+    await waitFor(() =>
+      expect(window.orbitDesktopNative?.openExternal).toHaveBeenCalledTimes(2),
+    );
+    expect(window.orbitDesktopNative?.openExternal).toHaveBeenCalledWith(
+      "https://example.com/report",
+    );
+    expect(window.orbitDesktopNative?.openExternal).toHaveBeenCalledWith(
+      "https://example.com/shop",
+    );
   });
 
   it("opens linked, bare and inline-code file paths without linking fenced code", async () => {
@@ -81,7 +84,7 @@ describe("clickable message links", () => {
   it("keeps unsupported protocols inert", () => {
     render(<MarkdownMessage text="[危险链接](javascript:alert) [嵌入内容](data:text/html,test)" />);
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
-    expect(openUrl).not.toHaveBeenCalled();
+    expect(window.orbitDesktopNative?.openExternal).not.toHaveBeenCalled();
   });
 
   it("offers only browser and copy actions for a web link", async () => {
@@ -99,7 +102,11 @@ describe("clickable message links", () => {
     expect(container.querySelector(".orbit-markdown")).toHaveTextContent(/^网页报告$/);
     fireEvent.contextMenu(link, { clientX: 40, clientY: 40, button: 2 });
     fireEvent.click(await screen.findByRole("menuitem", { name: "默认浏览器打开" }));
-    await waitFor(() => expect(openUrl).toHaveBeenCalledWith("https://example.com/report"));
+    await waitFor(() =>
+      expect(window.orbitDesktopNative?.openExternal).toHaveBeenCalledWith(
+        "https://example.com/report",
+      ),
+    );
   });
 
   it("offers file actions and copies the resolved absolute path", async () => {
@@ -178,7 +185,6 @@ describe("clickable message links", () => {
 
 describe("Electron native links", () => {
   beforeEach(() => {
-    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
     useWorkspaceStore.setState({ activeWorkspaceId: "ws-1" });
     window.orbitDesktopNative = {
       pickDirectory: vi.fn(async () => null),

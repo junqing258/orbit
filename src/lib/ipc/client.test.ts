@@ -247,7 +247,6 @@ describe("Web transport fallback", () => {
 
 describe("native bridge routing", () => {
   it("routes dialogs, external links and file actions through the native mock", async () => {
-    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
     window.orbitDesktopNative = {
       pickDirectory: vi.fn(async () => "/tmp/中文 目录"),
       pickFiles: vi.fn(async () => ["/tmp/a.txt", "/tmp/中文 文件.txt"]),

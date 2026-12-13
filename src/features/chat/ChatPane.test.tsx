@@ -235,7 +235,7 @@ describe("ChatPane integration", () => {
       sessionId: "sess-1",
       taskId: "t-1",
       kind: "item/commandExecution/requestApproval",
-      summary: "cargo test --workspace",
+      summary: "pnpm test --workspace",
       detail: {},
     });
 
@@ -252,7 +252,7 @@ describe("ChatPane integration", () => {
     ).toBeTruthy();
 
     expect(approvalRegion).toHaveTextContent(/权限审批请求/);
-    expect(screen.getByText("cargo test --workspace")).toBeInTheDocument();
+    expect(screen.getByText("pnpm test --workspace")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /允许一次/ }));
 

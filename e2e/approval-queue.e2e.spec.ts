@@ -1,4 +1,4 @@
-import { expect, test } from "./helpers/fixtures";
+import { expect, test, waitForHydration } from "./helpers/fixtures";
 import type { E2EDaemon } from "./helpers/daemon";
 
 async function emitApprovals(daemon: E2EDaemon, sessionId: string, count: number) {
@@ -21,9 +21,12 @@ test.describe("审批队列布局", () => {
       const workspace = await daemon.seedWorkspace("orbit");
       const session = await daemon.seedSession(workspace.id, "初始研发会话");
       await page.setViewportSize({ width, height: 860 });
+      // The first stream:ready triggers a reconnect hydration that replaces
+      // pending approvals from the backend. Wait for it to settle before
+      // injecting transient approvals, otherwise it can wipe them.
       await page.goto("/");
       await expect(page.getByPlaceholder("和 Codex 一起工作")).toBeVisible();
-      await page.waitForTimeout(200);
+      await waitForHydration(daemon);
       await emitApprovals(daemon, session.id, 8);
       const panel = page.getByRole("region", { name: "权限审批请求" });
       const content = panel.locator("pre").first();
@@ -73,8 +76,8 @@ test("审批决策发送正确 ID 并完成本轮对话", async ({ page, daemon 
   await expect(page.getByPlaceholder("和 Codex 一起工作")).toBeVisible();
   await page.waitForTimeout(200);
 
-  // 真实的一轮审批请求：mock Codex 请求执行 pnpm test:rust。
-  await page.getByPlaceholder("和 Codex 一起工作").fill("[APPROVAL] pnpm test:rust");
+  // 真实的一轮审批请求：mock Codex 请求执行 pnpm test --workspace。
+  await page.getByPlaceholder("和 Codex 一起工作").fill("[APPROVAL] pnpm test --workspace");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   const panel = page.getByRole("region", { name: "权限审批请求" });
   await expect(

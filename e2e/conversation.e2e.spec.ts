@@ -334,8 +334,14 @@ test("输入框支持文件附件、审批权限设置、供应商模型双栏�
     ({ files }: { files: string[] }) => {
       const w = window as unknown as Record<string, unknown>;
       w.__ORBIT_TEST_PICK__ = { files };
-      // 文件选择走原生插件分支；浏览器里用测试注入的结果代替对话框。
-      w.__TAURI_INTERNALS__ = { invoke: async () => null };
+      // Browser E2E stands in for Electron's preload native bridge.
+      w.orbitDesktopNative = {
+        pickDirectory: async () => null,
+        pickFiles: async () => files,
+        openExternal: async () => {},
+        fileAction: async () => null,
+        getPathForFile: () => "",
+      };
     },
     { files: [readme, image] },
   );
@@ -379,13 +385,13 @@ test("输入框支持文件附件、审批权限设置、供应商模型双栏�
   // 3. Switch provider, model, and effort via unified two-column picker
   await page.getByTitle(/切换供应商、模型与推理强度/).click();
   await page.getByRole("tab", { name: "Backup Relay" }).click();
-  await page.getByRole("button", { name: "gpt-5.4", exact: true }).click();
+  await page.getByRole("button", { name: "gpt-5.3-codex", exact: true }).click();
   await page.getByRole("radio", { name: /推理强度：高/ }).click();
   // 真实后端里没有这个供应商，发送前切回默认环境，并重新选择模型/推理强度。
   await page.getByRole("tab", { name: "默认环境供应商" }).click();
-  await page.getByRole("button", { name: "gpt-5.4", exact: true }).click();
+  await page.getByRole("button", { name: /account-model/ }).click();
   await page.getByRole("radio", { name: /推理强度：高/ }).click();
-  await expect(page.getByTitle(/切换供应商、模型与推理强度/)).toContainText("gpt-5.4");
+  await expect(page.getByTitle(/切换供应商、模型与推理强度/)).toContainText("Account model");
   await expect(page.getByTitle(/切换供应商、模型与推理强度/)).toContainText("高");
   await page.keyboard.press("Escape");
 
@@ -420,7 +426,7 @@ test("输入框支持文件附件、审批权限设置、供应商模型双栏�
   expect(sendCall?.args).toMatchObject({
     input: {
       prompt: "请阅读附件",
-      model: "gpt-5.4",
+      model: "account-model",
       reasoningEffort: "high",
       approvalPolicy: "untrusted",
       attachments: [{ path: readme, name: "README.md", kind: "file" }],

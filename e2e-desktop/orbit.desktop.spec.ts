@@ -42,7 +42,7 @@ test("启动 Electron 使用真实 daemon 加载历史会话并完成流式对�
 test("审批请求与停止生成在 Electron 中可用", async ({ desktop }) => {
   const { page } = await openSeededSession(desktop);
 
-  await page.getByPlaceholder(INPUT).fill("[APPROVAL] pnpm test:rust");
+  await page.getByPlaceholder(INPUT).fill("[APPROVAL] pnpm test --workspace");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   const panel = page.getByRole("region", { name: "权限审批请求" });
   await expect(
@@ -70,14 +70,21 @@ test("杀掉受管 daemon 后自动重启并恢复连接，写请求不重放", 
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByText("重启前的回复", { exact: true })).toBeVisible();
 
+  const previousPid = await desktop.daemonPid();
   await desktop.killDaemon();
   await expect(page.getByText("重启前的回复", { exact: true })).toBeVisible();
 
   const deadline = Date.now() + 20_000;
+  let restarted = false;
   while (Date.now() < deadline) {
-    if ((await desktop.backendStatus()) === "ready") break;
+    const pid = await desktop.daemonPid();
+    if (pid !== null && pid !== previousPid && (await desktop.backendStatus()) === "ready") {
+      restarted = true;
+      break;
+    }
     await page.waitForTimeout(250);
   }
+  expect(restarted).toBe(true);
   expect(await desktop.backendStatus()).toBe("ready");
 
   await page.getByPlaceholder(INPUT).fill("[REPLY]重启后的回复");

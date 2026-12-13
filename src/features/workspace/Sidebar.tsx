@@ -623,7 +623,6 @@ export const Sidebar = memo(function Sidebar() {
     <aside className="flex h-full w-[248px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar">
       {/* Integrated macOS Traffic-Light Drag Region — aligned with 52px top header row */}
       <div
-        data-tauri-drag-region
         className="titlebar-drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-end px-3"
       />
 

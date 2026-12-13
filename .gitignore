@@ -4,9 +4,9 @@ node_modules/
 
 # Build outputs
 dist/
-target/
-src-tauri/target/
-src-tauri/gen/
+
+# Native helper binaries (built by scripts/build-native-helpers.sh)
+native/macos/bin/
 
 # Logs & local data
 *.log
@@ -32,7 +32,3 @@ out/
 
 # Electron test build
 e2e-dist/
-
-# Forge packaging resources
-out/
-electron-resources/

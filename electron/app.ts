@@ -307,7 +307,7 @@ export async function startDesktop(
           isPackaged: app.isPackaged,
           resourcesPath: process.resourcesPath,
           appPath: app.getAppPath(),
-          log: (message) => console.error(`[orbit-daemon] ${message}`),
+          log: (message) => console.error(`[orbit-backend] ${message}`),
         }));
   const runtime = dependencies.runtime ?? supervisor;
   if (!runtime) throw new Error("缺少后端运行时");
@@ -328,7 +328,7 @@ export async function startDesktop(
   if (supervisor) {
     void supervisor.start().catch((error) => {
       console.error(
-        `[orbit-daemon] ${error instanceof Error ? error.message : String(error)}`,
+        `[orbit-backend] ${error instanceof Error ? error.message : String(error)}`,
       );
     });
   }

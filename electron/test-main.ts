@@ -25,7 +25,7 @@ async function main(): Promise<void> {
     appPath: repoRoot,
     dataDir: process.env.ORBIT_E2E_DATA_DIR,
     env: process.env,
-    log: (message) => console.error(`[orbit-daemon] ${message}`),
+    log: (message) => console.error(`[orbit-backend] ${message}`),
   });
 
   const session = await startDesktop({ supervisor, runtime: supervisor });
@@ -82,7 +82,10 @@ async function main(): Promise<void> {
     },
 
     getBackendStatus() {
-      return supervisor.getStatus();
+      // The renderer observes the shared transport, which is what governs
+      // whether a send can succeed. The supervisor can be ready a moment
+      // before its status broadcast reaches the page.
+      return session.transport.getStatus();
     },
 
     getBackendError() {

@@ -3,9 +3,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const ROOT = __dirname;
-const daemonPath =
-  process.env.ORBIT_DAEMON_RESOURCE ??
-  path.join(ROOT, "electron-resources", "orbit-daemon");
+const backendBundle = path.join(ROOT, "dist-electron", "backend.cjs");
+const credentialHelper = path.join(ROOT, "native", "macos", "bin", "orbit-credentials");
+const lockHelper = path.join(ROOT, "native", "macos", "bin", "orbit-lock-helper");
 const identity = process.env.APPLE_SIGNING_IDENTITY?.trim();
 const electronEntitlements = path.join(
   ROOT,
@@ -34,18 +34,20 @@ module.exports = {
     appBundleId: "com.orbit.desktop",
     appCategoryType: "public.app-category.developer-tools",
     appCopyright: "Orbit",
-    icon: path.join(ROOT, "src-tauri", "icons", "icon"),
+    icon: path.join(ROOT, "assets", "icons", "icon"),
     asar: true,
-    extraResource: [daemonPath],
-    // Everything the app needs at runtime is bundled into dist/ and
-    // dist-electron/. Sources, tests, tools and node_modules stay out.
+    extraResource: [backendBundle, credentialHelper, lockHelper],
+    // Everything the app needs at runtime is bundled into dist/,
+    // dist-electron/ and the extra resources. Sources, tests, toolchains and
+    // node_modules stay out.
     ignore: [
-      /^\/\.[^/]*(\/|$)/, // .git, .cargo, .vscode, .gitignore, .DS_Store, ...
+      /^\/\.[^/]*(\/|$)/, // .git, .vscode, .gitignore, .DS_Store, ...
       /^\/node_modules(\/|$)/,
       /^\/src(\/|$)/,
-      /^\/src-tauri(\/|$)/,
-      /^\/crates(\/|$)/,
-      /^\/target(\/|$)/,
+      /^\/backend(\/|$)/,
+      /^\/native(\/|$)/,
+      /^\/testkit(\/|$)/,
+      /^\/assets(\/|$)/,
       /^\/e2e(\/|$)/,
       /^\/e2e-desktop(\/|$)/,
       /^\/e2e-dist(\/|$)/,
@@ -54,16 +56,14 @@ module.exports = {
       /^\/scripts(\/|$)/,
       /^\/docs(\/|$)/,
       /^\/public(\/|$)/,
-      /^\/assets(\/|$)/,
       /^\/test-results(\/|$)/,
       /^\/playwright-report(\/|$)/,
       /^\/out(\/|$)/,
-      /^\/Cargo\.(lock|toml)$/,
       /^\/pnpm-lock\.yaml$/,
       /^\/pnpm-workspace\.yaml$/,
       /^\/index\.html$/,
       /^\/playwright(\.desktop)?\.config\.ts$/,
-      /^\/vitest(\.electron)?\.config\.ts$/,
+      /^\/vitest(\.electron|\.backend)?\.config\.ts$/,
       /^\/tsconfig\.json$/,
       /^\/dist-electron\/.*\.map$/,
       /^\/[^/]+\.md$/,
@@ -77,11 +77,13 @@ module.exports = {
             identity,
             continueOnError: false,
             hardenedRuntime: true,
-            // Keep the daemon's identifier and hardened runtime consistent
-            // with the outer app when osx-sign walks the packaged resources.
             optionsForFile: (filePath) =>
-              path.basename(filePath) === "orbit-daemon"
-                ? { hardenedRuntime: true, timestamp: "http://timestamp.apple.com/ts01" }
+              path.basename(filePath) === "orbit-credentials" ||
+              path.basename(filePath) === "orbit-lock-helper"
+                ? {
+                    hardenedRuntime: true,
+                    timestamp: "http://timestamp.apple.com/ts01",
+                  }
                 : {},
           },
           ...(notarize
@@ -94,8 +96,8 @@ module.exports = {
   },
 
   hooks: {
-    // osx-sign re-signs extraResource binaries with their file name as the
-    // identifier. Restore the daemon identifier, then re-seal the outer app.
+    // osx-sign signs extraResource executables with identifiers derived from
+    // their file names. Keep the outer app sealed after any nested signing.
     postPackage: async (_forgeConfig, packageResult) => {
       if (!identity) return;
       for (const outputPath of packageResult.outputPaths) {
@@ -103,18 +105,21 @@ module.exports = {
           ? outputPath
           : path.join(outputPath, "Orbit.app");
         if (!fs.existsSync(appPath)) continue;
-        const daemon = path.join(appPath, "Contents", "Resources", "orbit-daemon");
-        execFileSync("codesign", [
-          "--force",
-          "--sign",
-          identity,
-          "--identifier",
-          "com.orbit.desktop",
-          "--options",
-          "runtime",
-          "--timestamp",
-          daemon,
-        ]);
+        for (const helper of ["orbit-credentials", "orbit-lock-helper"]) {
+          const target = path.join(appPath, "Contents", "Resources", helper);
+          if (!fs.existsSync(target)) continue;
+          execFileSync("codesign", [
+            "--force",
+            "--sign",
+            identity,
+            "--identifier",
+            `com.orbit.desktop.${helper}`,
+            "--options",
+            "runtime",
+            "--timestamp",
+            target,
+          ]);
+        }
         execFileSync("codesign", [
           "--force",
           "--sign",
@@ -137,7 +142,7 @@ module.exports = {
       config: {
         name: `Orbit-${require("./package.json").version}-${process.env.ORBIT_ELECTRON_ARCH ?? "arm64"}`,
         format: "ULFO",
-        icon: path.join(ROOT, "src-tauri", "icons", "icon.icns"),
+        icon: path.join(ROOT, "assets", "icons", "icon.icns"),
       },
     },
   ],

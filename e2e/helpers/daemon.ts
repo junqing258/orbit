@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 
 const REPO_ROOT = process.cwd();
+const BACKEND_ENTRY = path.join(REPO_ROOT, "dist-electron", "backend.cjs");
+const MOCK_CODEX = path.join(REPO_ROOT, "testkit", "mock-codex.mjs");
 
 export interface DaemonWorkspace {
   id: string;
@@ -37,26 +39,31 @@ export interface E2EDaemon extends DaemonConnection {
   emit(event: string, payload: unknown): Promise<void>;
   commands(): Promise<Array<{ cmd: string; args?: Record<string, unknown> }>>;
   makeDirectory(name: string): string;
-  /** 用相同的端口、令牌和数据目录重启后端，模拟“只重启 orbit-daemon”。 */
+  /** Restart the backend with the same port, token and data directory. */
   restart(): Promise<void>;
   stop(): Promise<void>;
 }
 
-function targetDir(): string {
-  const configured = process.env.CARGO_TARGET_DIR;
-  return configured ? path.resolve(REPO_ROOT, configured) : path.join(REPO_ROOT, "target");
-}
-
 let buildPromise: Promise<void> | null = null;
 
-/** 构建 E2E 需要的两个二进制；cargo 已是最新时几乎立即返回。 */
+/** Builds the TypeScript backend bundle and helper binaries once per run. */
 export function ensureDaemonBinaries(): Promise<void> {
   buildPromise ??= Promise.resolve().then(() => {
-    execFileSync(
-      "cargo",
-      ["build", "-p", "orbit-daemon", "-p", "orbit-testkit", "--bins"],
-      { cwd: REPO_ROOT, stdio: "inherit", timeout: 15 * 60 * 1000 },
-    );
+    execFileSync(process.execPath, ["scripts/build-electron.mjs"], {
+      cwd: REPO_ROOT,
+      stdio: "inherit",
+      timeout: 5 * 60 * 1000,
+    });
+    execFileSync("sh", ["scripts/build-native-helpers.sh"], {
+      cwd: REPO_ROOT,
+      stdio: "inherit",
+      timeout: 5 * 60 * 1000,
+    });
+    for (const required of [BACKEND_ENTRY, MOCK_CODEX]) {
+      if (!fs.existsSync(required)) {
+        throw new Error(`缺少 E2E 构建产物：${required}`);
+      }
+    }
   });
   return buildPromise;
 }
@@ -78,17 +85,17 @@ function waitForReady(child: ChildProcess, url: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup();
-      reject(new Error(`orbit-daemon 启动超时：${url}`));
+      reject(new Error(`Orbit 后端启动超时：${url}`));
     }, 30_000);
     const onData = (chunk: Buffer) => {
-      if (chunk.toString().includes("orbit-daemon listening on")) {
+      if (chunk.toString().includes("orbit-backend listening on")) {
         cleanup();
         resolve();
       }
     };
     const onExit = (code: number | null) => {
       cleanup();
-      reject(new Error(`orbit-daemon 在就绪前退出（code=${code}）`));
+      reject(new Error(`Orbit 后端在就绪前退出（code=${code}）`));
     };
     const cleanup = () => {
       clearTimeout(timer);
@@ -104,14 +111,6 @@ function waitForReady(child: ChildProcess, url: string): Promise<void> {
 
 export async function startDaemon(): Promise<E2EDaemon> {
   await ensureDaemonBinaries();
-  const target = targetDir();
-  const daemonBin = path.join(target, "debug", "orbit-daemon");
-  const mockCodexPath = path.join(target, "debug", "mock-codex");
-  for (const binary of [daemonBin, mockCodexPath]) {
-    if (!fs.existsSync(binary)) {
-      throw new Error(`缺少 E2E 二进制：${binary}，请先运行 cargo build`);
-    }
-  }
 
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-e2e-"));
   const homeDir = path.join(rootDir, "home");
@@ -126,8 +125,9 @@ export async function startDaemon(): Promise<E2EDaemon> {
   let stderr = "";
   const spawnDaemon = () => {
     const proc = spawn(
-      daemonBin,
+      process.execPath,
       [
+        BACKEND_ENTRY,
         "--port",
         String(port),
         "--token",
@@ -146,7 +146,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
           ...process.env,
           HOME: homeDir,
           CODEX_HOME: path.join(homeDir, ".codex"),
-          RUST_LOG: "warn",
+          ORBIT_NATIVE_HELPER_DIR: path.join(REPO_ROOT, "native", "macos", "bin"),
         },
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -191,7 +191,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
       },
     });
     if (!response.ok) {
-      throw new Error(`orbit-daemon ${route} 返回 HTTP ${response.status}`);
+      throw new Error(`Orbit 后端 ${route} 返回 HTTP ${response.status}`);
     }
     return (await response.json()) as T;
   };
@@ -210,7 +210,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
   await rpc("settings_update", {
     settings: {
       ...settings,
-      codexPath: mockCodexPath,
+      codexPath: MOCK_CODEX,
       defaultProviderId: null,
       defaultModel: "gpt-5.3-codex",
       staticServer: { ...staticServer, enabled: false },
@@ -223,7 +223,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
     dataDir,
     homeDir,
     rootDir,
-    mockCodexPath,
+    mockCodexPath: MOCK_CODEX,
     rpc,
     seedWorkspace: async (name) => {
       const rootPath = daemon.makeDirectory(name ?? "workspace");

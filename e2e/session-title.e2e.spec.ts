@@ -1,4 +1,4 @@
-import { expect, test } from "./helpers/fixtures";
+import { expect, test, waitForHydration } from "./helpers/fixtures";
 
 test("首条消息自动命名会话，刷新后标题仍然保留", async ({ page, daemon }) => {
   const workspace = await daemon.seedWorkspace("orbit");
@@ -6,6 +6,9 @@ test("首条消息自动命名会话，刷新后标题仍然保留", async ({ pa
   await page.goto("/");
 
   await expect(page.getByText("初始研发会话").first()).toBeVisible();
+  // A reconnect hydration can replace the session list; let it settle before
+  // creating a session so the new one is not dropped from the sidebar.
+  await waitForHydration(daemon);
   await page.getByRole("button", { name: "新建会话" }).click();
   await page
     .getByPlaceholder("和 Codex 一起工作")

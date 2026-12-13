@@ -9,7 +9,7 @@ export const DEFAULT_DAEMON_CONNECTION = {
 };
 
 /**
- * Daemon 测试替身：用内存实现 `/rpc` 和事件推送，替代此前的 Tauri IPC mock。
+ * 后端测试替身：用内存实现 `/rpc` 和事件推送。
  * 组件和 store 测试可以把命令处理函数挂在这里。
  */
 export class MockDaemonBridge {
@@ -61,7 +61,7 @@ export class MockDaemonBridge {
   }
 }
 
-/** 让前端认为存在可用的业务后端（不涉及 Tauri 原生能力）。 */
+/** 让前端认为存在可用的业务后端（不涉及 Electron 原生能力）。 */
 export function installDaemonRuntime(
   connection = DEFAULT_DAEMON_CONNECTION,
 ) {
@@ -76,17 +76,28 @@ export function uninstallDaemonRuntime() {
   Reflect.deleteProperty(window, "__ORBIT_DAEMON__");
 }
 
-/** 让前端认为处于桌面壳中（dialog / opener 等原生插件可用）。 */
-export function installTauriRuntimeFlag() {
-  Object.defineProperty(window, "__TAURI_INTERNALS__", {
-    value: { mock: true },
+/** 安装 Electron preload 原生桥的测试替身。 */
+export function installDesktopNative(
+  overrides: Partial<import("@/lib/ipc/desktop-contract").NativeDesktop> = {},
+) {
+  const native: import("@/lib/ipc/desktop-contract").NativeDesktop = {
+    pickDirectory: async () => null,
+    pickFiles: async () => [],
+    openExternal: vi.fn(async () => {}),
+    fileAction: vi.fn(async () => null),
+    getPathForFile: () => "",
+    ...overrides,
+  };
+  Object.defineProperty(window, "orbitDesktopNative", {
+    value: native,
     configurable: true,
     writable: true,
   });
+  return native;
 }
 
-export function uninstallTauriRuntimeFlag() {
-  Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+export function uninstallDesktopNative() {
+  Reflect.deleteProperty(window, "orbitDesktopNative");
 }
 
 /** 把 `call()` 产生的 fetch 请求转到内存命令表。 */
