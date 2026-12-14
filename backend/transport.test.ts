@@ -125,6 +125,70 @@ async function startIsolatedBackend(): Promise<BackendHandle> {
 }
 
 describe("TypeScript backend process contract", () => {
+  it("preserves authorization, CORS, JSON errors and body limits", async () => {
+    const handle = await startIsolatedBackend();
+    const origin = "http://127.0.0.1:1420";
+    const headers = { Authorization: `Bearer ${handle.token}`, Origin: origin };
+    const request = (body: string, extraHeaders = headers) => fetch(`${handle.url}/rpc`, {
+      method: "POST", headers: extraHeaders, body,
+    });
+    const unauthorized = await request("{", { ...headers, Authorization: "Bearer wrong" });
+    expect(unauthorized.status).toBe(401);
+    expect(unauthorized.headers.get("access-control-allow-origin")).toBe(origin);
+    const forbidden = await request("{", { ...headers, Origin: "http://evil.example" });
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.headers.get("access-control-allow-origin")).toBeNull();
+    const preflight = await fetch(`${handle.url}/rpc`, { method: "OPTIONS", headers: { Origin: origin } });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-headers")).toBe("Authorization, Content-Type");
+    const malformed = await request("{");
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toMatchObject({ ok: false, error: expect.stringContaining("请求体无法解析") });
+    // Send oversized Content-Length without streaming the body: Fastify rejects
+    // it immediately and closes the connection before reading the payload.
+    const tooLarge = await new Promise<{ status: number; origin: string | undefined; body: unknown }>((resolve, reject) => {
+      const oversized = http.request(`${handle.url}/rpc`, {
+        method: "POST",
+        headers: { ...headers, "Content-Length": 2 * 1024 * 1024 + 1 },
+      }, (response) => {
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk) => { body += chunk; });
+        response.on("end", () => resolve({
+          status: response.statusCode!,
+          origin: response.headers["access-control-allow-origin"] as string | undefined,
+          body: JSON.parse(body),
+        }));
+      });
+      oversized.on("error", reject);
+      oversized.end();
+    });
+    expect(tooLarge.status).toBe(400);
+    expect(tooLarge.body).toEqual({ ok: false, error: "请求体过大" });
+    expect(tooLarge.origin).toBe(origin);
+    // JSON sent as text/plain was accepted before the framework migration.
+    const valid = await request(JSON.stringify({ cmd: "workspace_list" }));
+    expect(valid.status).toBe(200);
+    expect(await valid.json()).toMatchObject({ ok: true });
+    const unknown = await fetch(`${handle.url}/missing`, { headers });
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toEqual({ ok: false, error: "Not Found" });
+  });
+
+  it("closes authenticated and pending WebSocket connections on shutdown", async () => {
+    const handle = await startIsolatedBackend();
+    const events = await openEvents(handle);
+    const pending = new WebSocket(`${handle.url.replace(/^http/, "ws")}/events`);
+    await new Promise<void>((resolve, reject) => {
+      pending.once("open", resolve);
+      pending.once("error", reject);
+    });
+    const closed = new Promise<number>((resolve) => pending.once("close", resolve));
+    await handle.shutdown();
+    expect((await events.closed).code).toBe(1001);
+    expect(await closed).toBe(1001);
+  });
+
   it("serves RPC, WebSocket events, test helpers and persists turns", async () => {
     const handle = await startIsolatedBackend();
     const events = await openEvents(handle);

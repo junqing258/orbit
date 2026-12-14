@@ -111,6 +111,12 @@ describe("StaticServerManager", () => {
     expect(page.headers.get("cache-control")).toBe("no-cache");
     expect(await page.text()).toContain("<h1>中文报表</h1>");
 
+    const head = await fetch(`${base}/report/`, { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe(String(Buffer.byteLength("<h1>中文报表</h1>")));
+    expect(head.headers.get("content-type")).toContain("text/html");
+    expect(await head.text()).toBe("");
+
     expect((await fetch(`${base}/.env`)).status).toBe(404);
     expect((await fetch(`${base}/%2e%2e/etc/passwd`)).status).toBe(404);
     if (process.platform !== "win32") {

@@ -87,7 +87,7 @@ macOS 打包需要可用的签名证书，配置方式见[构建、签名与发�
 
 ```text
 src/          React 界面与状态管理
-backend/      TypeScript 后端、Codex 集成、存储与工作区能力
+backend/      Fastify + TypeScript 后端、Codex 集成、存储与工作区能力
 electron/     Electron 主进程、preload 与后端生命周期管理
 native/       macOS 原生 helper
 scripts/      开发、构建、签名与验证脚本

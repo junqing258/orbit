@@ -1,0 +1,58 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { startTransport, type SessionToolServer, type ToolScope } from "./tools-server";
+
+const servers: SessionToolServer[] = [];
+afterEach(() => {
+  for (const server of servers.splice(0)) server.shutdown();
+});
+
+async function setup() {
+  const execute = vi.fn().mockResolvedValue({ success: true });
+  const scopes = new Map<string, ToolScope>();
+  const server = await startTransport(scopes, execute);
+  servers.push(server);
+  // Session tools are configured after the HTTP listener starts.
+  server.scopes.set("session-token", {
+    sessionId: "session", providerId: "provider", model: null, bot: null,
+    botCoordinator: false, taskSession: false, reportOnly: false, attachments: [],
+  });
+  return { server, execute, scopes, url: `${server.address}/session-token` };
+}
+
+describe("Fastify MCP transport", () => {
+  it("shares live scopes and preserves initialization, notifications and JSON-RPC errors", async () => {
+    const { server, scopes, url } = await setup();
+    expect(server.scopes).toBe(scopes);
+    const post = (body: unknown) => fetch(url, { method: "POST", body: JSON.stringify(body) });
+    const initialized = await post({ id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } });
+    expect(await initialized.json()).toEqual({
+      jsonrpc: "2.0", id: 1, result: {
+        protocolVersion: "2025-03-26", capabilities: { tools: {} },
+        serverInfo: { name: "orbit_sessions", version: "0.0.1" },
+      },
+    });
+    expect((await post({ method: "notifications/initialized" })).status).toBe(202);
+    expect(await (await post({ id: 2, method: "unknown" })).json()).toEqual({
+      jsonrpc: "2.0", id: 2, error: { code: -32601, message: "Method not found" },
+    });
+    scopes.delete("session-token");
+    expect((await post({ id: 3, method: "ping" })).status).toBe(404);
+  });
+
+  it("checks origin, method and scope before parsing untrusted bodies", async () => {
+    const { server, url } = await setup();
+    expect((await fetch(url, { method: "POST", headers: { Origin: "http://evil.example" }, body: "{" })).status).toBe(403);
+    expect((await fetch(url)).status).toBe(405);
+    expect((await fetch(`${server.address}/unknown`, { method: "POST", body: "{" })).status).toBe(404);
+    expect((await fetch(url, { method: "POST", body: "{" })).status).toBe(400);
+    expect((await fetch(url, { method: "POST", body: "[]" })).status).toBe(400);
+  });
+
+  it("rejects bodies over 1 MiB without executing a tool", async () => {
+    const { url, execute } = await setup();
+    const response = await fetch(url, { method: "POST", body: "x".repeat(1024 * 1024 + 1) });
+    expect(response.status).toBe(413);
+    expect(execute).not.toHaveBeenCalled();
+  });
+});

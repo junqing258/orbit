@@ -1,6 +1,11 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyError,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -183,8 +188,13 @@ export async function startBackend(config: BackendConfig): Promise<BackendHandle
   }
   state.botGateway = new BotGateway();
 
-  const server = http.createServer();
-  let testApi: TestApi | null = config.testApi && !config.desktopSidecar
+  const app = Fastify({
+    bodyLimit: MAX_BODY_BYTES,
+    forceCloseConnections: true,
+    exposeHeadRoutes: false,
+  });
+  const server = app.server;
+  const testApi: TestApi | null = config.testApi && !config.desktopSidecar
     ? { commands: [] }
     : null;
   const allowedOrigins = new Set<string>();
@@ -196,32 +206,30 @@ export async function startBackend(config: BackendConfig): Promise<BackendHandle
   }
 
   let port = 0;
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(config.port, "127.0.0.1", () => resolve());
-    });
-    const address = server.address() as AddressInfo;
-    port = address.port;
-  } catch (error) {
-    state.db.close();
-    lock.release();
-    throw new Error(`无法监听 127.0.0.1:${config.port}: ${String(error)}`);
-  }
-
   const token =
     config.token.trim().length > 0 ? config.token : randomToken();
-  const url = `http://127.0.0.1:${port}`;
 
   let shutdownStarted = false;
   const shutdown = async (): Promise<void> => {
     if (shutdownStarted) return;
     shutdownStarted = true;
     events.closeAll();
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      setTimeout(resolve, 2_000).unref();
-    });
+    // Close authenticated and unauthenticated sockets, then bound the handshake.
+    for (const socket of socketRequests.clients) {
+      socket.close(1001, "backend shutting down");
+    }
+    const deadline = setTimeout(() => {
+      for (const socket of socketRequests.clients) socket.terminate();
+    }, 2_000);
+    deadline.unref();
+    try {
+      await Promise.all([
+        new Promise<void>((resolve) => socketRequests.close(() => resolve())),
+        app.close(),
+      ]);
+    } finally {
+      clearTimeout(deadline);
+    }
     await state.shutdownBackgroundServices();
     state.db.close();
     lock.release();
@@ -257,22 +265,44 @@ export async function startBackend(config: BackendConfig): Promise<BackendHandle
     });
   });
 
-  server.on("request", (request, response) => {
-    void handleHttp(request, response, {
-      state,
-      events,
-      token,
-      port,
-      allowedOrigins,
-      testApi,
-      shutdown,
-    });
+  const context: HttpContext = {
+    state,
+    events,
+    token,
+    get port() { return port; },
+    allowedOrigins,
+    testApi,
+  };
+  // Preserve the existing JSON-over-HTTP contract regardless of Content-Type.
+  app.removeAllContentTypeParsers();
+  app.addContentTypeParser("*", { parseAs: "string" }, (_request, body, done) => {
+    done(null, body);
   });
+  app.addHook("onRequest", async (request, reply) => {
+    authorizeHttp(request, reply, context);
+  });
+  app.setErrorHandler<FastifyError>((error, request, reply) => {
+    const origin = request.headers.origin ?? null;
+    const tooLarge = error.code === "FST_ERR_CTP_BODY_TOO_LARGE";
+    sendError(reply, tooLarge ? 400 : 500,
+      tooLarge ? "请求体过大" : redactSecrets(String(error)), origin);
+  });
+  registerHttpRoutes(app, context);
+
+  try {
+    await app.listen({ port: config.port, host: "127.0.0.1" });
+    port = (server.address() as AddressInfo).port;
+  } catch (error) {
+    await app.close();
+    state.db.close();
+    lock.release();
+    throw new Error(`无法监听 127.0.0.1:${config.port}: ${String(error)}`);
+  }
 
   startBackgroundServices(state);
 
   return {
-    url,
+    url: `http://127.0.0.1:${port}`,
     token,
     port,
     dataDir,
@@ -414,7 +444,6 @@ interface HttpContext {
   port: number;
   allowedOrigins: Set<string>;
   testApi: TestApi | null;
-  shutdown: () => Promise<void>;
 }
 
 function corsHeaders(origin: string): Record<string, string> {
@@ -425,22 +454,21 @@ function corsHeaders(origin: string): Record<string, string> {
 }
 
 function sendJson(
-  response: http.ServerResponse,
+  response: FastifyReply,
   status: number,
   body: unknown,
   headers: Record<string, string> = {},
 ): void {
   const payload = JSON.stringify(body);
-  response.writeHead(status, {
+  response.code(status).headers({
     "Content-Type": "application/json",
     "Content-Length": Buffer.byteLength(payload),
     ...headers,
-  });
-  response.end(payload);
+  }).send(payload);
 }
 
 function sendError(
-  response: http.ServerResponse,
+  response: FastifyReply,
   status: number,
   message: string,
   origin: string | null,
@@ -453,29 +481,11 @@ function sendError(
   );
 }
 
-function readBody(request: http.IncomingMessage): Promise<string | null> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    request.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
-        resolve(null);
-        request.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    request.on("error", () => resolve(null));
-  });
-}
-
-async function handleHttp(
-  request: http.IncomingMessage,
-  response: http.ServerResponse,
+function authorizeHttp(
+  request: FastifyRequest,
+  response: FastifyReply,
   context: HttpContext,
-): Promise<void> {
+): void {
   const origin = request.headers.origin ?? null;
   const originAllowed =
     origin === null || context.allowedOrigins.has(normalizeOrigin(origin));
@@ -496,13 +506,13 @@ async function handleHttp(
   }
 
   if (request.method === "OPTIONS") {
-    response.writeHead(204, {
+    response.code(204).headers({
       ...(origin ? corsHeaders(origin) : {}),
       "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
       "Access-Control-Allow-Headers": "Authorization, Content-Type",
       "Access-Control-Max-Age": "3600",
     });
-    response.end();
+    response.send();
     return;
   }
 
@@ -513,13 +523,12 @@ async function handleHttp(
       return;
     }
   }
+}
 
-  if (pathname === "/rpc" && request.method === "POST") {
-    const raw = await readBody(request);
-    if (raw === null) {
-      sendError(response, 400, "请求体过大", origin);
-      return;
-    }
+function registerHttpRoutes(app: FastifyInstance, context: HttpContext): void {
+  app.post("/rpc", async (request, response) => {
+    const origin = request.headers.origin ?? null;
+    const raw = typeof request.body === "string" ? request.body : "";
     const parsed = parseJson<{ cmd?: unknown; args?: unknown }>(raw);
     if (!parsed || typeof parsed.cmd !== "string") {
       sendError(
@@ -538,30 +547,29 @@ async function handleHttp(
       error: `未知命令: ${parsed.cmd}`,
     };
     sendJson(response, 200, body, origin ? corsHeaders(origin) : {});
-    return;
-  }
+  });
 
-  if (context.testApi) {
-    if (pathname === "/test/emit" && request.method === "POST") {
-      const raw = await readBody(request);
-      const parsed = raw === null ? undefined : parseJson<{ event?: unknown; payload?: unknown }>(raw);
+  const testApi = context.testApi;
+  if (testApi) {
+    app.post("/test/emit", async (request, response) => {
+      const origin = request.headers.origin ?? null;
+      const raw = typeof request.body === "string" ? request.body : "";
+      const parsed = parseJson<{ event?: unknown; payload?: unknown }>(raw);
       if (!parsed || typeof parsed.event !== "string") {
         sendError(response, 400, "请求体无效", origin);
         return;
       }
       context.events.emit(parsed.event, parsed.payload);
       sendJson(response, 200, { ok: true }, origin ? corsHeaders(origin) : {});
-      return;
-    }
-    if (pathname === "/test/commands" && request.method === "GET") {
-      sendJson(response, 200, context.testApi.commands, origin ? corsHeaders(origin) : {});
-      return;
-    }
-    if (pathname === "/test/seed-messages" && request.method === "POST") {
-      const raw = await readBody(request);
-      const parsed = raw === null
-        ? undefined
-        : parseJson<{ sessionId?: unknown; count?: unknown; prefix?: unknown }>(raw);
+    });
+    app.get("/test/commands", async (request, response) => {
+      const origin = request.headers.origin ?? null;
+      sendJson(response, 200, testApi.commands, origin ? corsHeaders(origin) : {});
+    });
+    app.post("/test/seed-messages", async (request, response) => {
+      const origin = request.headers.origin ?? null;
+      const raw = typeof request.body === "string" ? request.body : "";
+      const parsed = parseJson<{ sessionId?: unknown; count?: unknown; prefix?: unknown }>(raw);
       if (
         !parsed ||
         typeof parsed.sessionId !== "string" ||
@@ -593,13 +601,11 @@ async function handleHttp(
         { ok: true, count: parsed.count },
         origin ? corsHeaders(origin) : {},
       );
-      return;
-    }
-    if (pathname === "/test/session-status" && request.method === "POST") {
-      const raw = await readBody(request);
-      const parsed = raw === null
-        ? undefined
-        : parseJson<{ sessionId?: unknown; status?: unknown }>(raw);
+    });
+    app.post("/test/session-status", async (request, response) => {
+      const origin = request.headers.origin ?? null;
+      const raw = typeof request.body === "string" ? request.body : "";
+      const parsed = parseJson<{ sessionId?: unknown; status?: unknown }>(raw);
       if (
         !parsed ||
         typeof parsed.sessionId !== "string" ||
@@ -622,13 +628,10 @@ async function handleHttp(
       } catch (error) {
         sendError(response, 500, redactSecrets(String(error)), origin);
       }
-      return;
-    }
+    });
   }
 
-  if (pathname === "/events") {
-    sendError(response, 404, "Not Found", origin);
-    return;
-  }
-  sendError(response, 404, "Not Found", origin);
+  app.setNotFoundHandler(async (request, response) => {
+    sendError(response, 404, "Not Found", request.headers.origin ?? null);
+  });
 }

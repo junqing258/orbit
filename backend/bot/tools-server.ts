@@ -1,4 +1,9 @@
-import http from "node:http";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyError,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
 import type { AddressInfo } from "node:net";
 
 import type {
@@ -68,13 +73,16 @@ const MAX_BODY_BYTES = 1024 * 1024;
 
 export class SessionToolServer {
   readonly address: string;
-  readonly scopes = new Map<string, ToolScope>();
   readonly deletions = new Map<string, string>();
   readonly messages = new Map<string, QueuedToolMessage[]>();
-  private readonly server: http.Server;
+  private readonly server: FastifyInstance;
   private closed = false;
 
-  constructor(server: http.Server, address: string) {
+  constructor(
+    server: FastifyInstance,
+    address: string,
+    readonly scopes: Map<string, ToolScope> = new Map(),
+  ) {
     this.server = server;
     this.address = address;
   }
@@ -82,7 +90,7 @@ export class SessionToolServer {
   shutdown(): void {
     if (this.closed) return;
     this.closed = true;
-    this.server.close();
+    void this.server.close();
   }
 
   async deletionPending(sessionId: string): Promise<boolean> {
@@ -98,85 +106,52 @@ export async function startTransport(
   scopes: Map<string, ToolScope>,
   execute: ToolExecutor,
 ): Promise<SessionToolServer> {
-  const server = http.createServer((request, response) => {
-    void handleHttp(scopes, execute, request, response);
+  const server = Fastify({ bodyLimit: MAX_BODY_BYTES, forceCloseConnections: true });
+  server.removeAllContentTypeParsers();
+  server.addContentTypeParser("*", { parseAs: "string" }, (_request, body, done) => {
+    done(null, body);
   });
-  const address = await new Promise<string>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const bound = server.address() as AddressInfo;
-      resolve(`http://127.0.0.1:${bound.port}/mcp`);
-    });
+  server.addHook("onRequest", async (request, reply) => {
+    if (request.headers.origin) return reply.code(403).send();
+    if (request.method !== "POST") return reply.code(405).send();
+    const pathname = new URL(request.url, "http://localhost").pathname;
+    if (!pathname.startsWith("/mcp/") || !scopes.has(pathname.slice(5))) {
+      return reply.code(404).send();
+    }
   });
-  return new SessionToolServer(server, address);
-}
-
-function readBody(request: http.IncomingMessage): Promise<Buffer | null> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    request.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
-        resolve(null);
-        request.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    request.on("end", () => resolve(Buffer.concat(chunks)));
-    request.on("error", () => resolve(null));
+  server.setErrorHandler<FastifyError>((error, _request, reply) => {
+    reply.code(error.code === "FST_ERR_CTP_BODY_TOO_LARGE" ? 413 : 500).send();
   });
+  server.post("/mcp/*", (request, reply) => handleHttp(scopes, execute, request, reply));
+  await server.listen({ port: 0, host: "127.0.0.1" });
+  const bound = server.server.address() as AddressInfo;
+  return new SessionToolServer(server, `http://127.0.0.1:${bound.port}/mcp`, scopes);
 }
 
 async function handleHttp(
   scopes: Map<string, ToolScope>,
   execute: ToolExecutor,
-  request: http.IncomingMessage,
-  response: http.ServerResponse,
+  request: FastifyRequest,
+  response: FastifyReply,
 ): Promise<void> {
-  if (request.headers.origin) {
-    response.writeHead(403).end();
-    return;
-  }
-  let pathname: string;
-  try {
-    pathname = new URL(request.url ?? "/", "http://localhost").pathname;
-  } catch {
-    response.writeHead(404).end();
-    return;
-  }
-  if (request.method !== "POST") {
-    response.writeHead(405).end();
-    return;
-  }
-  const prefix = "/mcp/";
-  if (!pathname.startsWith(prefix)) {
-    response.writeHead(404).end();
-    return;
-  }
-  const token = pathname.slice(prefix.length);
-  const scope = scopes.get(token);
+  const pathname = new URL(request.url, "http://localhost").pathname;
+  const scope = scopes.get(pathname.slice("/mcp/".length));
   if (!scope) {
-    response.writeHead(404).end();
+    response.code(404).send();
     return;
   }
-  const body = await readBody(request);
-  if (body === null) {
-    response.writeHead(413).end();
-    return;
-  }
+  const body = typeof request.body === "string" ? request.body : "";
   let message: Record<string, unknown>;
   try {
-    const parsed = JSON.parse(body.toString("utf8"));
+    const parsed = JSON.parse(body);
     if (!isPlainObject(parsed)) throw new Error("not an object");
     message = parsed;
   } catch {
-    response.writeHead(400).end();
+    response.code(400).send();
     return;
   }
   if (message.id === undefined) {
-    response.writeHead(202).end();
+    response.code(202).send();
     return;
   }
   const id = message.id;
@@ -214,8 +189,7 @@ async function handleHttp(
   } else {
     error = { code: -32601, message: "Method not found" };
   }
-  response.writeHead(200, { "Content-Type": "application/json" });
-  response.end(
+  response.code(200).type("application/json").send(
     JSON.stringify(
       error
         ? { jsonrpc: "2.0", id, error }

@@ -1,5 +1,9 @@
 import fs from "node:fs";
-import http from "node:http";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 
@@ -45,11 +49,10 @@ export class RunningStaticServer {
   readonly boundAddress: string;
   readonly port: number;
   readonly rootDir: string;
-  private readonly server: http.Server;
-  private readonly sockets = new Set<import("node:net").Socket>();
+  private readonly server: FastifyInstance;
 
   private constructor(
-    server: http.Server,
+    server: FastifyInstance,
     rootDir: string,
     address: AddressInfo,
   ) {
@@ -63,35 +66,23 @@ export class RunningStaticServer {
     fs.mkdirSync(options.rootDir, { recursive: true });
     const canonicalRoot = fs.realpathSync.native(options.rootDir);
     const host = options.bindLan ? "0.0.0.0" : "127.0.0.1";
-    const server = http.createServer((request, response) => {
-      void handleRequest(canonicalRoot, request, response);
+    const server = Fastify({ forceCloseConnections: true });
+    server.addHook("onRequest", async (request, reply) => {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return reply.code(405).type("text/plain; charset=utf-8").send("Method Not Allowed");
+      }
     });
-    const sockets = new Set<import("node:net").Socket>();
-    server.on("connection", (socket) => {
-      sockets.add(socket);
-      socket.on("close", () => sockets.delete(socket));
-    });
+    const handler = (request: FastifyRequest, reply: FastifyReply) =>
+      handleRequest(canonicalRoot, request, reply);
+    server.get("/", handler);
+    server.get("/*", handler);
+    server.setNotFoundHandler(handler);
 
     let address: AddressInfo;
-    const listen = (port: number) =>
-      new Promise<AddressInfo>((resolve, reject) => {
-        const onError = (error: Error) => {
-          server.off("listening", onListening);
-          reject(error);
-        };
-        const onListening = () => {
-          server.off("error", onError);
-          const bound = server.address();
-          if (!bound || typeof bound !== "object") {
-            reject(new Error("failed to read static server address"));
-            return;
-          }
-          resolve(bound);
-        };
-        server.once("error", onError);
-        server.once("listening", onListening);
-        server.listen(port, host);
-      });
+    const listen = async (port: number): Promise<AddressInfo> => {
+      await server.listen({ port, host });
+      return server.server.address() as AddressInfo;
+    };
 
     try {
       address = await listen(options.preferredPort);
@@ -103,20 +94,11 @@ export class RunningStaticServer {
     }
 
     const instance = new RunningStaticServer(server, canonicalRoot, address);
-    for (const socket of sockets) instance.sockets.add(socket);
     return instance;
   }
 
   async stop(): Promise<void> {
-    for (const socket of this.sockets) {
-      socket.destroy();
-    }
-    this.sockets.clear();
-    await new Promise<void>((resolve) => {
-      this.server.close(() => resolve());
-      // Node keeps the callback until all connections end; destroyed sockets
-      // make that immediate.
-    });
+    await this.server.close();
   }
 }
 
@@ -171,29 +153,28 @@ function decodeSegments(rawPath: string): string[] | null {
 
 async function handleRequest(
   canonicalRoot: string,
-  request: http.IncomingMessage,
-  response: http.ServerResponse,
+  request: FastifyRequest,
+  response: FastifyReply,
 ): Promise<void> {
   if (request.method !== "GET" && request.method !== "HEAD") {
-    response.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
-    response.end("Method Not Allowed");
+    response.code(405).type("text/plain; charset=utf-8").send("Method Not Allowed");
     return;
   }
   let url: URL;
   try {
     url = new URL(request.url ?? "/", "http://localhost");
   } catch {
-    response.writeHead(404).end();
+    response.code(404).send();
     return;
   }
   const pathname = url.pathname;
   if (pathname === "/") {
-    respondBody(response, request, 200, "text/html; charset=utf-8", ROOT_STATUS_HTML);
+    respondBody(response, 200, "text/html; charset=utf-8", ROOT_STATUS_HTML);
     return;
   }
   const segments = decodeSegments(pathname);
   if (!segments) {
-    response.writeHead(404).end();
+    response.code(404).send();
     return;
   }
   const candidate = path.join(canonicalRoot, ...segments);
@@ -201,27 +182,26 @@ async function handleRequest(
   try {
     stat = fs.statSync(candidate);
   } catch {
-    response.writeHead(404).end();
+    response.code(404).send();
     return;
   }
   let canonicalCandidate: string;
   try {
     canonicalCandidate = fs.realpathSync.native(candidate);
   } catch {
-    response.writeHead(404).end();
+    response.code(404).send();
     return;
   }
   if (
     !canonicalCandidate.startsWith(canonicalRoot) ||
     canonicalCandidate === canonicalRoot
   ) {
-    response.writeHead(404).end();
+    response.code(404).send();
     return;
   }
   if (stat.isDirectory()) {
     if (!pathname.endsWith("/")) {
-      response.writeHead(307, { Location: `${pathname}/` });
-      response.end();
+      response.code(307).header("Location", `${pathname}/`).send();
       return;
     }
     const indexHtml = path.join(canonicalCandidate, "index.html");
@@ -230,17 +210,17 @@ async function handleRequest(
     if (isFile(indexHtml)) indexFile = indexHtml;
     else if (isFile(indexHtm)) indexFile = indexHtm;
     if (!indexFile) {
-      response.writeHead(404).end();
+      response.code(404).send();
       return;
     }
-    await serveFile(indexFile, request, response);
+    await serveFile(indexFile, response);
     return;
   }
   if (!stat.isFile()) {
-    response.writeHead(404).end();
+    response.code(404).send();
     return;
   }
-  await serveFile(canonicalCandidate, request, response);
+  await serveFile(canonicalCandidate, response);
 }
 
 function isFile(target: string): boolean {
@@ -253,34 +233,33 @@ function isFile(target: string): boolean {
 
 async function serveFile(
   filePath: string,
-  request: http.IncomingMessage,
-  response: http.ServerResponse,
+  response: FastifyReply,
 ): Promise<void> {
   let body: Buffer;
   try {
     body = await fs.promises.readFile(filePath);
   } catch {
-    response.writeHead(404).end();
+    response.code(404).send();
     return;
   }
-  respondBody(response, request, 200, contentTypeFor(filePath), body);
+  respondBody(response, 200, contentTypeFor(filePath), body);
 }
 
 function respondBody(
-  response: http.ServerResponse,
-  request: http.IncomingMessage,
+  response: FastifyReply,
   status: number,
   contentType: string,
   body: string | Buffer,
 ): void {
   const bytes = typeof body === "string" ? Buffer.from(body) : body;
-  response.writeHead(status, {
+  response.code(status).headers({
     "Content-Type": contentType,
     "Content-Length": bytes.length,
     "Cache-Control": "no-cache",
     "X-Content-Type-Options": "nosniff",
   });
-  response.end(request.method === "HEAD" ? undefined : bytes);
+  // Fastify suppresses the payload for HEAD while retaining GET headers.
+  response.send(bytes);
 }
 
 export const staticServerInternals = { contentTypeFor, decodeSegments, ROOT_STATUS_HTML };
