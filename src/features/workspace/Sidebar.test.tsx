@@ -98,8 +98,10 @@ describe("Sidebar session list virtualization", () => {
     const sample = useSessionStore.getState().sessionsByWorkspace["ws-1"][0];
     useSessionStore.setState((state) => ({ sessionsByWorkspace: { ...state.sessionsByWorkspace, __bot__: [{ ...sample, id: "bot-session", workspaceId: "__bot__", title: "微信 Bot 会话" }] } }));
     render(<Sidebar />);
+    expect(screen.getByRole("button", { name: "新建会话" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: /^Bot/ }));
     expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("__bot__");
+    expect(screen.getByRole("button", { name: "新建会话" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "微信 Bot 会话" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "＋ 新建 Bot 会话" })).not.toBeInTheDocument();
   });

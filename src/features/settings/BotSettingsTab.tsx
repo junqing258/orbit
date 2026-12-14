@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Bot,
   CheckCircle2,
   Link2Off,
   Loader2,
@@ -11,6 +10,7 @@ import {
   Unplug,
   XCircle,
 } from "lucide-react";
+import { BotMascot } from "@/components/BotMascot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -169,8 +169,8 @@ export function BotSettingsTab() {
       <Card>
         <CardHeader className="pb-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="flex items-center gap-1.5 text-[13px]">
-              <Bot className="h-4 w-4 text-ink" />
+            <CardTitle className="flex items-center gap-2 text-[13px]">
+              <BotMascot className="size-10 shrink-0" />
               微信远程 Bot（官方 iLink 扫码直连）
             </CardTitle>
             <div className="flex items-center gap-2">

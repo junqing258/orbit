@@ -123,6 +123,17 @@ function readyChild(child: FakeChild, port: number): void {
 }
 
 describe("DaemonSupervisor launch", () => {
+  it("uses the persistent default data and credentials in normal development mode", async () => {
+    const { supervisor, children } = createSupervisor({ dataDir: undefined });
+    const starting = supervisor.start();
+    await waitFor(() => children.length === 1);
+    expect(children[0].args).toContain("--desktop-sidecar");
+    expect(children[0].args).not.toContain("--data-dir");
+    expect(children[0].args).not.toContain("--fallback-credentials");
+    readyChild(children[0], 4099);
+    await starting;
+    await supervisor.stop();
+  });
   it("spawns the desktop sidecar, validates the handshake, and stops cleanly", async () => {
     const { supervisor, children } = createSupervisor();
     const starting = supervisor.start();

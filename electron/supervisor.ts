@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
 import type { BackendStatus } from "../src/lib/ipc/desktop-contract";
@@ -84,7 +83,6 @@ export class DaemonSupervisor implements BackendRuntime {
   private autoRestarted = false;
   private readyOnce = false;
   private failureReason: string | null = null;
-  private readonly cleanupPaths: string[] = [];
   private readonly statusListeners = new Set<(status: BackendStatus) => void>();
   private readonly readyWaiters = new Set<ReadyWaiter>();
 
@@ -273,21 +271,12 @@ export class DaemonSupervisor implements BackendRuntime {
   }
 
   private prepareDataDir(): string {
-    if (this.options.isPackaged) {
-      // Release keeps the shared macOS data directory.
-      return "";
-    }
-    if (this.options.dataDir) {
+    if (!this.options.isPackaged && this.options.dataDir) {
       fs.mkdirSync(this.options.dataDir, { recursive: true });
       return this.options.dataDir;
     }
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-electron-dev-"));
-    this.cleanupPaths.push(root);
-    const dataDir = path.join(root, "data");
-    const credentialsDir = path.join(root, "credentials");
-    fs.mkdirSync(dataDir, { recursive: true });
-    fs.mkdirSync(credentialsDir, { recursive: true });
-    return dataDir;
+    // Let the backend resolve the same persistent data directory as a packaged app.
+    return "";
   }
 
   private async launch(): Promise<DaemonConnection | null> {
@@ -297,7 +286,7 @@ export class DaemonSupervisor implements BackendRuntime {
     const dataDir = this.prepareDataDir();
     const args = [this.backendEntry(), "--desktop-sidecar"];
     if (dataDir) args.push("--data-dir", dataDir);
-    if (!this.options.isPackaged) args.push("--fallback-credentials");
+    if (!this.options.isPackaged && this.options.dataDir) args.push("--fallback-credentials");
 
     const child = this.options.spawnImpl(process.execPath, args, {
       // In a packaged app `appPath` points at app.asar (a file), which cannot
@@ -451,9 +440,6 @@ export class DaemonSupervisor implements BackendRuntime {
     this.connection = null;
     this.rejectReadyWaiters(new Error("Orbit 正在退出"));
     await this.stopChild();
-    for (const cleanup of this.cleanupPaths.splice(0)) {
-      fs.rmSync(cleanup, { recursive: true, force: true });
-    }
   }
 
   private async stopChild(): Promise<void> {

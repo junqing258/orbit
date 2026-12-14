@@ -663,8 +663,9 @@ export const Sidebar = memo(function Sidebar() {
 
       {/* Primary Action Shortcuts */}
       <div className="space-y-0.5 px-3 pb-2">
-        {activeWorkspaceId !== "__bot__" && <button
+        <button
           type="button"
+          disabled={activeWorkspaceId === "__bot__"}
           onClick={() => {
             handleCreateSessionInWorkspace(activeWorkspaceId);
           }}
@@ -672,7 +673,7 @@ export const Sidebar = memo(function Sidebar() {
         >
           <SquarePen className="h-4 w-4 text-graphite" />
           <span>新建会话</span>
-        </button>}
+        </button>
 
         <button
           type="button"

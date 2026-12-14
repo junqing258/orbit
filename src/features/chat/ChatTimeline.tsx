@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { OrbitLogo } from "@/components/OrbitLogo";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { BotEmptyState } from "./BotEmptyState";
 import { MarkdownMessage } from "@/components/markdown/MarkdownMessage";
 import { MessageLink } from "@/components/markdown/MessageLink";
 import type { MessageItem, TurnAttachment } from "@/lib/ipc/types";
@@ -97,10 +98,19 @@ export function estimateTimelineRowHeight(row: TimelineRow | undefined): number 
   return Math.min(2400, Math.max(96, height));
 }
 
-const ChatEmptyState = memo(function ChatEmptyState() {
+const ChatEmptyState = memo(function ChatEmptyState({
+  onPickPrompt,
+}: {
+  onPickPrompt?: (prompt: string) => void;
+}) {
+  const activeWorkspaceId = useWorkspaceStore((state) => state.activeWorkspaceId);
   const workspaceName = useWorkspaceStore((state) =>
     state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId)?.name,
   );
+
+  if (activeWorkspaceId === "__bot__") {
+    return <BotEmptyState onPickPrompt={onPickPrompt} />;
+  }
 
   return (
     <div className="mx-auto flex min-h-full max-w-[900px] flex-col items-center justify-center gap-9 px-4 py-12 text-center">
@@ -176,6 +186,7 @@ interface ChatTimelineProps {
   timings: Record<string, TurnTiming | undefined>;
   activeDispatch?: PendingDispatchMessage;
   composerHeight: number;
+  onPickPrompt?: (prompt: string) => void;
 }
 
 export const ChatTimeline = memo(
@@ -187,6 +198,7 @@ export const ChatTimeline = memo(
       timings,
       activeDispatch,
       composerHeight,
+      onPickPrompt,
     },
     ref,
   ) {
@@ -377,7 +389,7 @@ export const ChatTimeline = memo(
           style={{ paddingBottom: composerHeight + 28 }}
         >
           {timeline.length === 0 ? (
-            <ChatEmptyState />
+            <ChatEmptyState onPickPrompt={onPickPrompt} />
           ) : (
             <div
               className="chat-content relative"

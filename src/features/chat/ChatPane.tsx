@@ -23,6 +23,7 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { BotMascot } from "@/components/BotMascot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
@@ -945,7 +946,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     return () => ro.disconnect();
   }, [pendingApprovals.length, commandNotice, modelSwitchWarning]);
 
-  const focusTextareaAt = (pos: number) => {
+  const focusTextareaAt = useCallback((pos: number) => {
     setCaretPos(pos);
     window.requestAnimationFrame(() => {
       const el = textareaRef.current;
@@ -957,7 +958,16 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
         // Ignore selection errors in non-standard test DOMs
       }
     });
-  };
+  }, []);
+
+  const handlePickStarterPrompt = useCallback(
+    (text: string) => {
+      setPrompt(text);
+      setDismissedTriggerKey(null);
+      focusTextareaAt(text.length);
+    },
+    [focusTextareaAt],
+  );
 
   const appendAttachments = (incoming: TurnAttachment[]) => {
     if (!incoming.length) return;
@@ -1535,12 +1545,17 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           className="flex min-w-0 flex-1 items-center gap-2.5"
         >
           <div className="pointer-events-none flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] bg-soft-cloud text-ink">
-            <FolderGit2 className="h-3.5 w-3.5" />
+            {activeWorkspaceId === "__bot__" ? (
+              <BotMascot className="size-5" />
+            ) : (
+              <FolderGit2 className="h-3.5 w-3.5" />
+            )}
           </div>
           <div className="pointer-events-none min-w-0">
             <div className="flex items-center gap-1.5">
               <h1 className="truncate text-[14px] font-semibold leading-tight tracking-[-0.015em] text-ink">
-                {activeSession?.title ?? "Orbit 工作台"}
+                {activeSession?.title ??
+                  (activeWorkspaceId === "__bot__" ? "Orbit Bot" : "Orbit 工作台")}
               </h1>
               {activeSession && sessionStatusLabel && (
                 <Badge
@@ -1611,6 +1626,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           timings={timings}
           activeDispatch={timelineDispatch}
           composerHeight={composerHeight}
+          onPickPrompt={handlePickStarterPrompt}
         />
 
         {/* Floating Slash Command & @ Mention Picker — anchored cleanly above composer without clipping */}
