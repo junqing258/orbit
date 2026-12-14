@@ -93,6 +93,17 @@ describe("Sidebar session list virtualization", () => {
     expect(useSessionStore.getState().activeSessionId).toBe("sess-2");
   });
 
+  it("opens the Bot workspace without displaying session tabs", async () => {
+    const user = userEvent.setup();
+    const sample = useSessionStore.getState().sessionsByWorkspace["ws-1"][0];
+    useSessionStore.setState((state) => ({ sessionsByWorkspace: { ...state.sessionsByWorkspace, __bot__: [{ ...sample, id: "bot-session", workspaceId: "__bot__", title: "微信 Bot 会话" }] } }));
+    render(<Sidebar />);
+    await user.click(screen.getByRole("button", { name: /^Bot/ }));
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("__bot__");
+    expect(screen.queryByRole("button", { name: "微信 Bot 会话" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "＋ 新建 Bot 会话" })).not.toBeInTheDocument();
+  });
+
   it("opens a menu without selecting the row and saves a trimmed name", async () => {
     const user = userEvent.setup();
     expect(screen.queryByRole("button", { name: /^会话菜单 / })).not.toBeInTheDocument();

@@ -18,7 +18,6 @@ import { Input } from "@/components/ui/input";
 import type { BotChannelView, BotConnectionStatus, WeChatChannelSettings } from "@/lib/ipc/types";
 import { useBotStore } from "@/stores/botStore";
 import { useProviderStore } from "@/stores/providerStore";
-import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 const STATUS_META: Record<
   BotConnectionStatus,
@@ -68,7 +67,6 @@ export function BotSettingsTab() {
   const disconnectChannel = useBotStore((s) => s.disconnectChannel);
   const unbindChannel = useBotStore((s) => s.unbindChannel);
 
-  const workspaces = useWorkspaceStore((s) => s.workspaces);
   const providers = useProviderStore((s) => s.providers);
   const defaultProviderId = useProviderStore((s) => s.defaultProviderId);
 
@@ -77,7 +75,6 @@ export function BotSettingsTab() {
     [channels],
   );
 
-  const [defaultWorkspaceId, setDefaultWorkspaceId] = useState<string>("");
   const [allowedPeersText, setAllowedPeersText] = useState<string>("");
   const [settingsDraft, setSettingsDraft] = useState<WeChatChannelSettings>(
     DEFAULT_WECHAT_SETTINGS,
@@ -92,7 +89,6 @@ export function BotSettingsTab() {
 
   useEffect(() => {
     if (!wechat) return;
-    setDefaultWorkspaceId(wechat.defaultWorkspaceId ?? "");
     setAllowedPeersText(wechat.allowedPeers.join("\n"));
     setSettingsDraft({
       ...DEFAULT_WECHAT_SETTINGS,
@@ -153,7 +149,6 @@ export function BotSettingsTab() {
         .filter(Boolean);
       const updated = await updateChannel({
         channelId: wechat.id,
-        defaultWorkspaceId: defaultWorkspaceId || null,
         allowedPeers,
         settings: settingsDraft,
       });
@@ -206,7 +201,7 @@ export function BotSettingsTab() {
         <CardContent className="space-y-3 text-xs">
           <p className="text-graphite">
             无需公网域名或内网穿透。扫码绑定后，可在手机微信中直接向本机 Orbit
-            发送编码任务、切换项目，并同步接收审批请求与执行结果。
+            与 Bot 对话、查询项目和派发任务，并同步接收审批请求与执行结果。
           </p>
 
           {isBound && wechat && (
@@ -316,27 +311,7 @@ export function BotSettingsTab() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-xs">
-          <div className="space-y-1.5">
-            <label
-              htmlFor="bot-default-workspace"
-              className="block font-medium text-ink"
-            >
-              默认落地项目工作区
-            </label>
-            <select
-              id="bot-default-workspace"
-              value={defaultWorkspaceId}
-              onChange={(e) => setDefaultWorkspaceId(e.target.value)}
-              className="h-8 w-full rounded-[6px] border border-hairline bg-card px-2.5 text-xs text-ink outline-none focus:border-ink"
-            >
-              <option value="">自动使用最近打开的项目</option>
-              {workspaces.map((ws) => (
-                <option key={ws.id} value={ws.id}>
-                  {ws.name} ({ws.rootPath})
-                </option>
-              ))}
-            </select>
-          </div>
+          <p className="text-steel">获准的微信发送者可以查询本机登记的所有项目；Bot 在独立工作目录中运行。</p>
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">

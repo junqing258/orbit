@@ -1,6 +1,23 @@
 import http from "node:http";
 import { expect, test } from "./helpers/fixtures";
 
+test("零项目可从 Bot 工作区创建会话并对话", async ({ page, daemon }) => {
+  await page.goto("/");
+  await page.locator("aside").getByRole("button", { name: /^Bot/ }).click();
+  const input = page.getByPlaceholder(/输入任务指令|和 Codex 一起工作/);
+  await input.fill("[REPLY]bot workspace ready");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByText("bot workspace ready", { exact: true })).toBeVisible();
+  const sessions = await daemon.rpc<Array<{ ownerKind: string; workspaceId: string | null }>>("session_list", { workspaceId: "__bot__" });
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0]).toMatchObject({ ownerKind: "bot", workspaceId: null });
+  expect(await daemon.rpc<unknown[]>("workspace_list")).toHaveLength(0);
+  await input.fill("/new");
+  await input.press("Enter");
+  await expect.poll(async () => (await daemon.rpc<unknown[]>("session_list", { workspaceId: "__bot__" })).length).toBe(2);
+  await expect(page.locator("aside").getByRole("button", { name: /bot workspace ready/i })).toHaveCount(0);
+});
+
 test("微信 Bot 设置页支持扫码绑定、实时状态同步与配置保存", async ({ page, daemon }) => {
   const workspace = await daemon.seedWorkspace("orbit");
   await daemon.seedSession(workspace.id, "初始研发会话");
@@ -50,8 +67,8 @@ test("微信 Bot 设置页支持扫码绑定、实时状态同步与配置保存
     await page.goto("/");
     await expect(page.getByText("初始研发会话").first()).toBeVisible();
 
-    // Open Settings directly on the WeChat Bot tab via the left sidebar Bot entry.
-    await page.locator("aside").getByRole("button", { name: /^Bot/ }).click();
+    // Channel configuration remains available from the toolbar settings shortcut.
+    await page.getByRole("button", { name: "微信 Bot 设置" }).click();
     await expect(
       page.getByText("微信远程 Bot（官方 iLink 扫码直连）"),
     ).toBeVisible();

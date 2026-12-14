@@ -5,6 +5,17 @@ import { expect, test, type DesktopHarness } from "./fixtures";
 
 const INPUT = "和 Codex 一起工作";
 
+test("Bot 工作区通过 Electron IPC 展示产物并支持新建会话", async ({ desktop }) => {
+  const root = path.join(desktop.dataDir, "bot-workspace");
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, "report.txt"), "report");
+  await desktop.page.locator("aside").getByRole("button", { name: /^Bot/ }).click();
+  await expect(desktop.page.getByRole("button", { name: /report\.txt/ })).toBeVisible();
+  await desktop.page.getByPlaceholder(INPUT).fill("[REPLY]Bot 会话已就绪");
+  await desktop.page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(desktop.page.getByText("Bot 会话已就绪", { exact: true })).toBeVisible();
+});
+
 async function openSeededSession(
   desktop: DesktopHarness,
   title = "初始研发会话",

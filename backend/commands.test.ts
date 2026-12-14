@@ -53,6 +53,14 @@ async function call(
 }
 
 describe("RPC dispatch", () => {
+  it("creates and lists Bot sessions without registering a project", async () => {
+    const state = stateForTest();
+    const bot = await call(state, "session_create", { workspaceId: "__bot__" }) as { id: string; workspaceId: string | null };
+    expect(bot.workspaceId).toBeNull();
+    expect(await call(state, "session_list", { workspaceId: "__bot__" })).toMatchObject([{ id: bot.id }]);
+    expect(state.db.listWorkspaces()).toHaveLength(0);
+    state.db.close();
+  });
   it("creates and reuses a general chat workspace when no project is selected", async () => {
     const state = stateForTest();
     const first = await call(state, "session_create", {}) as { id: string; workspaceId: string };

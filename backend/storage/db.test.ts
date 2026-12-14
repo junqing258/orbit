@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { OrbitDb } from "./db";
+import { MIGRATIONS } from "./migrations";
 import type { Task } from "../types";
 
 const roots: string[] = [];
@@ -36,6 +37,74 @@ function task(overrides: Partial<Task> & { id: string; sessionId: string }): Tas
 }
 
 describe("OrbitDb", () => {
+  it("stores bot sessions without a project and preserves them when a project is deleted", () => {
+    const db = OrbitDb.openInMemory();
+    const bot = db.createBotSession("Bot", null, null, null);
+    const project = db.addWorkspace("Project", "/tmp/project-bot-test");
+    const session = db.createSession(project.id, "Project session", "codex", null, null, null);
+    db.appendMessage(bot.id, null, null, "user", "text", { text: "hello" });
+    db.removeWorkspace(project.id);
+    expect(db.getSession(session.id)).toBeNull();
+    expect(db.getSession(bot.id)).toMatchObject({ ownerKind: "bot", workspaceId: null });
+    expect(db.listBotSessions().map((item) => item.id)).toEqual([bot.id]);
+    expect(db.listMessages(bot.id, null, 20)).toHaveLength(1);
+    db.close();
+  });
+  it("upgrades legacy ownership atomically while preserving dependent records", () => {
+    const target = path.join(tempDir("orbit-migrate-"), "orbit.db");
+    const legacy = new DatabaseSync(target);
+    for (const migration of MIGRATIONS.filter((item) => item.version <= 5)) {
+      legacy.exec(migration.sql);
+      legacy.prepare("INSERT INTO schema_migrations VALUES (?, 1)").run(migration.version);
+    }
+    legacy.exec(`INSERT INTO workspaces VALUES ('w', 'Project', '/old', 1, 1, 1);
+      INSERT INTO sessions VALUES ('s', 'w', NULL, 'codex', NULL, NULL, NULL, 'History', 'idle', 0, 1, 1);
+      INSERT INTO sessions VALUES ('worker', 'w', NULL, 'codex', NULL, NULL, NULL, 'Worker', 'idle', 0, 1, 1);
+      INSERT INTO bot_task_sessions VALUES ('worker', 's');
+      INSERT INTO tasks VALUES ('t', 'worker', NULL, NULL, NULL, NULL, 'completed', NULL, 1, 2);
+      INSERT INTO message_cache VALUES ('m', 's', NULL, NULL, 1, 'user', 'text', '{}', 1);
+      INSERT INTO bot_channels(id, channel_type, name, created_at, updated_at) VALUES ('c', 'wechat_ilink', 'WeChat', 1, 1);
+      INSERT INTO bot_session_bindings VALUES ('b', 'c', 'peer', 'w', 's', 'token', 1, 'receipt', 1);
+      INSERT INTO bot_message_logs VALUES ('log', 'c', 'wx-id', 'inbound', 'peer', 's', 't', 'hello', 'received', NULL, 1);`);
+    legacy.close();
+    const db = OrbitDb.open(target);
+    expect(db.getSession("s")?.title).toBe("History");
+    expect(db.listMessages("s", null, 20)).toHaveLength(1);
+    expect(db.getBotBinding("c", "peer")?.lastReplyCache).toBe("receipt");
+    expect(db.listBotMessageLogs("c", 20)).toHaveLength(1);
+    expect(db.pendingBotTaskResults(20)).toMatchObject([{ sessionId: "worker", parentSessionId: "s", taskId: "t" }]);
+    const newBot = db.ensurePeerBotSession("c", "peer", null, null, null);
+    expect(newBot.ownerKind).toBe("bot");
+    expect(db.botTaskParent("worker")).toBe("s");
+    expect(db.legacyBotRoute("s", "t")).toEqual({ channelId: "c", peerId: "peer" });
+    expect(db.getBotBinding("c", "peer")).toMatchObject({ sessionId: newBot.id, contextToken: "token", lastReplyCache: "receipt" });
+    db.close();
+    const check = new DatabaseSync(target, { enableForeignKeyConstraints: true });
+    expect(check.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    expect(check.prepare("SELECT owner_kind FROM sessions WHERE id = 's'").get()?.owner_kind).toBe("project");
+    expect(() => check.exec("UPDATE sessions SET owner_kind = 'bot' WHERE id = 's'")).toThrow();
+    check.close();
+    const reopened = OrbitDb.open(target);
+    expect(reopened.legacyBotRoute("s", "t")).toEqual({ channelId: "c", peerId: "peer" });
+    reopened.close();
+  });
+
+  it("rolls back the ownership migration when existing foreign keys are invalid", () => {
+    const target = path.join(tempDir("orbit-invalid-migrate-"), "orbit.db");
+    const legacy = new DatabaseSync(target);
+    for (const migration of MIGRATIONS.filter((item) => item.version <= 5)) {
+      legacy.exec(migration.sql);
+      legacy.prepare("INSERT INTO schema_migrations VALUES (?, 1)").run(migration.version);
+    }
+    legacy.exec("PRAGMA foreign_keys = OFF; INSERT INTO sessions VALUES ('bad', 'missing', NULL, 'codex', NULL, NULL, NULL, 'Bad', 'idle', 0, 1, 1)");
+    legacy.close();
+    expect(() => OrbitDb.open(target)).toThrow("外键检查失败");
+    const check = new DatabaseSync(target);
+    expect(check.prepare("SELECT version FROM schema_migrations WHERE version = 6").get()).toBeUndefined();
+    expect(check.prepare("SELECT workspace_id FROM sessions WHERE id = 'bad'").get()?.workspace_id).toBe("missing");
+    expect(check.prepare("PRAGMA table_info(sessions)").all().some((row) => row.name === "owner_kind")).toBe(false);
+    check.close();
+  });
   it("forks history up to a turn and can be forked again", () => {
     const db = OrbitDb.openInMemory();
     const workspace = db.addWorkspace("Orbit", "/tmp/orbit");
@@ -480,5 +549,36 @@ describe("OrbitDb", () => {
       ),
     ).toBe(false);
     expect(db.listBotMessageLogs("wechat-default", 20)).toHaveLength(1);
+    const bot = db.ensurePeerBotSession("wechat-default", "owner@im.wechat", null, null, null);
+    expect(bot.ownerKind).toBe("bot");
+    expect(db.ensurePeerBotSession("wechat-default", "owner@im.wechat", null, null, null).id).toBe(bot.id);
+    expect(db.getBotBinding("wechat-default", "owner@im.wechat")).toMatchObject({ workspaceId: null, sessionId: bot.id, contextToken: "ctx-1", lastReplyCache: "完成修改" });
+    expect(db.peerCanAccessBotSession("wechat-default", "owner@im.wechat", bot.id)).toBe(true);
+    expect(db.peerCanAccessBotSession("wechat-default", "other", bot.id)).toBe(false);
+    const other = db.ensurePeerBotSession("wechat-default", "other", null, null, null);
+    expect(db.listPeerBotSessions("wechat-default", "other").map((item) => item.id)).toEqual([other.id]);
+    expect(() => db.selectPeerBotSession("wechat-default", "other", bot.id)).toThrow("无权");
+    expect(db.getBotBinding("wechat-default", "other")?.sessionId).toBe(other.id);
+    db.selectPeerBotSession("wechat-default", "other", other.id);
+    const second = db.createPeerBotSession("wechat-default", "other", "新会话", null, null, null);
+    expect(db.listPeerBotSessions("wechat-default", "other").map((item) => item.id)).toContain(other.id);
+    expect(db.getBotBinding("wechat-default", "other")?.sessionId).toBe(second.id);
+    db.selectPeerBotSession("wechat-default", "other", other.id);
+    expect(db.getBotBinding("wechat-default", "other")?.sessionId).toBe(other.id);
+    expect(db.getSession(session.id)).not.toBeNull();
+  });
+
+  it("preserves a peer's Bot binding and access after reopening", () => {
+    const target = path.join(tempDir("orbit-bot-binding-"), "orbit.db");
+    let db = OrbitDb.open(target);
+    db.upsertBotChannel({ id: "c", channelType: "wechat_ilink", name: "WeChat", enabled: true, credentialRef: null, accountId: null, ownerPeerId: "peer", defaultWorkspaceId: null, allowedPeers: ["peer"], config: {}, createdAt: 1, updatedAt: 1 });
+    const session = db.ensurePeerBotSession("c", "peer", null, null, null);
+    db.updateBotBindingContext("c", "peer", "context");
+    db.close();
+    db = OrbitDb.open(target);
+    expect(db.ensurePeerBotSession("c", "peer", null, null, null).id).toBe(session.id);
+    expect(db.getBotBinding("c", "peer")?.contextToken).toBe("context");
+    expect(db.peerCanAccessBotSession("c", "other", session.id)).toBe(false);
+    db.close();
   });
 });

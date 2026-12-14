@@ -8,6 +8,9 @@ import {
   splitForWechat,
 } from "./formatter";
 import { toolSpecs, validateArguments, mcpTools } from "./tools-spec";
+import { handleRemoteApproval, resolveWorkspaceTarget } from "./runtime";
+import type { AppState } from "../state";
+import type { BotSessionBinding } from "../types";
 import type { ApprovalRequestPayload, MessageItem } from "../types";
 
 function message(overrides: Partial<MessageItem>): MessageItem {
@@ -146,6 +149,10 @@ describe("bot formatting", () => {
 });
 
 describe("Orbit MCP tool schemas", () => {
+  it("requires an explicit project for delegated tasks", () => {
+    expect(() => validateArguments("orbit_delegate_task", { title: "任务", prompt: "执行" })).toThrow("workspaceId");
+    expect(validateArguments("orbit_delegate_task", { title: "任务", prompt: "执行", workspaceId: "project-id" }).workspaceId).toBe("project-id");
+  });
   it("rejects unknown names, invalid targets and unexpected parameters", () => {
     expect(() => validateArguments("computer_use", {})).toThrow("未知");
     expect(() =>
@@ -172,6 +179,10 @@ describe("Orbit MCP tool schemas", () => {
       "orbit_get_session",
       "orbit_list_models",
       "orbit_list_workspaces",
+      "orbit_project_git_status",
+      "orbit_project_list_directory",
+      "orbit_project_read_file",
+      "orbit_project_search",
     ]);
     const task = mcpTools({
       reportOnly: false,
@@ -180,5 +191,24 @@ describe("Orbit MCP tool schemas", () => {
     });
     expect(task.some((tool) => tool.name === "orbit_delegate_task")).toBe(false);
     expect(task.every((tool) => tool.annotations !== undefined)).toBe(true);
+  });
+});
+
+describe("project target resolution", () => {
+  it("rejects ambiguous names while allowing an explicit ID or index", () => {
+    const projects = [{ id: "a", name: "Orbit" }, { id: "b", name: "Orbit" }, { id: "c", name: "Other" }];
+    expect(resolveWorkspaceTarget(projects, "Orbit")).toBeNull();
+    expect(resolveWorkspaceTarget(projects, "orb")).toBeNull();
+    expect(resolveWorkspaceTarget(projects, "b")?.id).toBe("b");
+    expect(resolveWorkspaceTarget(projects, "2")?.id).toBe("b");
+    expect(resolveWorkspaceTarget(projects, "oth")?.id).toBe("c");
+  });
+});
+
+describe("remote approvals", () => {
+  it("does not pick an arbitrary request when several approvals are pending", async () => {
+    const state = { pendingApprovalsBySession: new Map([["s", [{ approvalId: "a" }, { approvalId: "b" }]]]) } as unknown as AppState;
+    const binding = { sessionId: "s" } as BotSessionBinding;
+    expect(await handleRemoteApproval(state, binding, "accept")).toContain("多个待审批请求");
   });
 });

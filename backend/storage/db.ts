@@ -90,7 +90,8 @@ export function taskStatusFromLossy(value: string | null | undefined): TaskStatu
 function mapSessionRow(row: SqlRow): Session {
   return {
     id: str(row.id),
-    workspaceId: str(row.workspace_id),
+    workspaceId: optStr(row.workspace_id),
+    ownerKind: str(row.owner_kind) === "bot" ? "bot" : "project",
     nativeSessionId: optStr(row.native_session_id),
     agentType: agentTypeFromLossy(optStr(row.agent_type)),
     providerId: optStr(row.provider_id),
@@ -142,7 +143,7 @@ function mapBotBindingRow(row: SqlRow): BotSessionBinding {
     id: str(row.id),
     channelId: str(row.channel_id),
     peerId: str(row.peer_id),
-    workspaceId: str(row.workspace_id),
+    workspaceId: optStr(row.workspace_id),
     sessionId: str(row.session_id),
     contextToken: optStr(row.context_token),
     contextUpdatedAt: optInt(row.context_updated_at),
@@ -156,7 +157,7 @@ const CHANNEL_COLUMNS =
 const BINDING_COLUMNS =
   "id, channel_id, peer_id, workspace_id, session_id, context_token, context_updated_at, last_reply_cache, updated_at";
 const SESSION_COLUMNS =
-  "id, workspace_id, native_session_id, agent_type, provider_id, model, reasoning_effort, title, status, is_archived, created_at, updated_at";
+  "id, workspace_id, owner_kind, native_session_id, agent_type, provider_id, model, reasoning_effort, title, status, is_archived, created_at, updated_at";
 const MESSAGE_COLUMNS =
   "id, session_id, task_id, native_item_id, seq, role, msg_type, content_json, created_at";
 
@@ -164,7 +165,7 @@ export class OrbitDb {
   private readonly db: DatabaseSync;
   private closed = false;
 
-  private constructor(db: DatabaseSync) {
+  private constructor(db: DatabaseSync, readonly dataDir: string | null) {
     this.db = db;
   }
 
@@ -177,8 +178,13 @@ export class OrbitDb {
   static open(target: string): OrbitDb {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const db = new DatabaseSync(target, { enableForeignKeyConstraints: true });
-    const instance = new OrbitDb(db);
-    instance.migrate();
+    const instance = new OrbitDb(db, path.dirname(path.resolve(target)));
+    try {
+      instance.migrate();
+    } catch (error) {
+      instance.close();
+      throw error;
+    }
     return instance;
   }
 
@@ -186,8 +192,13 @@ export class OrbitDb {
     const db = new DatabaseSync(":memory:", {
       enableForeignKeyConstraints: true,
     });
-    const instance = new OrbitDb(db);
-    instance.migrate();
+    const instance = new OrbitDb(db, null);
+    try {
+      instance.migrate();
+    } catch (error) {
+      instance.close();
+      throw error;
+    }
     return instance;
   }
 
@@ -199,6 +210,22 @@ export class OrbitDb {
 
   private migrate(): void {
     for (const migration of MIGRATIONS) {
+      if (migration.version === 6) {
+        const applied = this.db.prepare("SELECT 1 FROM schema_migrations WHERE version = ?").get(migration.version);
+        if (applied) continue;
+        this.db.exec("PRAGMA foreign_keys = OFF");
+        try {
+          this.transaction(() => {
+            this.db.exec(migration.sql);
+            const violations = this.db.prepare("PRAGMA foreign_key_check").all();
+            if (violations.length > 0) throw new Error(`数据库迁移外键检查失败: ${JSON.stringify(violations)}`);
+            this.db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(migration.version, now());
+          });
+        } finally {
+          this.db.exec("PRAGMA foreign_keys = ON");
+        }
+        continue;
+      }
       this.db.exec(migration.sql);
       this.db
         .prepare(
@@ -347,6 +374,87 @@ export class OrbitDb {
     return row ? mapSessionRow(row) : null;
   }
 
+  listBotSessions(includeArchived = false): Session[] {
+    return this.db.prepare(`SELECT ${SESSION_COLUMNS} FROM sessions
+      WHERE owner_kind = 'bot' ${includeArchived ? "" : "AND is_archived = 0"}
+      ORDER BY updated_at DESC`).all().map(mapSessionRow);
+  }
+
+  createBotSession(title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
+    return this.transaction(() => this.insertBotSession(title, providerId, model, reasoningEffort));
+  }
+
+  private insertBotSession(title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
+      const id = uuid();
+      const timestamp = now();
+      this.db.prepare(`INSERT INTO sessions
+        (id, owner_kind, workspace_id, agent_type, provider_id, model, reasoning_effort, title, status, created_at, updated_at)
+        VALUES (?, 'bot', NULL, 'codex', ?, ?, ?, ?, 'idle', ?, ?)`)
+        .run(id, providerId, model, reasoningEffort, title, timestamp, timestamp);
+      this.db.prepare("INSERT INTO session_title_sources(session_id, source) VALUES (?, ?)")
+        .run(id, title === "新会话" ? "pending" : "manual");
+      return this.getSession(id)!;
+  }
+
+  /** Upgrade a legacy peer on first use. Retrying returns the already-bound Bot session. */
+  ensurePeerBotSession(channelId: string, peerId: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
+    return this.transaction(() => {
+      const binding = this.getBotBinding(channelId, peerId);
+      const existing = binding ? this.getSession(binding.sessionId) : null;
+      if (existing?.ownerKind === "bot" && this.peerCanAccessBotSession(channelId, peerId, existing.id)) return existing;
+      return this.insertAndBindPeerBotSession(channelId, peerId, "微信会话", providerId, model, reasoningEffort);
+    });
+  }
+
+  createPeerBotSession(channelId: string, peerId: string, title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
+    return this.transaction(() => this.insertAndBindPeerBotSession(channelId, peerId, title, providerId, model, reasoningEffort));
+  }
+
+  private insertAndBindPeerBotSession(channelId: string, peerId: string, title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
+    const previous = this.getBotBinding(channelId, peerId);
+    if (previous && this.getSession(previous.sessionId)?.ownerKind === "project") {
+      this.db.prepare("INSERT OR IGNORE INTO bot_legacy_session_routes(session_id, channel_id, peer_id) VALUES (?, ?, ?)")
+        .run(previous.sessionId, channelId, peerId);
+    }
+    const session = this.insertBotSession(title, providerId, model, reasoningEffort);
+    this.db.prepare("INSERT INTO bot_session_access(channel_id, peer_id, session_id) VALUES (?, ?, ?)").run(channelId, peerId, session.id);
+    this.db.prepare(`INSERT INTO bot_session_bindings
+      (id, channel_id, peer_id, workspace_id, session_id, updated_at) VALUES (?, ?, ?, NULL, ?, ?)
+      ON CONFLICT(channel_id, peer_id) DO UPDATE SET workspace_id = NULL, session_id = excluded.session_id, updated_at = excluded.updated_at`)
+      .run(uuid(), channelId, peerId, session.id, now());
+    return session;
+  }
+
+  peerCanAccessBotSession(channelId: string, peerId: string, sessionId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM bot_session_access a JOIN sessions s ON s.id = a.session_id
+      WHERE a.channel_id = ? AND a.peer_id = ? AND a.session_id = ? AND s.owner_kind = 'bot' AND s.is_archived = 0`).get(channelId, peerId, sessionId));
+  }
+
+  legacyBotRoute(sessionId: string, taskId: string | null): { channelId: string; peerId: string } | null {
+    if (taskId) {
+      const logged = this.db.prepare(`SELECT channel_id, peer_id FROM bot_message_logs WHERE task_id = ? AND direction = 'outbound' ORDER BY created_at DESC LIMIT 1`).get(taskId);
+      if (logged) return { channelId: str(logged.channel_id), peerId: str(logged.peer_id) };
+    }
+    const routes = this.db.prepare("SELECT channel_id, peer_id FROM bot_legacy_session_routes WHERE session_id = ? LIMIT 2").all(sessionId);
+    return routes.length === 1 ? { channelId: str(routes[0].channel_id), peerId: str(routes[0].peer_id) } : null;
+  }
+
+  listPeerBotSessions(channelId: string, peerId: string): Session[] {
+    return this.db.prepare(`SELECT ${SESSION_COLUMNS.split(", ").map((column) => `s.${column}`).join(", ")}
+      FROM sessions s JOIN bot_session_access a ON a.session_id = s.id
+      WHERE a.channel_id = ? AND a.peer_id = ? AND s.owner_kind = 'bot' AND s.is_archived = 0
+      ORDER BY s.updated_at DESC`).all(channelId, peerId).map(mapSessionRow);
+  }
+
+  selectPeerBotSession(channelId: string, peerId: string, sessionId: string): void {
+    this.transaction(() => {
+      if (!this.peerCanAccessBotSession(channelId, peerId, sessionId)) throw new Error("无权访问该 Bot 会话");
+      const result = this.db.prepare(`UPDATE bot_session_bindings SET session_id = ?, workspace_id = NULL, updated_at = ?
+        WHERE channel_id = ? AND peer_id = ?`).run(sessionId, now(), channelId, peerId);
+      if (result.changes !== 1) throw new Error("发送者尚未绑定会话");
+    });
+  }
+
   createSession(
     workspaceId: string,
     title: string,
@@ -359,6 +467,7 @@ export class OrbitDb {
     const session: Session = {
       id: uuid(),
       workspaceId,
+      ownerKind: "project",
       nativeSessionId: null,
       agentType,
       providerId,

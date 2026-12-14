@@ -1,13 +1,15 @@
 #!/bin/sh
 set -eu
 
-# Build the macOS Electron app and DMG for one architecture.
-# Usage: pnpm electron:build [arm64|x64]
+# Build the macOS Electron app and DMG.
+# Usage: pnpm electron:build [arm64|x64|universal]
 arch=${1:-arm64}
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 
 case "$arch" in
-  arm64|aarch64|x64|x86_64) ;;
+  aarch64) arch=arm64 ;;
+  x86_64) arch=x64 ;;
+  arm64|x64|universal) ;;
   *) echo "不支持的 Electron 架构：$arch" >&2; exit 1 ;;
 esac
 

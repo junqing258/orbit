@@ -163,6 +163,7 @@ export function App() {
         }),
         ipc.onSessionTitleUpdated(updateSessionTitle),
         ipc.onSessionChanged(({ workspaceId, deletedSessionId }) => {
+          workspaceId = workspaceId ?? "__bot__";
           if (deletedSessionId) {
             // Clear the deleted session synchronously, before the terminal task
             // event can dispatch its next queued message.
@@ -178,13 +179,15 @@ export function App() {
           void loadSessions(workspaceId, { preserveActive: !activeBelongsHere });
         }),
         ipc.onSessionSelected((session) => {
+          const workspaceId = session.workspaceId ?? "__bot__";
+          session = { ...session, workspaceId };
           useSessionStore.setState(state => ({ sessionsByWorkspace: { ...state.sessionsByWorkspace,
-            [session.workspaceId]: [session, ...(state.sessionsByWorkspace[session.workspaceId] ?? []).filter(s => s.id !== session.id)] }, activeSessionId: session.id }));
-          useWorkspaceStore.getState().selectWorkspace(session.workspaceId);
+            [workspaceId]: [session, ...(state.sessionsByWorkspace[workspaceId] ?? []).filter(s => s.id !== session.id)] }, activeSessionId: session.id }));
+          useWorkspaceStore.getState().selectWorkspace(workspaceId);
           useProviderStore.getState().setDefaultProvider(session.providerId);
         }),
         ipc.onSessionCreated((session) => {
-          void loadSessions(session.workspaceId, { preserveActive: true });
+          void loadSessions(session.workspaceId ?? "__bot__", { preserveActive: true });
         }),
         ipc.onStreamBatch((batch) => applyStreamBatch(batch)),
         ipc.onItemUpsert((item) => upsertItem(item)),

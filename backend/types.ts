@@ -56,7 +56,8 @@ export interface Provider {
 
 export interface Session {
   id: string;
-  workspaceId: string;
+  workspaceId: string | null;
+  ownerKind: "project" | "bot";
   nativeSessionId: string | null;
   agentType: AgentType;
   providerId: string | null;
@@ -361,7 +362,7 @@ export interface BotSessionBinding {
   id: string;
   channelId: string;
   peerId: string;
-  workspaceId: string;
+  workspaceId: string | null;
   sessionId: string;
   contextToken: string | null;
   contextUpdatedAt: number | null;

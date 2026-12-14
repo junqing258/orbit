@@ -80,6 +80,13 @@ afterEach(() => {
 });
 
 describe("DaemonTransport rpc", () => {
+  it("forwards the Bot workspace artifact command", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ ok: true, data: { root: "/bot", entries: [] } }));
+    const { runtime } = createRuntime("ready", connection);
+    const transport = new DaemonTransport({ runtime, fetchImpl });
+    await expect(transport.rpc("bot_workspace_artifacts", {})).resolves.toEqual({ root: "/bot", entries: [] });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
   it("posts the command to the runtime's fixed loopback connection", async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse({ ok: true, data: [{ id: "ws" }] }),

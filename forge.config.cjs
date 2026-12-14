@@ -29,6 +29,12 @@ const notarize =
 /** @type {import('@electron-forge/shared-types').ForgeConfig} */
 module.exports = {
   packagerConfig: {
+    download: {
+      mirrorOptions: {
+        mirror: "https://npmmirror.com/mirrors/electron/",
+        customDir: "{{ version }}",
+      },
+    },
     name: "Orbit",
     executableName: "Orbit",
     appBundleId: "com.orbit.desktop",
@@ -96,6 +102,13 @@ module.exports = {
   },
 
   hooks: {
+    prePackage: async (_forgeConfig, platform) => {
+      if (platform === "darwin") {
+        execFileSync("sh", [path.join(ROOT, "scripts", "build-native-helpers.sh")], {
+          stdio: "inherit",
+        });
+      }
+    },
     // osx-sign signs extraResource executables with identifiers derived from
     // their file names. Keep the outer app sealed after any nested signing.
     postPackage: async (_forgeConfig, packageResult) => {

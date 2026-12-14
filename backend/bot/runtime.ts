@@ -197,13 +197,13 @@ export function resolveWorkspaceTarget(
     if (index >= 0 && index < workspaces.length) return workspaces[index];
   }
   const query = trimmed.toLowerCase();
-  return (
-    workspaces.find((workspace) => workspace.name.toLowerCase() === query) ??
-    workspaces.find((workspace) =>
-      workspace.name.toLowerCase().includes(query),
-    ) ??
-    null
-  );
+  if (!query) return null;
+  const byId = workspaces.find((workspace) => workspace.id.toLowerCase() === query);
+  if (byId) return byId;
+  const exact = workspaces.filter((workspace) => workspace.name.toLowerCase() === query);
+  if (exact.length > 0) return exact.length === 1 ? exact[0] : null;
+  const partial = workspaces.filter((workspace) => workspace.name.toLowerCase().includes(query));
+  return partial.length === 1 ? partial[0] : null;
 }
 
 export function resolveSessionTarget(
@@ -286,7 +286,7 @@ export function buildPeekMessage(state: AppState, snapshot: SessionLiveSnapshot)
   if (userText) lines.push(`\n最近提问：${userText}`);
   if (assistantText) lines.push(`\n最近回复：\n${assistantText}`);
   else if (!userText) lines.push("\n暂无消息记录。");
-  lines.push(`\n提示：发送 /use ${snapshot.session.title} 可切换到该会话继续对话。`);
+  lines.push("\n提示：项目会话可查询进度；如需项目操作，请明确目标后派发任务。");
   return lines.join("\n");
 }
 
@@ -295,7 +295,8 @@ export function resolvePeerWorkspace(
   channel: BotChannelRecord,
   binding: BotSessionBinding | null,
 ): import("../types").Workspace | null {
-  if (binding) {
+  if (binding && !binding.workspaceId) return null;
+  if (binding?.workspaceId) {
     const workspace = state.db.getWorkspace(binding.workspaceId);
     if (workspace) return workspace;
   }
@@ -457,21 +458,13 @@ export async function ensurePeerSessionBinding(
   const existing = state.db.getBotBinding(channel.id, peerId);
   if (existing) {
     const session = state.db.getSession(existing.sessionId);
-    if (session && !session.isArchived) return existing;
+    if (session?.ownerKind === "bot" && !session.isArchived && state.db.peerCanAccessBotSession(channel.id, peerId, session.id)) return existing;
   }
-  const workspace = resolvePeerWorkspace(state, channel, null);
-  if (!workspace) {
-    throw new Error("尚未配置可用项目工作区，请先在 Orbit 桌面端添加至少一个本地项目目录。");
-  }
-  const session = await bindPeerToWorkspace(
-    state,
-    channel,
-    peerId,
-    workspace,
-    contextToken,
-    true,
-    null,
-  );
+  const route = await resolveBotRoute(state, channel, false);
+  const session = state.db.ensurePeerBotSession(channel.id, peerId, route.providerId === "default" ? null : route.providerId, route.model, state.db.loadSettings().defaultReasoningEffort);
+  if (contextToken) state.db.updateBotBindingContext(channel.id, peerId, contextToken);
+  state.emit("session:created", session);
+  state.emit("bot:bindings_changed", {});
   const binding = state.db.getBotBinding(channel.id, peerId);
   if (!binding) throw new Error(`无法加载会话绑定: ${session.id}`);
   return binding;
@@ -564,7 +557,7 @@ export async function notifyOtherSessionEvent(
   const channels = state.db.listBotChannels();
   const session = state.db.getSession(sessionId);
   if (!session) return;
-  const workspace = state.db.getWorkspace(session.workspaceId);
+  const workspace = session.workspaceId ? state.db.getWorkspace(session.workspaceId) : null;
   const workspaceName = workspace?.name ?? "未知项目";
   const message = `项目「${workspaceName}」· 会话「${session.title}」\n${body}`;
   for (const channel of channels) {
@@ -608,8 +601,9 @@ export async function dispatchPromptToSession(
   let session = state.db.getSession(sessionId);
   if (!session) throw new Error("会话已不存在");
   route.model = session.model ?? route.model;
-  const workspace = state.db.getWorkspace(session.workspaceId);
-  if (!workspace) throw new Error("项目已不存在");
+  if (session.ownerKind === "bot" && !state.db.peerCanAccessBotSession(channelId, peerId, session.id)) throw new Error("无权访问该 Bot 会话");
+  const workspace = session.workspaceId ? state.db.getWorkspace(session.workspaceId) : null;
+  if (session.ownerKind === "project" && !workspace) throw new Error("项目已不存在");
 
   // A thread created by a different provider cannot be rebound cleanly; start
   // an independent bot session instead of routing stale history through it.
@@ -617,10 +611,12 @@ export async function dispatchPromptToSession(
     session.nativeSessionId !== null &&
     (session.providerId ?? "default") !== route.providerId;
   if (providerMismatch) {
-    const fresh = createBotSessionWithRoute(state, workspace.id, null, route);
+    const fresh = session.ownerKind === "bot"
+      ? state.db.createPeerBotSession(channelId, peerId, "微信会话", route.providerId === "default" ? null : route.providerId, route.model, state.db.loadSettings().defaultReasoningEffort)
+      : createBotSessionWithRoute(state, workspace!.id, null, route);
     const contextToken =
       state.db.getBotBinding(channelId, peerId)?.contextToken ?? null;
-    state.db.upsertBotBinding(
+    if (workspace) state.db.upsertBotBinding(
       channelId,
       peerId,
       workspace.id,
@@ -639,7 +635,7 @@ export async function dispatchPromptToSession(
       peerId,
       activeSessionId,
       null,
-      `🤖 已收到，正在「${workspace.name}」中处理（${route.providerName} · ${route.model ?? "默认模型"}）...`,
+      `🤖 已收到，正在「${workspace?.name ?? "Bot 工作区"}」中处理（${route.providerName} · ${route.model ?? "默认模型"}）...`,
     ).catch(() => {
       // A failed acknowledgement must not prevent the turn from starting.
     });
@@ -653,8 +649,8 @@ export async function dispatchPromptToSession(
       channelId,
       peerId,
       taskId: "",
-      workspaceId: workspace.id,
-      workspaceName: workspace.name,
+      workspaceId: workspace?.id ?? "",
+      workspaceName: workspace?.name ?? "Bot 工作区",
       beforeStaticSlugs,
     });
   }
@@ -705,8 +701,10 @@ export async function handleRemoteApproval(
   decision: ApprovalDecisionKind,
 ): Promise<string> {
   if (!binding) return "当前没有待审批请求。";
-  const pending = state.pendingApprovalsBySession.get(binding.sessionId)?.[0];
-  if (!pending) return "当前会话没有待审批请求。";
+  const requests = state.pendingApprovalsBySession.get(binding.sessionId) ?? [];
+  if (requests.length === 0) return "当前会话没有待审批请求。";
+  if (requests.length > 1) return "当前会话有多个待审批请求，请在桌面端逐项选择处理。";
+  const pending = requests[0];
   try {
     await respondApproval(
       state,

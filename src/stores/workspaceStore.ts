@@ -81,7 +81,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         pinnedWorkspaceIds,
         collapsedWorkspaceIds,
         activeWorkspaceId:
-          current && workspaces.some((w) => w.id === current)
+          current && (current === "__bot__" || workspaces.some((w) => w.id === current))
             ? current
             : (workspaces[0]?.id ?? null),
       });

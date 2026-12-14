@@ -17,6 +17,7 @@ export const ALLOWED_RPC_COMMANDS = new Set<string>([
   "bot_message_logs",
   "bot_wechat_qr_cancel",
   "bot_wechat_qr_start",
+  "bot_workspace_artifacts",
   "ccswitch_open",
   "codex_detect",
   "diff_get_file_hunks",

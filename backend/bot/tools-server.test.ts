@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-import { startTransport, type SessionToolServer, type ToolScope } from "./tools-server";
+import { executeTool, startTransport, type SessionToolServer, type ToolScope } from "./tools-server";
+import { OrbitDb } from "../storage/db";
+import type { AppState } from "../state";
 
 const servers: SessionToolServer[] = [];
 afterEach(() => {
@@ -54,5 +59,41 @@ describe("Fastify MCP transport", () => {
     const response = await fetch(url, { method: "POST", body: "x".repeat(1024 * 1024 + 1) });
     expect(response.status).toBe(413);
     expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("Bot project session isolation", () => {
+  it("reads multiple projects independently and reports a missing project directory", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-cross-project-"));
+    const db = OrbitDb.openInMemory();
+    try {
+      const firstRoot = path.join(root, "first"); const secondRoot = path.join(root, "second");
+      fs.mkdirSync(firstRoot); fs.mkdirSync(secondRoot);
+      fs.writeFileSync(path.join(firstRoot, "build.txt"), "first config");
+      fs.writeFileSync(path.join(secondRoot, "build.txt"), "second config");
+      const first = db.addWorkspace("First", firstRoot); const second = db.addWorkspace("Second", secondRoot);
+      const bot = db.createBotSession("Bot", null, null, null);
+      const state = { db } as AppState;
+      const scope: ToolScope = { sessionId: bot.id, providerId: "default", model: null, bot: null, botCoordinator: true, taskSession: false, reportOnly: false, attachments: [] };
+      expect(await executeTool(state, scope, "orbit_project_read_file", { workspaceId: first.id, path: "build.txt" })).toMatchObject({ workspace: "First", path: "build.txt", result: { content: "first config" } });
+      expect(await executeTool(state, scope, "orbit_project_read_file", { workspaceId: second.id, path: "build.txt" })).toMatchObject({ workspace: "Second", result: { content: "second config" } });
+      fs.rmSync(firstRoot, { recursive: true });
+      await expect(executeTool(state, scope, "orbit_project_read_file", { workspaceId: first.id, path: "build.txt" })).rejects.toThrow();
+      expect(await executeTool(state, scope, "orbit_project_read_file", { workspaceId: second.id, path: "build.txt" })).toMatchObject({ workspace: "Second" });
+    } finally { db.close(); fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  it("rejects direct modification of project sessions and requires task delegation", async () => {
+    const db = OrbitDb.openInMemory();
+    try {
+      const bot = db.createBotSession("Bot", null, null, null);
+      const project = db.addWorkspace("Project", "/tmp/orbit-tool-test");
+      const session = db.createSession(project.id, "Project", "codex", null, null, null);
+      const state = { db } as AppState;
+      const scope: ToolScope = { sessionId: bot.id, providerId: "default", model: null, bot: null, botCoordinator: true, taskSession: false, reportOnly: false, attachments: [] };
+      await expect(executeTool(state, scope, "orbit_rename_session", { sessionId: session.id, title: "changed" })).rejects.toThrow("项目任务流程");
+      await expect(executeTool(state, scope, "orbit_send_message", { sessionId: session.id, prompt: "change" })).rejects.toThrow("项目任务流程");
+      await expect(executeTool(state, scope, "orbit_create_session", { workspaceId: project.id })).rejects.toThrow("任务派发");
+      expect(db.getSession(session.id)?.title).toBe("Project");
+    } finally { db.close(); }
   });
 });

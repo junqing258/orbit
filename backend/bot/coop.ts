@@ -36,7 +36,7 @@ export async function configureSessionTools(
   }
   const taskSession = state.db.isBotTaskSession(sessionId);
   const botCoordinator =
-    fromBot ||
+    state.db.getSession(sessionId)?.ownerKind === "bot" || fromBot ||
     state.db.listBotBindingsForSession(sessionId).length > 0;
 
   let token: string;

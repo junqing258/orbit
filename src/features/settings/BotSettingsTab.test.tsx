@@ -109,7 +109,6 @@ describe("BotSettingsTab", () => {
       expect(updateSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           channelId: "wechat-default",
-          defaultWorkspaceId: "ws-1",
           allowedPeers: ["owner@im.wechat", "peer2@im.wechat"],
         }),
       ),

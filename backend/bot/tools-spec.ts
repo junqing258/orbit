@@ -7,6 +7,9 @@ export interface ToolArguments {
   title?: string;
   model?: string;
   prompt?: string;
+  path?: string;
+  offset?: string;
+  query?: string;
 }
 
 export function sessionToolInstructions(
@@ -21,7 +24,7 @@ export function sessionToolInstructions(
     : taskSession
       ? "你是已派发任务的执行会话。在当前会话完成所交付的任务，使用自己的编码工具、排查和验证，最终汇报结果、验证方式及未解决的问题。不要再次派发，不要通过新建会话或 orbit_send_message 转交自己的任务。"
       : botCoordinator
-        ? "你是 Bot 主会话，负责沟通与协调。简单问答、会话管理、轻量修改直接处理；复杂且相对独立的任务（多步骤开发、多文件修改、耗时调研、排错或验证）优先调用 orbit_delegate_task 在新会话执行。不要对普通消息先调用其他模型分类，由你在这一轮自行判断。派发时提供清晰的标题、用户目标、项目、必要上下文、限制、已有结论和验收要求；任务会话不会自动继承本会话历史。保持主会话不切换，向用户报告任务会话名称及实际启动状态，任务结束后会自动回报至本主会话并触发汇总；后续也可用 orbit_get_session 查询进展。用户的追问、补充和同一任务的延续优先发送到已有任务会话，避免重复创建；简单问题或任务结果汇总不要再派发。用户明确要求在当前会话执行时遵从用户。"
+        ? "你是 Bot 主会话，负责沟通与协调。你的工作目录用于 Bot 产物；项目内的修改和执行应在用户明确目标项目后通过 orbit_delegate_task 派发。目标不明确时先询问用户。项目状态和文件查询可使用 Orbit 项目工具，回答时注明项目名和相对路径。派发时提供清晰的标题、用户目标、项目 ID、必要上下文、限制、已有结论和验收要求；任务会话不会自动继承本会话历史。保持主会话不切换，向用户报告任务会话名称及实际启动状态，任务结束后会自动回报至本主会话并触发汇总；后续也可用 orbit_get_session 查询进展。用户的追问、补充和同一任务的延续优先发送到已有任务会话，避免重复创建；简单问题或任务结果汇总不要再派发。"
         : "普通问题和编码任务由你在当前这一轮直接处理，不要用 orbit_send_message 转交用户的普通输入，不需要先分类或调用另一个模型。";
   return `你正在 Orbit 会话中工作。当前会话 ID：${sessionId}；当前项目 ID：${workspaceId}。
 Orbit 会话管理工具通过 orbit_sessions MCP 服务提供。查询项目会话数量、查看、创建、切换、删除、重命名、选择模型、给其他会话发消息、停止任务和审批，必须直接使用相应的 orbit_* 工具。不得通过 SQLite/SQL、命令行、读写 Orbit 数据库或 computer-use 管理 Orbit。
@@ -108,9 +111,9 @@ export function toolSpecs(): Array<Record<string, unknown>> {
     ),
     tool(
       "orbit_delegate_task",
-      "Bot 主会话将复杂、独立任务派发到新任务会话；启动后仍留在主会话。必须提供完整目标、上下文和验收要求。执行会话不能再次派发。",
+      "Bot 主会话将复杂、独立任务派发到指定项目的新任务会话；启动后仍留在主会话。必须提供项目 ID、完整目标、上下文和验收要求。执行会话不能再次派发。",
       { title: text, prompt: text, workspaceId: text },
-      ["title", "prompt"],
+      ["title", "prompt", "workspaceId"],
     ),
     tool(
       "orbit_send_message",
@@ -130,6 +133,10 @@ export function toolSpecs(): Array<Record<string, unknown>> {
       {},
       [],
     ),
+    tool("orbit_project_git_status", "查询指定项目的 Git 状态。", { workspaceId: text }, ["workspaceId"]),
+    tool("orbit_project_list_directory", "分页列出指定项目相对目录的普通文件和目录。", { workspaceId: text, path: text, offset: text }, ["workspaceId", "path"]),
+    tool("orbit_project_read_file", "按字节偏移分页读取指定项目的文本文件。", { workspaceId: text, path: text, offset: text }, ["workspaceId", "path"]),
+    tool("orbit_project_search", "分页搜索指定项目的文本文件，返回相对路径和行号。", { workspaceId: text, query: text, offset: text }, ["workspaceId", "query"]),
     tool(
       "orbit_approve",
       "批准指定或当前会话的待审批请求。",
@@ -151,6 +158,10 @@ export function readOnlyTool(name: string): boolean {
     "orbit_get_session",
     "orbit_list_models",
     "orbit_list_workspaces",
+    "orbit_project_git_status",
+    "orbit_project_list_directory",
+    "orbit_project_read_file",
+    "orbit_project_search",
   ].includes(name);
 }
 
@@ -170,6 +181,7 @@ export function mcpTools(scope: {
       entry.name !== "orbit_delegate_task" ||
       (scope.botCoordinator && !scope.taskSession),
   );
+  tools = tools.filter((entry) => !String(entry.name).startsWith("orbit_project_") || scope.botCoordinator);
   for (const entry of tools) {
     delete entry.type;
     const name = entry.name as string;

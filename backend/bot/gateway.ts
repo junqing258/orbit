@@ -58,6 +58,7 @@ export class BotGateway {
   qrLoginTask: { loginSessionId: string; controller: AbortController } | null = null;
   readonly activeBotTasks = new Map<string, ActiveBotTask>();
   readonly queuedPrompts = new Map<string, QueuedBotPrompt[]>();
+  readonly nextProjectByPeer = new Map<string, string>();
   toolServer: SessionToolServer | null = null;
   private readonly sendLocks = new KeyedMutex();
   private readonly instructionRoles = new Map<string, string>();

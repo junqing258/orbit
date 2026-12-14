@@ -144,10 +144,10 @@ export function parseBotCommand(raw: string, hasPendingApproval: boolean): BotCo
 export function helpText(): string {
   return `Orbit 微信助手指令：
 • 自然语言管理：例如「删除会话 xxx」「把当前会话改名为 xxx」「当前会话使用模型 xxx」「停止当前任务」
-• 直接发消息：向当前绑定项目发送编码任务
-• /ws：查看项目列表；/ws <编号或名称> 切换项目
-• /new [标题]：在当前项目新建会话
-• /sessions（或 /sessions all）：查看当前/全部项目会话及实时状态
+• 直接发消息：向当前 Bot 会话提问或派发任务
+• /ws：查看项目列表；/ws <编号或名称> 为下一条消息选择项目范围
+• /new [标题]：新建 Bot 会话
+• /sessions：查看可访问的 Bot 会话；/sessions all：查看项目会话概览
 • /use <编号或名称>：切换绑定到指定会话
 • /peek <编号或名称>：不切换会话，直接查看其他会话状态与最新回复
 • /rename <新标题>：重命名当前会话

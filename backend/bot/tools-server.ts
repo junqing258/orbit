@@ -5,6 +5,8 @@ import Fastify, {
   type FastifyRequest,
 } from "fastify";
 import type { AddressInfo } from "node:net";
+import { listGitStatus } from "../workspace/git";
+import { listProjectDirectory, readProjectFile, searchProjectText } from "./project-files";
 
 import type {
   ApprovalDecisionKind,
@@ -283,6 +285,12 @@ function createTaskSession(
 
 function selectSession(state: AppState, scope: ToolScope, session: Session): void {
   if (scope.bot) {
+    if (session.ownerKind === "bot") {
+      state.db.selectPeerBotSession(scope.bot.channelId, scope.bot.peerId, session.id);
+      state.emit("bot:bindings_changed", {});
+      return;
+    }
+    if (!session.workspaceId) throw new Error("会话缺少项目归属");
     const contextToken =
       state.db.getBotBinding(scope.bot.channelId, scope.bot.peerId)
         ?.contextToken ?? null;
@@ -328,6 +336,24 @@ export async function executeTool(
   if (name === "orbit_list_workspaces") {
     return state.db.listWorkspaces();
   }
+  if (name.startsWith("orbit_project_")) {
+    if (!scope.botCoordinator) throw new Error("仅 Bot 主会话可访问项目查询工具");
+    const workspaceId = required(args.workspaceId, "workspaceId");
+    const workspace = state.db.getWorkspace(workspaceId);
+    if (!workspace) throw new Error("未找到项目");
+    try {
+      const relative = args.path ?? ".";
+      const result = name === "orbit_project_git_status" ? await listGitStatus(workspace.rootPath)
+        : name === "orbit_project_list_directory" ? await listProjectDirectory(workspace.rootPath, relative, args.offset)
+          : name === "orbit_project_search" ? await searchProjectText(workspace.rootPath, required(args.query, "query"), args.offset)
+          : await readProjectFile(workspace.rootPath, relative, args.offset);
+      console.info(`bot project query tool=${name} workspace=${workspaceId} path=${JSON.stringify(relative)} status=ok`);
+      return { workspaceId, workspace: workspace.name, path: relative, result };
+    } catch (error) {
+      console.info(`bot project query tool=${name} workspace=${workspaceId} path=${JSON.stringify(args.path ?? ".")} status=error`);
+      throw error;
+    }
+  }
   if (name === "orbit_list_sessions") {
     return sessionsPayload(
       state,
@@ -357,7 +383,7 @@ export async function executeTool(
     ) {
       throw new Error("仅 Bot 主会话可派发任务，任务会话应直接执行");
     }
-    const workspaceId = args.workspaceId ?? origin.workspaceId;
+    const workspaceId = required(args.workspaceId, "workspaceId");
     if (!state.db.getWorkspace(workspaceId)) throw new Error("未找到项目");
     const session = createTaskSession(
       state,
@@ -396,7 +422,9 @@ export async function executeTool(
     }
   }
   if (name === "orbit_create_session") {
+    if (origin.ownerKind === "bot") throw new Error("请通过任务派发创建项目任务会话");
     const workspaceId = args.workspaceId ?? origin.workspaceId;
+    if (!workspaceId) throw new Error("请明确指定目标项目 ID");
     if (!state.db.getWorkspace(workspaceId)) throw new Error("未找到项目");
     const session = state.db.createSession(
       workspaceId,
@@ -412,8 +440,20 @@ export async function executeTool(
   }
 
   const session = targetSessionFor(state, args, origin);
+  if (origin.ownerKind === "bot" && session.id !== origin.id) {
+    if (session.ownerKind === "bot" && scope.bot && !state.db.peerCanAccessBotSession(scope.bot.channelId, scope.bot.peerId, session.id)) {
+      throw new Error("无权访问该 Bot 会话");
+    }
+    if (session.ownerKind === "project" && !readOnlyTool(name)) {
+      const taskFollowUp = name === "orbit_send_message" && state.db.botTaskParent(session.id) === origin.id;
+      if (!taskFollowUp) throw new Error("项目会话操作须通过项目任务流程处理");
+    }
+  }
   switch (name) {
     case "orbit_get_session": {
+      if (session.ownerKind === "bot") {
+        return { session, messages: state.db.listMessages(session.id, null, 20) };
+      }
       const snapshot = collectAllSessionSnapshots(state).find(
         (item) => item.session.id === session.id,
       );
@@ -471,8 +511,10 @@ export async function executeTool(
     }
     case "orbit_approve":
     case "orbit_deny": {
-      const request = state.pendingApprovalsBySession.get(session.id)?.[0];
-      if (!request) throw new Error("该会话没有待审批请求");
+      const requests = state.pendingApprovalsBySession.get(session.id) ?? [];
+      if (requests.length === 0) throw new Error("该会话没有待审批请求");
+      if (requests.length > 1) throw new Error("该会话有多个待审批请求，请在桌面端逐项选择处理");
+      const request = requests[0];
       const decision: ApprovalDecisionKind =
         name === "orbit_approve" ? "accept" : "decline";
       await respondApproval(
@@ -511,15 +553,15 @@ export async function sendOrQueue(
   if (message.source.bot) {
     const session = state.db.getSession(id);
     if (!session) throw new Error("目标会话不存在");
-    const workspace = state.db.getWorkspace(session.workspaceId);
-    if (!workspace) throw new Error("项目不存在");
+    const workspace = session.workspaceId ? state.db.getWorkspace(session.workspaceId) : null;
+    if (!workspace && session.ownerKind !== "bot") throw new Error("项目不存在");
     if (!gateway.activeBotTasks.has(id)) {
       gateway.activeBotTasks.set(id, {
         channelId: message.source.bot.channelId,
         peerId: message.source.bot.peerId,
         taskId: "",
-        workspaceId: workspace.id,
-        workspaceName: workspace.name,
+        workspaceId: workspace?.id ?? "",
+        workspaceName: workspace?.name ?? "Bot 工作区",
         beforeStaticSlugs: new Set(),
       });
     }
@@ -578,6 +620,10 @@ export async function submitTaskReport(
       });
     if (binding) {
       bot = { channelId: binding.channelId, peerId: binding.peerId };
+    } else if (parent.ownerKind === "project") {
+      const legacy = state.db.legacyBotRoute(parent.id, input.taskReportId ?? null);
+      const channel = legacy ? state.db.getBotChannel(legacy.channelId) : null;
+      if (legacy && channel?.enabled && resolveChannelToken(state, channel)) bot = legacy;
     }
   }
   const source: ToolScope = {

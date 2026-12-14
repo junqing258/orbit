@@ -8,7 +8,6 @@ import type {
 } from "../types";
 import { type AppState, type OrbitBridgeEvent } from "../state";
 import {
-  bindPeerToWorkspace,
   buildChannelView,
   buildPeekMessage,
   collectAllSessionSnapshots,
@@ -91,13 +90,13 @@ async function handleBridgeEvent(state: AppState, event: OrbitBridgeEvent): Prom
         ) {
           continue;
         }
-        const workspace = state.db.getWorkspace(binding.workspaceId);
-        const workspaceName = workspace?.name ?? "当前项目";
+        const workspace = binding.workspaceId ? state.db.getWorkspace(binding.workspaceId) : null;
+        const workspaceName = workspace?.name ?? "Bot 工作区";
         gateway.activeBotTasks.set(event.sessionId, {
           channelId: binding.channelId,
           peerId: binding.peerId,
           taskId: event.taskId,
-          workspaceId: binding.workspaceId,
+          workspaceId: binding.workspaceId ?? "",
           workspaceName,
           beforeStaticSlugs,
         });
@@ -132,7 +131,7 @@ async function handleBridgeEvent(state: AppState, event: OrbitBridgeEvent): Prom
       } else {
         const binding = state.db.listBotBindingsForSession(request.sessionId)[0];
         if (binding) {
-          const workspace = state.db.getWorkspace(binding.workspaceId);
+          const workspace = binding.workspaceId ? state.db.getWorkspace(binding.workspaceId) : null;
           target = {
             channelId: binding.channelId,
             peerId: binding.peerId,
@@ -221,13 +220,13 @@ async function handleBridgeEvent(state: AppState, event: OrbitBridgeEvent): Prom
               ) {
                 return null;
               }
-              const workspace = state.db.getWorkspace(binding.workspaceId);
+              const workspace = binding.workspaceId ? state.db.getWorkspace(binding.workspaceId) : null;
               return {
                 channelId: binding.channelId,
                 peerId: binding.peerId,
                 taskId,
-                workspaceId: binding.workspaceId,
-                workspaceName: workspace?.name ?? "当前项目",
+                workspaceId: binding.workspaceId ?? "",
+                workspaceName: workspace?.name ?? "Bot 工作区",
                 beforeStaticSlugs: new Set<string>(),
               } satisfies ActiveBotTask;
             })
@@ -518,10 +517,8 @@ export async function handleInboundMessage(
     message.channelId,
     message.peerId,
   );
-  const hasPendingApproval = existingBinding
-    ? (state.pendingApprovalsBySession.get(existingBinding.sessionId)?.length ??
-        0) > 0
-    : false;
+  const relatedToBinding = (sessionId: string) => Boolean(existingBinding && (sessionId === existingBinding.sessionId || state.db.botTaskParent(sessionId) === existingBinding.sessionId));
+  const hasPendingApproval = [...state.pendingApprovalsBySession].some(([sessionId, requests]) => relatedToBinding(sessionId) && requests.length > 0);
   const command = parseBotCommand(message.text, hasPendingApproval);
   const send = (
     text: string,
@@ -555,16 +552,14 @@ export async function handleInboundMessage(
     }
     case "list_workspaces": {
       const workspaces = state.db.listWorkspaces();
-      const current = existingBinding?.workspaceId ?? channel.defaultWorkspaceId;
       let reply: string;
       if (workspaces.length === 0) {
         reply = "当前 Orbit 尚未添加任何本地项目，请先在桌面端添加一个项目目录。";
       } else {
-        const lines = ["📂 可用项目列表（发送 /ws <编号> 切换）："];
+        const lines = ["📂 可用项目列表（发送 /ws <编号> 为下一条消息选择查询范围）："];
         workspaces.forEach((workspace, index) => {
-          const marker = current === workspace.id ? "（当前）" : "";
           lines.push(
-            `${index + 1}. ${workspace.name}${marker}\n   ${workspace.rootPath}`,
+            `${index + 1}. ${workspace.name}\n   ${workspace.rootPath}`,
           );
         });
         reply = lines.join("\n");
@@ -581,125 +576,62 @@ export async function handleInboundMessage(
       if (!matched) {
         reply = `未找到匹配「${command.target}」的项目，请发送 /ws 查看项目编号。`;
       } else {
-        const workspace = state.db.getWorkspace(matched.id)!;
-        try {
-          const session = await bindPeerToWorkspace(
-            state,
-            channel,
-            message.peerId,
-            workspace,
-            message.contextToken,
-            true,
-            null,
-          );
-          reply = `✅ 已切换到项目「${workspace.name}」\n当前会话：${session.title}\n现在可以直接发送任务指令。`;
-        } catch (error) {
-          reply = `❌ 切换项目失败：${mapErr(error)}`;
-        }
+        gatewayOf(state).nextProjectByPeer.set(`${message.channelId}\u0000${message.peerId}`, matched.id);
+        reply = `✅ 下一条消息将优先查询项目「${matched.name}」，之后恢复全局范围。`;
       }
       await send(reply);
       return;
     }
     case "new_session": {
-      const workspace = resolvePeerWorkspace(state, channel, existingBinding);
       let reply: string;
-      if (!workspace) {
-        reply = "当前尚未添加项目，请先在 Orbit 桌面端添加本地项目。";
-      } else {
-        try {
-          const session = await bindPeerToWorkspace(
-            state,
-            channel,
-            message.peerId,
-            workspace,
-            message.contextToken,
-            true,
-            command.title,
-          );
-          reply = `🆕 已在项目「${workspace.name}」新建会话：${session.title}\n请直接发送任务。`;
-        } catch (error) {
-          reply = `❌ 新建会话失败：${mapErr(error)}`;
-        }
-      }
+      try {
+        const route = await resolveBotRoute(state, channel, false);
+        const session = state.db.createPeerBotSession(channel.id, message.peerId, command.title?.trim() || "微信会话", route.providerId === "default" ? null : route.providerId, route.model, state.db.loadSettings().defaultReasoningEffort);
+        if (message.contextToken) state.db.updateBotBindingContext(channel.id, message.peerId, message.contextToken);
+        state.emit("session:created", session);
+        state.emit("bot:bindings_changed", {});
+        reply = `🆕 已新建 Bot 会话：${session.title}`;
+      } catch (error) { reply = `❌ 新建会话失败：${mapErr(error)}`; }
       await send(reply);
       return;
     }
     case "list_sessions": {
-      const currentSessionId = existingBinding?.sessionId ?? null;
+      if (!command.all) {
+        const sessions = state.db.listPeerBotSessions(channel.id, message.peerId);
+        await send(sessions.length ? ["💬 Bot 会话（发送 /use <编号> 切换）：", ...sessions.map((session, index) => `${index + 1}. ${session.title}${existingBinding?.sessionId === session.id ? "（当前）" : ""}`)].join("\n") : "暂无 Bot 会话，发送 /new 创建。");
+        return;
+      }
       const snapshots = collectAllSessionSnapshots(state);
-      if (command.all) {
-        if (snapshots.length === 0) {
-          await send("当前 Orbit 暂无任何会话。");
-          return;
-        }
-        const lines = [
-          "💬 全部项目最近会话（/use <编号或名称> 切换，/peek <编号或名称> 查看详情）：",
-        ];
-        snapshots.slice(0, 12).forEach((snapshot, index) => {
-          const marker =
-            currentSessionId === snapshot.session.id ? "（当前）" : "";
-          lines.push(
-            `${index + 1}. ${statusBadge(snapshot.liveStatus)} [${snapshot.workspaceName}] ${snapshot.session.title}${marker}`,
-          );
-        });
-        await send(lines.join("\n"));
-        return;
-      }
-      const workspace = resolvePeerWorkspace(state, channel, existingBinding);
-      if (!workspace) {
-        await send("当前尚未添加项目，请先在 Orbit 桌面端添加本地项目。");
-        return;
-      }
-      const workspaceSnapshots = snapshots.filter(
-        (snapshot) => snapshot.workspaceId === workspace.id,
-      );
-      if (workspaceSnapshots.length === 0) {
-        await send(`项目「${workspace.name}」下暂无会话，发送 /new 创建新会话。`);
-        return;
-      }
-      const lines = [
-        `💬 项目「${workspace.name}」最近会话（/use <编号> 切换，/peek <编号> 查看，/sessions all 看全部项目）：`,
-      ];
-      workspaceSnapshots.slice(0, 8).forEach((snapshot, index) => {
-        const marker =
-          currentSessionId === snapshot.session.id ? "（当前）" : "";
-        lines.push(
-          `${index + 1}. ${statusBadge(snapshot.liveStatus)} ${snapshot.session.title}${marker}`,
-        );
+      if (snapshots.length === 0) { await send("当前 Orbit 暂无项目会话。"); return; }
+      const lines = ["💬 全部项目最近会话（/peek <编号或名称> 查看详情）："];
+      snapshots.slice(0, 12).forEach((snapshot, index) => {
+        lines.push(`${index + 1}. ${statusBadge(snapshot.liveStatus)} [${snapshot.workspaceName}] ${snapshot.session.title}`);
       });
       await send(lines.join("\n"));
       return;
     }
     case "use_session": {
-      const currentWorkspaceId = resolvePeerWorkspace(
-        state,
-        channel,
-        existingBinding,
-      )?.id;
-      const snapshots = collectAllSessionSnapshots(state);
-      const chosen = resolveSessionTarget(
-        snapshots,
-        currentWorkspaceId ?? null,
-        command.target,
-      );
-      let reply: string;
-      if (chosen) {
-        state.db.upsertBotBinding(
-          message.channelId,
-          message.peerId,
-          chosen.workspaceId,
-          chosen.session.id,
-          message.contextToken,
-        );
+      const sessions = state.db.listPeerBotSessions(channel.id, message.peerId);
+      const number = /^\d+$/u.test(command.target.trim()) ? Number(command.target.trim()) - 1 : -1;
+      const matches = sessions.filter((session) => session.id === command.target || session.title === command.target);
+      const botSession = number >= 0 ? sessions[number] : matches.length === 1 ? matches[0] : undefined;
+      if (botSession) {
+        state.db.selectPeerBotSession(channel.id, message.peerId, botSession.id);
         state.emit("bot:bindings_changed", {});
-        reply = `✅ 已切换到会话「${chosen.session.title}」（项目：${chosen.workspaceName} · ${statusLabel(chosen.liveStatus)}）`;
-      } else {
-        reply = `未找到编号或名称为「${command.target}」的会话，发送 /sessions 或 /sessions all 查看列表。`;
-      }
-      await send(reply);
+        await send(`✅ 已切换到 Bot 会话「${botSession.title}」`);
+      } else await send("未找到可访问的 Bot 会话，请用 /sessions 查看。项目会话可用 /peek 查询。");
       return;
     }
     case "peek_session": {
+      const peerSessions = state.db.listPeerBotSessions(channel.id, message.peerId);
+      const botMatches = peerSessions.filter((session) => session.id === command.target || session.title === command.target);
+      if (botMatches.length === 1) {
+        const bot = botMatches[0];
+        const pending = state.pendingApprovalsBySession.get(bot.id)?.length ?? 0;
+        const status: SessionStatus = pending ? "waiting_approval" : state.activeTasksBySession.has(bot.id) ? "running" : bot.status;
+        await send(`👀 Bot 会话：${bot.title}\n• 状态：${statusLabel(status)}\n• 待审批：${pending} 条`);
+        return;
+      }
       const currentWorkspaceId = resolvePeerWorkspace(
         state,
         channel,
@@ -720,54 +652,21 @@ export async function handleInboundMessage(
     }
     case "rename_session":
     case "delete_session": {
-      const currentWorkspaceId = resolvePeerWorkspace(
-        state,
-        channel,
-        existingBinding,
-      )?.id;
-      const snapshots = collectAllSessionSnapshots(state);
-      const chosen =
-        command.type === "delete_session" && command.target
-          ? resolveSessionTarget(snapshots, currentWorkspaceId ?? null, command.target)
-          : existingBinding
-            ? (snapshots.find(
-                (snapshot) => snapshot.session.id === existingBinding.sessionId,
-              ) ?? null)
-            : null;
-      if (!chosen) {
-        await send("未找到会话，请发送 /sessions 查看列表。");
-        return;
-      }
-      if (command.type === "delete_session") {
-        if (
-          state.activeTasksBySession.has(chosen.session.id) ||
-          state.pendingApprovalsBySession.has(chosen.session.id)
-        ) {
-          await send(
-            "请先 /use 切换到该会话并 /stop 停止执行，再删除会话。",
-          );
-          return;
-        }
+      const sessions = state.db.listPeerBotSessions(channel.id, message.peerId);
+      const target = command.type === "delete_session" ? command.target : null;
+      const index = target && /^\d+$/u.test(target) ? Number(target) - 1 : -1;
+      const matches = target ? sessions.filter((session) => session.id === target || session.title === target) : [];
+      const chosen = target ? (index >= 0 ? sessions[index] : matches.length === 1 ? matches[0] : null) : sessions.find((session) => session.id === existingBinding?.sessionId);
+      if (!chosen) { await send("未找到可访问的 Bot 会话，请发送 /sessions 查看列表。"); return; }
+      if (command.type === "delete_session" && (state.activeTasksBySession.has(chosen.id) || state.pendingApprovalsBySession.has(chosen.id))) {
+        await send("请先停止会话并处理待审批请求，再删除会话。"); return;
       }
       try {
-        if (command.type === "rename_session") {
-          state.db.renameSession(chosen.session.id, command.title);
-        } else {
-          state.db.deleteSession(chosen.session.id);
-          gatewayOf(state).queuedPrompts.delete(chosen.session.id);
-          state.emit("bot:bindings_changed", {});
-        }
-        state.emit("session:changed", {
-          workspaceId: chosen.session.workspaceId,
-        });
-        await send(
-          command.type === "rename_session"
-            ? `✅ 已重命名为：${command.title.trim()}`
-            : `✅ 已删除会话：${chosen.session.title}`,
-        );
-      } catch (error) {
-        await send(`❌ 操作失败：${mapErr(error)}`);
-      }
+        if (command.type === "rename_session") state.db.renameSession(chosen.id, command.title);
+        else { state.db.deleteSession(chosen.id); gatewayOf(state).queuedPrompts.delete(chosen.id); state.emit("bot:bindings_changed", {}); }
+        state.emit("session:changed", { workspaceId: null, deletedSessionId: command.type === "delete_session" ? chosen.id : undefined });
+        await send(command.type === "rename_session" ? `✅ 已重命名为：${command.title.trim()}` : `✅ 已删除会话：${chosen.title}`);
+      } catch (error) { await send(`❌ 操作失败：${mapErr(error)}`); }
       return;
     }
     case "list_models": {
@@ -838,15 +737,18 @@ export async function handleInboundMessage(
         await send("当前没有绑定任何运行中的会话。");
         return;
       }
-      gatewayOf(state).queuedPrompts.delete(existingBinding.sessionId);
+      const targets = [...state.activeTasksBySession.keys()].filter(relatedToBinding);
+      if (targets.length > 1) { await send("有多个任务正在运行，请在桌面端选择要停止的任务。"); return; }
+      const target = targets[0] ?? existingBinding.sessionId;
+      gatewayOf(state).queuedPrompts.delete(target);
       const { interruptTurn } = await import("../agent-service");
       try {
-        const result = await interruptTurn(state, existingBinding.sessionId);
+        const result = await interruptTurn(state, target);
         await send(
           result.outcome === "requested"
             ? "⏹️ 已发送中断指令。"
             : "当前没有正在运行的任务。",
-          existingBinding.sessionId,
+          target,
         );
       } catch (error) {
         await send(`❌ 中断失败：${mapErr(error)}`, existingBinding.sessionId);
@@ -854,16 +756,22 @@ export async function handleInboundMessage(
       return;
     }
     case "approve": {
+      const targets = [...state.pendingApprovalsBySession].filter(([sessionId, requests]) => relatedToBinding(sessionId) && requests.length > 0);
+      if (targets.reduce((count, [, requests]) => count + requests.length, 0) > 1) { await send("有多个待审批请求，请在桌面端逐项选择处理。"); return; }
+      const target = existingBinding && targets[0] ? { ...existingBinding, sessionId: targets[0][0] } : existingBinding;
       const reply = await handleRemoteApproval(
         state,
-        existingBinding,
+        target,
         command.forSession ? "accept_for_session" : "accept",
       );
       await send(reply, existingBinding?.sessionId ?? null);
       return;
     }
     case "deny": {
-      const reply = await handleRemoteApproval(state, existingBinding, "decline");
+      const targets = [...state.pendingApprovalsBySession].filter(([sessionId, requests]) => relatedToBinding(sessionId) && requests.length > 0);
+      if (targets.reduce((count, [, requests]) => count + requests.length, 0) > 1) { await send("有多个待审批请求，请在桌面端逐项选择处理。"); return; }
+      const target = existingBinding && targets[0] ? { ...existingBinding, sessionId: targets[0][0] } : existingBinding;
+      const reply = await handleRemoteApproval(state, target, "decline");
       await send(reply, existingBinding?.sessionId ?? null);
       return;
     }
@@ -876,6 +784,10 @@ export async function handleInboundMessage(
     }
     case "prompt": {
       try {
+        const peerKey = `${message.channelId}\u0000${message.peerId}`;
+        const selectedProject = gatewayOf(state).nextProjectByPeer.get(peerKey);
+        gatewayOf(state).nextProjectByPeer.delete(peerKey);
+        const prompt = selectedProject ? `本条消息优先查询项目 ID：${selectedProject}。\n\n${command.prompt}` : command.prompt;
         const binding = await ensurePeerSessionBinding(
           state,
           channel,
@@ -887,7 +799,7 @@ export async function handleInboundMessage(
           queue.push({
             channelId: message.channelId,
             peerId: message.peerId,
-            prompt: command.prompt,
+            prompt,
           });
           gatewayOf(state).queuedPrompts.set(binding.sessionId, queue);
           await send("⏳ 消息已加入当前会话队列。可发送 /stop 中断任务。");
@@ -898,7 +810,7 @@ export async function handleInboundMessage(
           message.channelId,
           message.peerId,
           binding.sessionId,
-          command.prompt,
+          prompt,
         );
       } catch (error) {
         await send(`❌ ${mapErr(error)}`);
@@ -914,8 +826,6 @@ async function buildStatusMessage(
   binding: import("../types").BotSessionBinding | null,
   showAll: boolean,
 ): Promise<string> {
-  const workspace = resolvePeerWorkspace(state, channel, binding);
-  const workspaceName = workspace?.name ?? "未选择";
   const session = binding ? state.db.getSession(binding.sessionId) : null;
   const sessionTitle = session?.title ?? "尚未创建";
   const currentSessionId = binding?.sessionId ?? null;
@@ -923,17 +833,15 @@ async function buildStatusMessage(
   const currentSnapshot = snapshots.find(
     (snapshot) => snapshot.session.id === currentSessionId,
   );
-  const currentStatus: SessionStatus = currentSnapshot
-    ? currentSnapshot.liveStatus
-    : "idle";
-  const pendingCount = currentSnapshot?.pendingApprovals.length ?? 0;
+  const pendingCount = currentSessionId ? (state.pendingApprovalsBySession.get(currentSessionId)?.length ?? 0) : 0;
+  const currentStatus: SessionStatus = pendingCount > 0 ? "waiting_approval" : currentSessionId && state.activeTasksBySession.has(currentSessionId) ? "running" : currentSnapshot?.liveStatus ?? session?.status ?? "idle";
   const settings = state.db.loadSettings();
   const route = await resolveBotRoute(state, channel, false);
   route.model = session?.model ?? route.model;
   const model = route.model ?? "默认模型";
   const lines = [
     "📊 Orbit 运行状态",
-    `• 当前项目：${workspaceName}`,
+    `• 工作区：Bot`,
     `• 当前会话：${sessionTitle}`,
     `• 供应商：${route.providerName}`,
     `• 模型：${model}`,

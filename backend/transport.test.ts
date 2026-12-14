@@ -3,10 +3,14 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { startBackend, type BackendHandle } from "./transport";
 import { OrbitDb } from "./storage/db";
+import { handleInboundMessage } from "./bot/service";
+import { ensureDefaultWechatChannel } from "./bot/runtime";
+import { BotGateway } from "./bot/gateway";
+import { executeTool } from "./bot/tools-server";
 
 const MOCK = path.join(process.cwd(), "testkit", "mock-codex.mjs");
 const roots: string[] = [];
@@ -125,6 +129,80 @@ async function startIsolatedBackend(): Promise<BackendHandle> {
 }
 
 describe("TypeScript backend process contract", () => {
+  it("returns a legacy task report to its original WeChat sender after binding migration", async () => {
+    const handle = await startIsolatedBackend();
+    const state = handle.state;
+    const gateway = state.botGateway as BotGateway;
+    const channel = ensureDefaultWechatChannel(state.db);
+    state.db.upsertBotChannel({ ...channel, enabled: true, credentialRef: "test", allowedPeers: ["peer"] });
+    vi.spyOn(state.credentials, "getSecret").mockReturnValue("token");
+    const sent = vi.spyOn(gateway.client, "sendTextMessage").mockResolvedValue(undefined);
+    const workspace = state.db.addWorkspace("Legacy", tempRoot("orbit-legacy-project-"));
+    const parent = state.db.createSession(workspace.id, "old parent", "codex", null, null, null);
+    const worker = state.db.createSession(workspace.id, "old worker", "codex", null, null, null);
+    state.db.markBotTaskSession(worker.id, parent.id);
+    state.db.upsertBotBinding(channel.id, "peer", workspace.id, parent.id, "ctx");
+    const bot = state.db.ensurePeerBotSession(channel.id, "peer", null, null, null);
+    state.db.insertTask({ id: "legacy-task", sessionId: worker.id, nativeTurnId: null, runtimeId: null, providerId: null, configVersion: null, status: "completed", errorMessage: null, startedAt: 1, completedAt: 2 });
+    state.db.appendMessage(worker.id, "legacy-task", null, "assistant", "text", { text: "old result" });
+    gateway.reportWakeup.notify();
+    await vi.waitFor(() => expect(sent).toHaveBeenCalled(), { timeout: 10_000, interval: 50 });
+    expect(sent.mock.calls[0][2]).toBe("peer");
+    expect(state.db.getBotBinding(channel.id, "peer")?.sessionId).toBe(bot.id);
+  });
+  it("delegates to the explicit project and returns the result to the Bot session", async () => {
+    const handle = await startIsolatedBackend();
+    const project = await rpc<{ id: string }>(handle, "workspace_add", { rootPath: tempRoot("orbit-task-project-"), name: "Target" });
+    const bot = await rpc<{ id: string }>(handle, "session_create", { workspaceId: "__bot__" });
+    const scope = { sessionId: bot.id, providerId: "default", model: null, bot: null, botCoordinator: true, taskSession: false, reportOnly: false, attachments: [] };
+    await expect(executeTool(handle.state, scope, "orbit_delegate_task", { title: "task", prompt: "[REPLY]done" })).rejects.toThrow("workspaceId");
+    const result = await executeTool(handle.state, scope, "orbit_delegate_task", { workspaceId: project.id, title: "task", prompt: "[REPLY]done" }) as { session: { id: string; workspaceId: string } };
+    expect(result.session.workspaceId).toBe(project.id);
+    expect(handle.state.db.botTaskParent(result.session.id)).toBe(bot.id);
+    await vi.waitFor(() => {
+      expect(handle.state.db.listMessages(bot.id, null, 100).some((item) => item.role === "user" && Boolean((item.content as Record<string, unknown>)?.orbitTaskReportId))).toBe(true);
+    }, { timeout: 10_000, interval: 50 });
+  });
+  it("routes a WeChat message to a persistent Bot session without projects", async () => {
+    const handle = await startIsolatedBackend();
+    const state = handle.state;
+    const gateway = state.botGateway as BotGateway;
+    const channel = ensureDefaultWechatChannel(state.db);
+    state.db.upsertBotChannel({ ...channel, enabled: true, credentialRef: "test", allowedPeers: ["peer"] });
+    vi.spyOn(state.credentials, "getSecret").mockReturnValue("token");
+    vi.spyOn(gateway.client, "sendTextMessage").mockResolvedValue(undefined);
+    const events = await openEvents(handle);
+    const message = { channelId: channel.id, peerId: "peer", externalMsgId: "message-1", text: "[REPLY]wechat hello", contextToken: "ctx", createdAt: 1 };
+    await handleInboundMessage(state, message);
+    const binding = state.db.getBotBinding(channel.id, "peer")!;
+    expect(state.db.getSession(binding.sessionId)).toMatchObject({ ownerKind: "bot", workspaceId: null });
+    for (;;) {
+      const event = await events.next(10_000);
+      if (event.event === "task:status_changed" && (event.payload as { sessionId?: string; status?: string }).sessionId === binding.sessionId && (event.payload as { status?: string }).status === "completed") break;
+    }
+    await handleInboundMessage(state, message);
+    expect(state.db.listPeerBotSessions(channel.id, "peer")).toHaveLength(1);
+    expect(state.db.listMessages(binding.sessionId, null, 100).filter((item) => item.role === "user")).toHaveLength(1);
+    events.socket.close();
+  });
+  it("runs a Bot session with no registered projects in its own data directory", async () => {
+    const handle = await startIsolatedBackend();
+    const events = await openEvents(handle);
+    const bot = await rpc<{ id: string; workspaceId: string | null }>(handle, "session_create", { workspaceId: "__bot__" });
+    expect(bot.workspaceId).toBeNull();
+    expect(await rpc<unknown[]>(handle, "workspace_list")).toHaveLength(0);
+    const turn = await rpc<{ taskId: string }>(handle, "agent_send_turn", { input: { sessionId: bot.id, prompt: "[REPLY]hello bot" } });
+    for (;;) {
+      const event = await events.next(10_000);
+      if (event.event === "task:status_changed" && (event.payload as { taskId?: string; status?: string }).taskId === turn.taskId && (event.payload as { status?: string }).status === "completed") break;
+    }
+    expect(fs.statSync(path.join(handle.dataDir, "bot-workspace")).isDirectory()).toBe(true);
+    fs.writeFileSync(path.join(handle.dataDir, "bot-workspace", "report.txt"), "report");
+    const artifacts = await rpc<{ entries: Array<{ name: string }> }>(handle, "bot_workspace_artifacts");
+    expect(artifacts.entries.map((entry) => entry.name)).toContain("report.txt");
+    expect(await rpc<unknown[]>(handle, "session_get_messages", { sessionId: bot.id })).not.toHaveLength(0);
+    events.socket.close();
+  });
   it("preserves authorization, CORS, JSON errors and body limits", async () => {
     const handle = await startIsolatedBackend();
     const origin = "http://127.0.0.1:1420";

@@ -175,10 +175,65 @@ CREATE INDEX IF NOT EXISTS idx_message_bot_task_report
     WHERE role = 'user' AND json_extract(content_json, '$.orbitTaskReportId') IS NOT NULL;
 `;
 
+// Run with foreign key enforcement temporarily disabled, within a transaction;
+// the caller checks all foreign keys before committing the table rebuild.
+export const MIGRATION_006_BOT_OWNERSHIP = `
+CREATE TABLE sessions_new (
+    id TEXT PRIMARY KEY,
+    owner_kind TEXT NOT NULL DEFAULT 'project' CHECK(owner_kind IN ('project', 'bot')),
+    workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+    native_session_id TEXT, agent_type TEXT NOT NULL, provider_id TEXT, model TEXT,
+    reasoning_effort TEXT, title TEXT NOT NULL, status TEXT NOT NULL,
+    is_archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    CHECK((owner_kind = 'project' AND workspace_id IS NOT NULL) OR
+          (owner_kind = 'bot' AND workspace_id IS NULL))
+);
+INSERT INTO sessions_new SELECT id, 'project', workspace_id, native_session_id, agent_type,
+    provider_id, model, reasoning_effort, title, status, is_archived, created_at, updated_at FROM sessions;
+DROP TABLE sessions;
+ALTER TABLE sessions_new RENAME TO sessions;
+CREATE INDEX idx_sessions_workspace_updated ON sessions(workspace_id, is_archived, updated_at DESC);
+CREATE INDEX idx_sessions_owner_updated ON sessions(owner_kind, is_archived, updated_at DESC);
+
+CREATE TABLE bot_session_bindings_new (
+    id TEXT PRIMARY KEY, channel_id TEXT NOT NULL REFERENCES bot_channels(id) ON DELETE CASCADE,
+    peer_id TEXT NOT NULL, workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    context_token TEXT, context_updated_at INTEGER, last_reply_cache TEXT, updated_at INTEGER NOT NULL,
+    UNIQUE(channel_id, peer_id)
+);
+INSERT INTO bot_session_bindings_new SELECT id, channel_id, peer_id, workspace_id, session_id,
+    context_token, context_updated_at, last_reply_cache, updated_at FROM bot_session_bindings;
+DROP TABLE bot_session_bindings;
+ALTER TABLE bot_session_bindings_new RENAME TO bot_session_bindings;
+CREATE INDEX idx_bot_bindings_session ON bot_session_bindings(session_id);
+`;
+
+export const MIGRATION_007_BOT_SESSION_ACCESS = `
+CREATE TABLE IF NOT EXISTS bot_session_access (
+    channel_id TEXT NOT NULL REFERENCES bot_channels(id) ON DELETE CASCADE,
+    peer_id TEXT NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    PRIMARY KEY(channel_id, peer_id, session_id)
+);
+`;
+
+export const MIGRATION_008_BOT_LEGACY_ROUTES = `
+CREATE TABLE IF NOT EXISTS bot_legacy_session_routes (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL REFERENCES bot_channels(id) ON DELETE CASCADE,
+    peer_id TEXT NOT NULL,
+    PRIMARY KEY(session_id, channel_id, peer_id)
+);
+`;
+
 export const MIGRATIONS: Array<{ version: number; sql: string }> = [
   { version: 1, sql: MIGRATION_001_INIT },
   { version: 2, sql: MIGRATION_002_SESSION_TITLES },
   { version: 3, sql: MIGRATION_003_BOT_CHANNELS },
   { version: 4, sql: MIGRATION_004_BOT_TASK_SESSIONS },
   { version: 5, sql: MIGRATION_005_BOT_TASK_REPORT_INDEX },
+  { version: 6, sql: MIGRATION_006_BOT_OWNERSHIP },
+  { version: 7, sql: MIGRATION_007_BOT_SESSION_ACCESS },
+  { version: 8, sql: MIGRATION_008_BOT_LEGACY_ROUTES },
 ];

@@ -259,6 +259,10 @@ export class AppState {
     this.events.emit(event, payload);
   }
 
+  botWorkspacePath(): string {
+    return path.join(this.db.dataDir ?? path.join(this.homeDir, ".orbit"), "bot-workspace");
+  }
+
   registerShutdown(work: () => void | Promise<void>): void {
     this.extraShutdown.push(work);
   }

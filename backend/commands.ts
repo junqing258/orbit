@@ -419,8 +419,7 @@ function resolveFileInput(
 ): string {
   let root: string | null = null;
   if (workspaceId) {
-    const workspace = state.db.getWorkspace(workspaceId);
-    root = workspace?.rootPath ?? null;
+    root = workspaceId === "__bot__" ? state.botWorkspacePath() : state.db.getWorkspace(workspaceId)?.rootPath ?? null;
   }
   return resolveMessageFile(filePath, root, state.homeDir);
 }
@@ -528,11 +527,12 @@ export async function dispatch(
         const query = requiredString(args, "query");
         const requested = optionalNumber(args, "limit");
         const limit = Math.max(1, Math.min(100, requested ?? 30));
-        const workspace = requireWorkspace(state, workspaceId);
+        const root = workspaceId === "__bot__" ? state.botWorkspacePath() : requireWorkspace(state, workspaceId).rootPath;
+        if (workspaceId === "__bot__") fs.mkdirSync(root, { recursive: true });
         return {
           ok: true,
           data: await searchWorkspaceFilesInRoot(
-            workspace.rootPath,
+            root,
             query,
             limit,
           ),
@@ -540,7 +540,7 @@ export async function dispatch(
       }
       case "slash_commands_list": {
         const workspaceId = optionalString(args, "workspaceId");
-        const root = workspaceId
+        const root = workspaceId === "__bot__" ? state.botWorkspacePath() : workspaceId
           ? state.db.getWorkspace(workspaceId)?.rootPath ?? null
           : null;
         return {
@@ -560,12 +560,22 @@ export async function dispatch(
       }
 
       /* ---- sessions ---- */
+      case "bot_workspace_artifacts": {
+        const root = state.botWorkspacePath();
+        fs.mkdirSync(root, { recursive: true });
+        const entries = fs.readdirSync(root, { withFileTypes: true })
+          .filter((entry) => entry.isFile() || entry.isDirectory())
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .slice(0, 200)
+          .map((entry) => ({ name: entry.name, path: path.join(root, entry.name), directory: entry.isDirectory() }));
+        return { ok: true, data: { root, entries } };
+      }
       case "session_list": {
         const workspaceId = requiredString(args, "workspaceId");
         const includeArchived = optionalBoolean(args, "includeArchived") ?? false;
         return {
           ok: true,
-          data: state.db.listSessions(workspaceId, includeArchived),
+          data: workspaceId === "__bot__" ? state.db.listBotSessions(includeArchived) : state.db.listSessions(workspaceId, includeArchived),
         };
       }
       case "session_create": {
@@ -599,6 +609,9 @@ export async function dispatch(
           settings.defaultReasoningEffort;
         const title =
           optionalString(args, "title")?.trim() || "新会话";
+        if (workspaceId === "__bot__") {
+          return { ok: true, data: state.db.createBotSession(title, chosenProvider && chosenProvider !== "default" ? chosenProvider : null, chosenModel, chosenEffort) };
+        }
         return {
           ok: true,
           data: state.db.createSession(

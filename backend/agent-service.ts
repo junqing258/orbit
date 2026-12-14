@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type {
   ApprovalDecisionKind,
   MessageItem,
@@ -48,6 +49,7 @@ export async function forkSession(
   const nativeId = source.nativeSessionId;
   if (!nativeId) throw new Error("此会话还没有 Codex 上下文");
   const forkPoint = state.db.messageForkPoint(sessionId, messageId);
+  if (!source.workspaceId) throw new Error("Bot 会话暂不支持创建分支");
   const workspace = state.db.getWorkspace(source.workspaceId);
   if (!workspace) throw new Error("未找到项目");
   const settings = state.db.loadSettings();
@@ -122,10 +124,12 @@ export async function sendTurn(
     const session = state.db.getSession(input.sessionId);
     if (!session) throw new Error(`未找到会话: ${input.sessionId}`);
     if (session.isArchived) throw new Error("请先恢复已归档的会话再发送消息");
-    const workspace = state.db.getWorkspace(session.workspaceId);
-    if (!workspace) {
+    const workspace = session.workspaceId ? state.db.getWorkspace(session.workspaceId) : null;
+    if (session.ownerKind === "project" && !workspace) {
       throw new Error(`未找到项目工作空间: ${session.workspaceId}`);
     }
+    const workspaceRoot = workspace?.rootPath ?? state.botWorkspacePath();
+    if (session.ownerKind === "bot") fs.mkdirSync(workspaceRoot, { recursive: true });
     const settings = state.db.loadSettings();
 
     const binary = await detectCodexBinary(settings.codexPath);
@@ -148,10 +152,10 @@ export async function sendTurn(
     const staticEnv = staticContext?.envOverrides ?? {};
     const taskSession = state.db.isBotTaskSession(session.id);
     const botCoordinator =
-      fromBot || state.db.listBotBindingsForSession(session.id).length > 0;
+      session.ownerKind === "bot" || fromBot || state.db.listBotBindingsForSession(session.id).length > 0;
     const toolInstructions = sessionToolInstructions(
       session.id,
-      workspace.id,
+      workspace?.id ?? "Bot 工作区",
       botCoordinator,
       taskSession,
       Boolean(input.taskReportId),
@@ -266,7 +270,7 @@ export async function sendTurn(
           );
           const created = await state.codexAdapter.createSession(runtimeId, {
             sessionId: session.id,
-            cwd: workspace.rootPath,
+            cwd: workspaceRoot,
             model: chosenModel,
             approvalPolicy: chosenApprovalPolicy,
             sandboxMode: settings.sandboxMode,
@@ -280,7 +284,7 @@ export async function sendTurn(
     } else {
       const created = await state.codexAdapter.createSession(runtimeId, {
         sessionId: session.id,
-        cwd: workspace.rootPath,
+        cwd: workspaceRoot,
         model: chosenModel,
         approvalPolicy: chosenApprovalPolicy,
         sandboxMode: settings.sandboxMode,
@@ -388,7 +392,7 @@ export async function sendTurn(
         );
         const created = await state.codexAdapter.createSession(runtimeId, {
           sessionId: session.id,
-          cwd: workspace.rootPath,
+          cwd: workspaceRoot,
           model: chosenModel,
           approvalPolicy: chosenApprovalPolicy,
           sandboxMode: settings.sandboxMode,

@@ -254,7 +254,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
   const [workspaceBranch, setWorkspaceBranch] = useState<{ workspaceId: string; name: string } | null>(null);
 
   useEffect(() => {
-    if (!activeWorkspaceId || !hasDaemonRuntime()) return;
+    if (!activeWorkspaceId || activeWorkspaceId === "__bot__" || !hasDaemonRuntime()) return;
     let cancelled = false;
     const refresh = async () => {
       try {

@@ -419,14 +419,15 @@ export const ipc = {
     call<CustomSlashCommand[]>("slash_commands_list", { workspaceId: workspaceId ?? null }),
 
   sessionList: (workspaceId: string, includeArchived = false) =>
-    call<Session[]>("session_list", { workspaceId, includeArchived }),
+    call<Session[]>("session_list", { workspaceId, includeArchived }).then((sessions) => workspaceId === "__bot__" ? sessions.map((session) => ({ ...session, workspaceId })) : sessions),
+  botWorkspaceArtifacts: () => call<{ root: string; entries: Array<{ name: string; path: string; directory: boolean }> }>("bot_workspace_artifacts"),
   sessionCreate: (params: {
     workspaceId: string | null;
     title?: string;
     providerId?: string | null;
     model?: string | null;
     reasoningEffort?: string | null;
-  }) => call<Session>("session_create", params),
+  }) => call<Session>("session_create", params).then((session) => params.workspaceId === "__bot__" ? { ...session, workspaceId: "__bot__" } : session),
   sessionRename: (sessionId: string, title: string) =>
     call<Session>("session_rename", { sessionId, title }),
   sessionArchive: (sessionId: string, archived: boolean) =>

@@ -23,6 +23,7 @@ import {
 import { OrbitLogo } from "@/components/OrbitLogo";
 import { Badge } from "@/components/ui/badge";
 import type { Session, Workspace } from "@/lib/ipc/types";
+import { ipc } from "@/lib/ipc/client";
 import { cn } from "@/lib/utils";
 import { useBotStore } from "@/stores/botStore";
 import { useProviderStore } from "@/stores/providerStore";
@@ -308,6 +309,15 @@ export const Sidebar = memo(function Sidebar() {
   const selectSession = useSessionStore((s) => s.selectSession);
 
   const [showArchived, setShowArchived] = useState(false);
+  const [botArtifacts, setBotArtifacts] = useState<Array<{ name: string; path: string; directory: boolean }>>([]);
+  useEffect(() => {
+    if (activeWorkspaceId !== "__bot__") return;
+    let live = true;
+    const refresh = () => { void ipc.botWorkspaceArtifacts().then((result) => { if (live) setBotArtifacts(result.entries); }).catch(() => {}); };
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [activeWorkspaceId]);
   const [expandedMoreByWorkspace, setExpandedMoreByWorkspace] = useState<
     Record<string, boolean>
   >({});
@@ -321,7 +331,6 @@ export const Sidebar = memo(function Sidebar() {
   const refreshProviders = useProviderStore((s) => s.refreshProviders);
   const refreshing = useProviderStore((s) => s.refreshing);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
-  const openSettingsTab = useUiStore((s) => s.openSettingsTab);
   const botChannels = useBotStore((s) => s.channels);
   const botBindings = useBotStore((s) => s.bindings);
   const botBoundSessionIds = useMemo(
@@ -654,7 +663,7 @@ export const Sidebar = memo(function Sidebar() {
 
       {/* Primary Action Shortcuts */}
       <div className="space-y-0.5 px-3 pb-2">
-        <button
+        {activeWorkspaceId !== "__bot__" && <button
           type="button"
           onClick={() => {
             handleCreateSessionInWorkspace(activeWorkspaceId);
@@ -663,11 +672,14 @@ export const Sidebar = memo(function Sidebar() {
         >
           <SquarePen className="h-4 w-4 text-graphite" />
           <span>新建会话</span>
-        </button>
+        </button>}
 
         <button
           type="button"
-          onClick={() => openSettingsTab("bot")}
+          onClick={() => {
+            useWorkspaceStore.getState().selectWorkspace("__bot__");
+            void useSessionStore.getState().loadSessions("__bot__");
+          }}
           className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-full px-3 py-2 text-[13px] font-medium text-charcoal transition-colors hover:bg-canvas/75 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
           <span className="flex min-w-0 items-center gap-2.5">
@@ -695,6 +707,12 @@ export const Sidebar = memo(function Sidebar() {
         </button>
       </div>
 
+      {activeWorkspaceId === "__bot__" && (
+        <div className="space-y-0.5 px-7 pb-2">
+          {botArtifacts.length > 0 && <div className="px-2 pt-2 text-[11px] text-steel">产物</div>}
+          {botArtifacts.map((entry) => <button key={entry.path} type="button" onClick={() => { void ipc.fileOpen(entry.path, null); }} className="block w-full truncate rounded-md px-2 py-1 text-left text-xs text-graphite hover:bg-canvas/75">{entry.directory ? "📁 " : "📄 "}{entry.name}</button>)}
+        </div>
+      )}
       {/* Projects & Sessions Tree Header */}
       <div className="flex items-center justify-between px-4 pt-2 pb-1.5">
         <span className="text-[11px] font-medium text-steel">
