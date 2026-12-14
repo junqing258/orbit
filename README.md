@@ -83,6 +83,21 @@ pnpm dev
 
 macOS 打包需要可用的签名证书，配置方式见[构建、签名与发布](docs/packaging.md)。
 
+## 构建打包
+
+```sh
+# 构建 macOS Apple Silicon 应用与 DMG
+pnpm electron:build arm64
+# 构建 macOS Intel 应用与 DMG
+pnpm electron:build x64
+# 构建 macOS Universal 应用与 DMG
+pnpm electron:build universal
+# 构建 Windows x64 应用与 NSIS 安装包
+pnpm electron:build win-x64
+# 构建 Linux x64 应用与 AppImage
+pnpm electron:build linux-x64
+```
+
 ## 项目结构
 
 ```text

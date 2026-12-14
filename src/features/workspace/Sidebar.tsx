@@ -688,22 +688,25 @@ export const Sidebar = memo(function Sidebar() {
             <span className="truncate">Bot</span>
           </span>
           {primaryBotStatus === "connected" && (
-            <span className="flex shrink-0 items-center gap-1 text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              已连接
-            </span>
+            <span
+              title="已连接"
+              aria-label="已连接"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+            />
           )}
           {primaryBotStatus === "connecting" && (
-            <span className="flex shrink-0 items-center gap-1 text-[11px] font-normal text-steel">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-graphite" />
-              连接中
-            </span>
+            <span
+              title="连接中"
+              aria-label="连接中"
+              className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-graphite"
+            />
           )}
           {primaryBotStatus === "error" && (
-            <span className="flex shrink-0 items-center gap-1 text-[11px] font-normal text-destructive">
-              <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
-              需重连
-            </span>
+            <span
+              title="需重连"
+              aria-label="需重连"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive"
+            />
           )}
         </button>
       </div>

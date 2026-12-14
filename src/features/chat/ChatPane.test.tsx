@@ -988,4 +988,56 @@ describe("ChatPane integration", () => {
       screen.queryByRole("alert", { name: "会话中切换模型性能提醒" }),
     ).not.toBeInTheDocument();
   });
+
+  it("enforces a minimum two-CJK-character width on user chat bubbles and centers short text-only messages", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+
+    useChatStore.setState({
+      activeSessionId: "sess-1",
+      ids: ["m-short", "m-with-att"],
+      entities: {
+        "m-short": {
+          id: "m-short",
+          sessionId: "sess-1",
+          taskId: "t-1",
+          nativeItemId: null,
+          seq: 1,
+          role: "user",
+          msgType: "text",
+          content: { text: "1" },
+          createdAt: Date.now(),
+        },
+        "m-with-att": {
+          id: "m-with-att",
+          sessionId: "sess-1",
+          taskId: "t-2",
+          nativeItemId: null,
+          seq: 2,
+          role: "user",
+          msgType: "text",
+          content: {
+            text: "好",
+            attachments: [{ path: "/tmp/orbit/src/App.tsx", name: "App.tsx", kind: "file" }],
+          },
+          createdAt: Date.now(),
+        },
+      },
+    });
+
+    render(<ChatPane />);
+
+    const rows = screen.getAllByLabelText("用户消息");
+    expect(rows).toHaveLength(2);
+
+    const shortBubble = rows[0].querySelector(".bg-surface-bubble");
+    const shortMarkdown = rows[0].querySelector(".orbit-markdown");
+    expect(shortBubble).toHaveClass("min-w-[calc(2ic+2rem)]", "text-[14px]");
+    expect(shortMarkdown).toHaveClass("mx-auto", "w-fit", "max-w-full");
+
+    const attBubble = rows[1].querySelector(".bg-surface-bubble");
+    const attMarkdown = rows[1].querySelector(".orbit-markdown");
+    expect(attBubble).toHaveClass("min-w-[calc(2ic+2rem)]", "text-[14px]");
+    expect(attMarkdown).not.toHaveClass("mx-auto");
+  });
 });
