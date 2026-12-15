@@ -9,7 +9,7 @@ test("只重启 Orbit 后端 时窗口保留页面状态并自动恢复事件流
   await page.goto("/");
   await expect(page.getByText("初始研发会话").first()).toBeVisible();
 
-  const input = page.getByPlaceholder("和 Codex 一起工作");
+  const input = page.getByPlaceholder("和 Orbit 一起工作");
   await input.fill("[REPLY]重启前的回复");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByText("重启前的回复", { exact: true })).toBeVisible();

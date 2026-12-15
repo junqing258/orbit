@@ -99,7 +99,7 @@ describe("SessionToolService", () => {
         detail: {},
       },
     ]);
-    vi.spyOn(state.codexAdapter, "respondApproval").mockResolvedValue(true);
+    vi.spyOn(state.kernel, "respondApproval").mockResolvedValue(true);
     const approval = await executeTool(state, coordinator, "orbit_approve", {
       sessionId: task.id,
     });

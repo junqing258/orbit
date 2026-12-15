@@ -11,7 +11,7 @@ test("首条消息自动命名会话，刷新后标题仍然保留", async ({ pa
   await waitForHydration(daemon);
   await page.getByRole("button", { name: "新建会话" }).click();
   await page
-    .getByPlaceholder("和 Codex 一起工作")
+    .getByPlaceholder("和 Orbit 一起工作")
     .fill("审核 docs/ffmpeg-skill整合方案.md");
   await page.getByRole("button", { name: "发送", exact: true }).click();
 

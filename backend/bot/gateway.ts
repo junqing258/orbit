@@ -8,7 +8,6 @@ import type {
 } from "../types";
 import { redactSecrets, now, KeyedMutex } from "../util";
 import { WeChatILinkClient } from "./wechat";
-import type { SessionToolServer } from "./tools-server";
 import { SessionToolService } from "./session-tool-service";
 
 export interface ActiveBotTask {
@@ -60,7 +59,6 @@ export class BotGateway {
   readonly activeBotTasks = new Map<string, ActiveBotTask>();
   readonly queuedPrompts = new Map<string, QueuedBotPrompt[]>();
   readonly nextProjectByPeer = new Map<string, string>();
-  toolServer: SessionToolServer | null = null;
   toolService = new SessionToolService();
   private readonly sendLocks = new KeyedMutex();
   private readonly instructionRoles = new Map<string, string>();
@@ -140,8 +138,6 @@ export class BotGateway {
       controller.abort();
     }
     this.pollTasks.clear();
-    this.toolServer?.shutdown();
-    this.toolServer = null;
     this.toolService.clearSessionState("*");
     this.toolService.scopes.clear();
     this.toolService.messages.clear();

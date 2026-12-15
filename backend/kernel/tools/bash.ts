@@ -59,7 +59,7 @@ export function checkMacSandbox(sandboxExecPath = "/usr/bin/sandbox-exec"): {
   if (process.platform !== "darwin") {
     return {
       available: false,
-      reason: "OS 级沙箱首期仅支持 macOS；当前平台请继续使用 Codex 引擎",
+      reason: "OS 级沙箱首期仅支持 macOS；当前平台暂不支持独立内核",
     };
   }
   if (!fs.existsSync(sandboxExecPath)) {
@@ -72,7 +72,6 @@ export function kernelCapabilities(): KernelCapabilities {
   const sandbox = checkMacSandbox();
   const supported = process.platform === "darwin" && sandbox.available;
   return {
-    engine: "orbit",
     supported,
     platform: process.platform,
     reason: supported

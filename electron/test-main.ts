@@ -42,20 +42,6 @@ async function main(): Promise<void> {
       setDialogResultsProvider(() => results);
     },
 
-    async configureMockCodex(codexPath: string) {
-      const settings = await rpc<Record<string, unknown>>("settings_get");
-      const staticServer = (settings.staticServer ?? {}) as Record<string, unknown>;
-      await rpc("settings_update", {
-        settings: {
-          ...settings,
-          codexPath,
-          defaultProviderId: null,
-          defaultModel: "gpt-5.3-codex",
-          staticServer: { ...staticServer, enabled: false },
-        },
-      });
-    },
-
     seedWorkspace(rootPath: string, name?: string) {
       return rpc("workspace_add", { rootPath, name: name ?? null });
     },
@@ -64,8 +50,8 @@ async function main(): Promise<void> {
       return rpc("session_create", {
         workspaceId,
         title,
-        providerId: null,
-        model: "gpt-5.3-codex",
+        providerId: "mock",
+        model: "mock-model",
       });
     },
 

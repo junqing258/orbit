@@ -171,7 +171,6 @@ export interface ModelProvider {
 }
 
 export interface KernelCapabilities {
-  engine: "orbit" | "codex";
   supported: boolean;
   platform: string;
   reason: string | null;

@@ -1,5 +1,4 @@
 export type AgentType = "codex" | "claude_code" | "gemini_cli" | "open_code";
-export type EngineKind = "codex" | "orbit";
 export type ProviderFormat = "openai-responses" | "openai-chat" | "anthropic";
 export type ProviderSource = "ccswitch" | "custom";
 export type SessionStatus =
@@ -128,7 +127,6 @@ export interface Session {
   workspaceId: string;
   nativeSessionId: string | null;
   agentType: AgentType;
-  engine?: EngineKind;
   providerId: string | null;
   model: string | null;
   reasoningEffort: string | null;
@@ -178,7 +176,6 @@ export interface ApprovalRequestPayload {
 export interface RuntimeInfo {
   id: string;
   agentType: AgentType;
-  engine?: EngineKind;
   providerId: string;
   configVersion: string;
   processId: number | null;
@@ -201,7 +198,7 @@ export interface RequestRouteDiagnostic {
   modelProvider: string | null;
   effectiveBaseUrl: string | null;
   endpoint: string | null;
-  configSource: "codex_config" | "thread_override" | "kernel_config" | "unavailable";
+  configSource: "kernel_config" | "unavailable";
   observedEndpoint: string | null;
   status: string;
   startedAt: number;
@@ -293,7 +290,6 @@ export interface KernelSettings {
 }
 
 export interface KernelCapabilities {
-  engine: EngineKind;
   supported: boolean;
   platform: string;
   reason: string | null;
@@ -307,7 +303,6 @@ export interface KernelCapabilities {
 }
 
 export interface AppSettings {
-  codexPath: string | null;
   defaultProviderId: string | null;
   defaultModel: string | null;
   defaultReasoningEffort: string;
@@ -315,15 +310,7 @@ export interface AppSettings {
   sandboxMode: string;
   theme: string;
   staticServer?: StaticServerSettings;
-  defaultEngine?: EngineKind;
   kernel?: KernelSettings;
-}
-
-export interface CodexBinaryInfo {
-  found: boolean;
-  path: string | null;
-  version: string | null;
-  message: string;
 }
 
 export type BotChannelKind = "wechat_ilink" | "wecom_ws" | "feishu_ws" | "telegram";

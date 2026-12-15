@@ -587,7 +587,7 @@ export async function handleInboundMessage(
       try {
         const route = await resolveBotRoute(state, channel, false);
         const newSessionSettings = state.db.loadSettings();
-        const session = state.db.createPeerBotSession(channel.id, message.peerId, command.title?.trim() || "微信会话", route.providerId === "default" ? null : route.providerId, route.model, newSessionSettings.defaultReasoningEffort, newSessionSettings.defaultEngine ?? "codex");
+        const session = state.db.createPeerBotSession(channel.id, message.peerId, command.title?.trim() || "微信会话", route.providerId, route.model, newSessionSettings.defaultReasoningEffort);
         if (message.contextToken) state.db.updateBotBindingContext(channel.id, message.peerId, message.contextToken);
         state.emit("session:created", session);
         state.emit("bot:bindings_changed", {});

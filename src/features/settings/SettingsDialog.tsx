@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
 import {
   Bot,
-  CheckCircle2,
   ExternalLink,
   FolderOpen,
   Globe,
@@ -13,9 +12,7 @@ import {
   RefreshCw,
   Search,
   Sun,
-  Terminal,
   Trash2,
-  XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { ProviderGlyph } from "@/components/ProviderIcon";
@@ -32,7 +29,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type {
   AppSettings,
-  CodexBinaryInfo,
   KernelCapabilities,
   KernelSettings,
   ProviderTestResult,
@@ -83,9 +79,9 @@ const SETTINGS_TAB_META: Record<SettingsTabKey, SettingsTabMeta> = {
     icon: KeyRound,
   },
   engine: {
-    label: "引擎与路径",
-    description: "配置 Codex CLI 的自动探测与自定义二进制路径。",
-    icon: Terminal,
+    label: "内核设置",
+    description: "配置独立 Agent 内核的审批、沙箱与上下文压缩。",
+    icon: Layers,
   },
   preview: {
     label: "静态预览",
@@ -127,7 +123,6 @@ export function SettingsDialog() {
   } = useProviderStore();
 
   const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [codexInfo, setCodexInfo] = useState<CodexBinaryInfo | null>(null);
   const [kernelCaps, setKernelCaps] = useState<KernelCapabilities | null>(null);
   const [testResults, setTestResults] = useState<
     Record<string, ProviderTestResult>
@@ -173,8 +168,6 @@ export function SettingsDialog() {
     void (async () => {
       const s = await ipc.settingsGet();
       setSettings(s);
-      const bin = await ipc.codexDetect(s.codexPath);
-      setCodexInfo(bin);
       try {
         setKernelCaps(await ipc.kernelCapabilities());
       } catch {
@@ -191,8 +184,6 @@ export function SettingsDialog() {
     const saved = await ipc.settingsUpdate(next);
     setSettings(saved);
     setStoreSettings(saved);
-    const bin = await ipc.codexDetect(saved.codexPath);
-    setCodexInfo(bin);
   };
 
   const kernelSettings: KernelSettings = settings?.kernel ?? {};
@@ -502,7 +493,7 @@ export function SettingsDialog() {
               </CardHeader>
               <CardContent className="space-y-3 text-xs">
                 <p className="leading-relaxed text-graphite">
-                  独立内核内置 Responses / Chat Completions / Anthropic 多协议执行、沙箱与上下文压缩，不依赖外部 codex CLI。仅新建会话使用默认引擎；已有会话保留各自引擎。
+                  独立内核内置 Responses / Chat Completions / Anthropic 多协议执行、沙箱与上下文压缩，不依赖任何外部 CLI。
                 </p>
                 {kernelCaps && !kernelCaps.supported && (
                   <p role="alert" className="rounded-[6px] bg-danger-soft px-3 py-2 text-destructive">
@@ -515,24 +506,6 @@ export function SettingsDialog() {
                   </p>
                 )}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="space-y-1.5">
-                    <span className="block font-medium text-ink">新会话默认引擎</span>
-                    <select
-                      aria-label="新会话默认引擎"
-                      className="h-9 w-full rounded-[6px] border border-hairline bg-card px-2 text-xs text-ink"
-                      value={settings?.defaultEngine ?? "codex"}
-                      onChange={(e) =>
-                        settings &&
-                        setSettings({
-                          ...settings,
-                          defaultEngine: e.target.value === "orbit" ? "orbit" : "codex",
-                        })
-                      }
-                    >
-                      <option value="codex">Codex（旧引擎）</option>
-                      <option value="orbit">Orbit 独立内核</option>
-                    </select>
-                  </label>
                   <label className="space-y-1.5">
                     <span className="block font-medium text-ink">审批策略</span>
                     <select
@@ -645,70 +618,6 @@ export function SettingsDialog() {
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader className="pb-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <CardTitle className="flex items-center gap-1.5 text-[13px]">
-                    <Terminal className="h-4 w-4 text-ink" />
-                    Codex CLI（旧引擎，可选）
-                  </CardTitle>
-                  {codexInfo && (
-                    <Badge
-                      variant={codexInfo.found ? "default" : "destructive"}
-                    >
-                      {codexInfo.found ? "已就绪" : "未检测到"}
-                    </Badge>
-                  )}
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-3 text-xs">
-                <p className="leading-relaxed text-graphite">
-                  仅使用旧 Codex 引擎的会话需要本机 codex CLI。留空将自动探测系统 PATH 中的{" "}
-                  <code className="rounded-[4px] bg-soft-cloud px-1.5 py-0.5 font-mono text-ink">
-                    codex
-                  </code>{" "}
-                  可执行文件，也可以指定本地自定义二进制路径。
-                </p>
-
-                <div className="flex items-center gap-2">
-                  <Input
-                    value={settings?.codexPath ?? ""}
-                    onChange={(e) =>
-                      settings &&
-                      setSettings({
-                        ...settings,
-                        codexPath: e.target.value || null,
-                      })
-                    }
-                    placeholder="留空自动探测系统 PATH，或填写自定义 codex 路径"
-                  />
-                  <Button
-                    size="sm"
-                    className="shrink-0"
-                    onClick={() =>
-                      settings && void handleSaveSettings(settings)
-                    }
-                  >
-                    保存并检测
-                  </Button>
-                </div>
-
-                {codexInfo && (
-                  <div className="flex items-center gap-2 rounded-[6px] bg-soft-cloud px-3.5 py-2.5 text-[11.5px] text-charcoal">
-                    {codexInfo.found ? (
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-300" />
-                    ) : (
-                      <XCircle className="h-4 w-4 shrink-0 text-destructive" />
-                    )}
-                    <span className="break-all">
-                      {codexInfo.message}
-                      {codexInfo.version ? ` (${codexInfo.version})` : ""}
-                      {codexInfo.path ? ` · ${codexInfo.path}` : ""}
-                    </span>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
           </TabsContent>
 
           {/* Static Preview Server Tab */}
@@ -764,7 +673,7 @@ export function SettingsDialog() {
                   <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-hairline pt-2">
                     <span>
                       <span className="block font-medium text-ink">自动注入 Agent 上下文与写权限</span>
-                      <span className="text-[11px] text-steel">自动向 Codex 传递当前局域网地址及可写静态目录</span>
+                      <span className="text-[11px] text-steel">自动向 Agent 传递当前局域网地址及可写静态目录</span>
                     </span>
                     <input
                       type="checkbox"

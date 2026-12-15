@@ -4,7 +4,7 @@ import { expect, test } from "./helpers/fixtures";
 test("零项目可从 Bot 工作区创建会话并对话", async ({ page, daemon }) => {
   await page.goto("/");
   await page.locator("aside").getByRole("button", { name: /^Bot/ }).click();
-  const input = page.getByPlaceholder(/输入任务指令|和 Codex 一起工作/);
+  const input = page.getByPlaceholder(/输入任务指令|和 Orbit 一起工作/);
   await input.fill("[REPLY]bot workspace ready");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByText("bot workspace ready", { exact: true })).toBeVisible();

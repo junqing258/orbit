@@ -10,7 +10,7 @@ const route: RequestRouteDiagnostic = {
   nativeTurnId: "turn-1", providerId: "ccswitch:deepseek", configVersion: "snapshot-1",
   model: "deepseek-flash", modelProvider: "orbit_session",
   selectedBaseUrl: "https://api.deepseek.com", effectiveBaseUrl: "https://api.deepseek.com/",
-  endpoint: "https://api.deepseek.com/responses", configSource: "codex_config",
+  endpoint: "https://api.deepseek.com/responses", configSource: "kernel_config",
   observedEndpoint: null, status: "running", startedAt: 1000, finishedAt: null,
 };
 
@@ -20,12 +20,12 @@ describe("request routing diagnostics", () => {
     useSessionStore.setState({ activeSessionId: "session-1" });
   });
 
-  it("shows the child process endpoint and explicitly marks network evidence as unavailable", async () => {
+  it("shows the kernel endpoint and configuration source", async () => {
     const list = vi.spyOn(ipc, "requestRouteList").mockResolvedValue([route]);
     render(<RequestDiagnostics />);
     expect(await screen.findByText("https://api.deepseek.com/responses")).toBeVisible();
-    expect(screen.getByText(/尚未观测到网络地址/)).toBeVisible();
-    expect(screen.getByText("Codex 进程配置")).toBeVisible();
+    expect(screen.getByText(/尚未观测到 HTTP 错误回传的请求地址/)).toBeVisible();
+    expect(screen.getByText("独立内核配置")).toBeVisible();
     expect(list).toHaveBeenCalledWith("session-1");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -58,20 +58,6 @@ describe("request routing diagnostics", () => {
     await screen.findByText("https://other.example/responses");
     await act(async () => resolveOld([route]));
     expect(screen.queryByText("https://api.deepseek.com/responses")).not.toBeInTheDocument();
-  });
-
-  it("maps kernel_config routes from the built-in kernel", async () => {
-    vi.spyOn(ipc, "requestRouteList").mockResolvedValue([
-      {
-        ...route,
-        configSource: "kernel_config",
-        modelProvider: "openai-responses",
-        endpoint: "https://api.deepseek.com/responses",
-      },
-    ]);
-    render(<RequestDiagnostics />);
-    expect(await screen.findByText("独立内核配置")).toBeVisible();
-    expect(screen.getByText("openai-responses")).toBeVisible();
   });
 
   it("copies the diagnostic snapshot for troubleshooting", async () => {

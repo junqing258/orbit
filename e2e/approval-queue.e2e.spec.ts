@@ -25,7 +25,7 @@ test.describe("审批队列布局", () => {
       // pending approvals from the backend. Wait for it to settle before
       // injecting transient approvals, otherwise it can wipe them.
       await page.goto("/");
-      await expect(page.getByPlaceholder("和 Codex 一起工作")).toBeVisible();
+      await expect(page.getByPlaceholder("和 Orbit 一起工作")).toBeVisible();
       await waitForHydration(daemon);
       await emitApprovals(daemon, session.id, 8);
       const panel = page.getByRole("region", { name: "权限审批请求" });
@@ -73,15 +73,15 @@ test("审批决策发送正确 ID 并完成本轮对话", async ({ page, daemon 
   const workspace = await daemon.seedWorkspace("orbit");
   await daemon.seedSession(workspace.id, "初始研发会话");
   await page.goto("/");
-  await expect(page.getByPlaceholder("和 Codex 一起工作")).toBeVisible();
+  await expect(page.getByPlaceholder("和 Orbit 一起工作")).toBeVisible();
   await page.waitForTimeout(200);
 
-  // 真实的一轮审批请求：mock Codex 请求执行 pnpm test --workspace。
-  await page.getByPlaceholder("和 Codex 一起工作").fill("[APPROVAL] pnpm test --workspace");
+  // 真实的一轮审批请求：mock LLM 请求执行 pnpm test --workspace。
+  await page.getByPlaceholder("和 Orbit 一起工作").fill("[APPROVAL] pnpm test --workspace");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   const panel = page.getByRole("region", { name: "权限审批请求" });
   await expect(
-    panel.getByText("Need permission to run cleanup command", { exact: true }),
+    panel.getByText("执行命令：touch /orbit-e2e-approval/ok", { exact: true }),
   ).toBeVisible();
 
   await panel.getByRole("button", { name: "允许一次" }).click();
@@ -101,7 +101,7 @@ test("排队任务支持滚动、暂停、编辑、移除和继续发送", async
   const session = await daemon.seedSession(workspace.id, "初始研发会话");
   await daemon.setSessionStatus(session.id, "running");
   await page.goto("/");
-  const input = page.getByPlaceholder("和 Codex 一起工作");
+  const input = page.getByPlaceholder("和 Orbit 一起工作");
   await expect(input).toBeVisible();
   for (let i = 1; i <= 10; i++) {
     await input.fill(`排队任务 ${i} ${"任务说明".repeat(20)}`);

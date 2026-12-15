@@ -21,7 +21,8 @@
 - `pnpm test:all` runs the typecheckers and all of the above.
 
 The E2E fixtures start the backend from `dist-electron/backend.cjs` and use
-`testkit/mock-codex.mjs`; neither requires Cargo or a local Rust toolchain.
+`testkit/mock-llm-server.ts` as the local model endpoint; no external CLI or
+local Rust toolchain is required.
 
 ## macOS signing
 

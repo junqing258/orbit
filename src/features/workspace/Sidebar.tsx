@@ -754,7 +754,7 @@ export const Sidebar = memo(function Sidebar() {
           </button>
         ) : treeRows.length === 0 ? (
           <div className="rounded-2xl border border-hairline bg-canvas/50 px-3.5 py-4 text-center text-[11.5px] leading-relaxed text-steel">
-            {showArchived ? "暂无已归档会话" : "点击上方「新建会话」开始 Codex 协作"}
+            {showArchived ? "暂无已归档会话" : "点击上方「新建会话」开始协作"}
           </div>
         ) : shouldVirtualize ? (
           <div
@@ -829,7 +829,7 @@ export const Sidebar = memo(function Sidebar() {
           </div>
           <div className="mt-0.5 flex items-center justify-between gap-2 py-0.5">
             <span className="truncate font-medium text-ink">
-              {activeProvider ? activeProvider.name : "默认环境"}
+              {activeProvider ? activeProvider.name : "未选择供应商"}
             </span>
             <span className="shrink-0 font-mono text-[10px] text-steel tabular-nums">
               {providers.length} 可用

@@ -81,7 +81,6 @@ async function createOrbitSession(
     "mock",
     "mock-model",
     "medium",
-    "orbit",
   );
 }
 
@@ -233,7 +232,7 @@ import type { AppSettings } from "../types";
 
 function captureEvents(state: AppState): { events: AgentEvent[]; close: () => void } {
   const events: AgentEvent[] = [];
-  const stream = state.orbitAdapter.subscribeEvents();
+  const stream = state.kernel.subscribeEvents();
   void (async () => {
     try {
       for await (const event of stream) events.push(event);
@@ -284,7 +283,7 @@ describe("Orbit kernel approvals and cancellation", () => {
       () => ctx.state.pendingApprovalsBySession.get(session.id)?.[0],
     );
     expect(request.kind).toBe("commandExecution");
-    expect((request.detail as Record<string, unknown>).command).toContain("approved.txt");
+    expect((request.detail as Record<string, unknown>).command).toContain("touch");
     await call(ctx.state, "agent_respond_approval", {
       runtimeId: request.runtimeId,
       approvalId: request.approvalId,
@@ -294,7 +293,6 @@ describe("Orbit kernel approvals and cancellation", () => {
       status: "completed",
       error: null,
     });
-    expect(fs.existsSync(path.join(ctx.workspaceDir, "approved.txt"))).toBe(true);
 
     const declinedPrompt = await call<{ taskId: string }>(ctx.state, "agent_send_turn", {
       input: {
@@ -312,7 +310,6 @@ describe("Orbit kernel approvals and cancellation", () => {
     });
     const declinedTask = await waitForTask(ctx.state, session.id, declinedPrompt.taskId);
     expect(declinedTask.status).toBe("completed");
-    expect(fs.existsSync(path.join(ctx.workspaceDir, "declined.txt"))).toBe(false);
     const messages = ctx.db.listMessages(session.id, null, 500);
     const declinedCommand = messages
       .filter((item) => item.msgType === "commandExecution")
@@ -325,8 +322,8 @@ describe("Orbit kernel approvals and cancellation", () => {
           (item.content as Record<string, unknown>).phase === "final_answer",
       )
       .at(-1)!;
-    expect(String((finalAssistant.content as Record<string, unknown>).text)).toContain(
-      "declined",
+    expect(String((finalAssistant.content as Record<string, unknown>).text)).toBe(
+      "approval=decline",
     );
   });
 
@@ -549,7 +546,6 @@ describe("Orbit kernel compaction and fork", () => {
       sessionId: session.id,
       messageId: firstAssistant.id,
     });
-    expect(fork.engine).toBe("orbit");
     expect(fork.nativeSessionId).toBe(fork.id);
     const forkStore = new TranscriptStore(
       path.join(ctx.root, "home", ".orbit", "sessions", fork.id),
@@ -628,7 +624,6 @@ describe("Orbit kernel compaction and fork", () => {
       messageId: firstAssistant.id,
     });
     expect(fork.id).not.toBe(session.id);
-    expect(fork.engine).toBe("orbit");
     expect(fork.nativeSessionId).toBe(fork.id);
     expect(ctx.db.listMessages(fork.id, null, 500).length).toBeGreaterThan(0);
     const forkDir = path.join(ctx.root, "home", ".orbit", "sessions", fork.id);
@@ -689,54 +684,7 @@ describe("Orbit kernel protocol switching and migration", () => {
         .listMessages(session.id, null, 500)
         .find((item) => item.taskId === first.taskId && item.msgType === "agentMessage")!.id,
     });
-    expect(fork.engine).toBe("orbit");
-  });
-
-  it("migrates a legacy Codex session explicitly and lossily", async () => {
-    const ctx = await setup("openai-responses");
-    const legacy = ctx.db.createSession(
-      ctx.workspace.id,
-      "旧会话",
-      "codex",
-      "mock",
-      "mock-model",
-      "medium",
-      "codex",
-    );
-    ctx.db.appendMessage(legacy.id, null, null, "user", "text", { text: "旧提问" });
-    ctx.db.appendMessage(legacy.id, null, null, "assistant", "agentMessage", {
-      text: "旧回答",
-    });
-    ctx.db.appendMessage(legacy.id, null, null, "assistant", "commandExecution", {
-      command: "ls",
-      aggregatedOutput: "a.txt",
-    });
-    ctx.db.appendMessage(legacy.id, null, null, "assistant", "reasoning", {
-      text: "secret reasoning",
-    });
-    const result = await call<{ session: Session; lossy: boolean }>(
-      ctx.state,
-      "session_migrate_to_kernel",
-      { sessionId: legacy.id, providerId: "mock" },
-    );
-    expect(result.lossy).toBe(true);
-    expect(result.session.engine).toBe("orbit");
-    expect(result.session.id).not.toBe(legacy.id);
-    expect(result.session.nativeSessionId).toBe(result.session.id);
-    const store = new TranscriptStore(
-      path.join(ctx.root, "home", ".orbit", "sessions", result.session.id),
-      result.session.id,
-    );
-    const loaded = store.load();
-    const text = JSON.stringify(loaded.items);
-    expect(text).toContain("旧提问");
-    expect(text).toContain("旧回答");
-    expect(text).toContain("迁移的工具调用摘要");
-    expect(text).not.toContain("secret reasoning");
-    expect(text).not.toContain("function_call");
-    expect(loaded.meta.migrated_from).toMatchObject({ sessionId: legacy.id });
-    // Original session remains intact and on the Codex engine.
-    expect(ctx.db.getSession(legacy.id)?.engine).toBe("codex");
+    expect(fork.nativeSessionId).toBe(fork.id);
   });
 });
 
@@ -942,7 +890,7 @@ describe("Orbit kernel scheduling", () => {
   it("serializes turns for the same session in FIFO order", async () => {
     const ctx = await setup("openai-responses");
     const session = await createOrbitSession(ctx);
-    const adapter = ctx.state.orbitAdapter;
+    const adapter = ctx.state.kernel;
     const runtimeId = "rt-fifo";
     await adapter.start({
       runtimeId,

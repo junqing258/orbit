@@ -199,11 +199,9 @@ describe("RPC dispatch", () => {
       configVersion: "snapshot-v1",
       defaultModel: "deepseek-flash",
     });
-    expect(state.resolveRuntimeProvider("default")).toMatchObject({
-      baseUrl: null,
-      apiKey: null,
-      configVersion: "default",
-    });
+    expect(() => state.resolveRuntimeProvider("default")).toThrow(
+      "未找到所选供应商",
+    );
   });
 
   it("reads and writes settings and re-applies changed static config", async () => {

@@ -10,7 +10,7 @@ test("后端已无任务时点击停止会退出思考状态并保留排队消�
   await page.goto("/");
   await expect(page.getByRole("button", { name: "停止", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /思考中/ })).toBeVisible();
-  await page.getByPlaceholder("和 Codex 一起工作").fill("稍后再执行");
+  await page.getByPlaceholder("和 Orbit 一起工作").fill("稍后再执行");
   await page.getByRole("button", { name: "加入队列" }).click();
   await page.getByRole("button", { name: "停止", exact: true }).click();
   await expect(page.getByRole("button", { name: "停止", exact: true })).toBeHidden();
@@ -34,7 +34,7 @@ test("立即发送停止当前任务并优先发送选中消息，保留其他�
   await daemon.seedSession(workspace.id, "初始研发会话");
   await page.goto("/");
   await expect(page.getByText("初始研发会话").first()).toBeVisible();
-  const input = page.getByPlaceholder("和 Codex 一起工作");
+  const input = page.getByPlaceholder("和 Orbit 一起工作");
   await input.fill("[APPROVAL] 当前任务");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByText(/权限审批请求/)).toBeVisible();
@@ -61,9 +61,11 @@ test("立即发送停止当前任务并优先发送选中消息，保留其他�
 test("活动记录、消息排队和输入框等宽", async ({ page, daemon }) => {
   const workspace = await daemon.seedWorkspace("orbit");
   const session = await daemon.seedSession(workspace.id, "初始研发会话");
+  const activitySession = await daemon.seedSession(workspace.id, "活动记录会话");
   await page.goto("/");
-  await expect(page.getByText("初始研发会话").first()).toBeVisible();
-  const input = page.getByPlaceholder("和 Codex 一起工作");
+  await page.locator("aside").getByRole("button", { name: "初始研发会话", exact: true }).click();
+  await expect(page.locator("main header h1")).toHaveText("初始研发会话");
+  const input = page.getByPlaceholder("和 Orbit 一起工作");
   await input.fill("[APPROVAL] 检查构建");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByText(/权限审批请求/)).toBeVisible();
@@ -89,11 +91,14 @@ test("活动记录、消息排队和输入框等宽", async ({ page, daemon }) =
     );
   expect(prompts).toEqual(["[APPROVAL] 检查构建", "补充回归测试"]);
 
-  // Inject the same native item payloads emitted by the desktop event bridge.
-  await page.waitForTimeout(200);
+  // Inject the same native item payloads emitted by the desktop event bridge
+  // into a fresh session so the synthetic turn has no real final answer.
+  await page.locator("aside").getByRole("button", { name: "活动记录会话", exact: true }).click();
+  await expect(page.locator("main header h1")).toHaveText("活动记录会话");
+  await expect(page.getByText("approval=accept", { exact: true })).toBeHidden();
   const now = Date.now();
   const base = {
-    sessionId: session.id,
+    sessionId: activitySession.id,
     taskId: "activity-task",
     nativeItemId: null,
     role: "assistant",
@@ -167,7 +172,7 @@ test("活动记录、消息排队和输入框等宽", async ({ page, daemon }) =
         .querySelector("main .chat-content.relative")!
         .getBoundingClientRect();
       const composer = document
-        .querySelector('textarea[placeholder="和 Codex 一起工作"]')!
+        .querySelector('textarea[placeholder="和 Orbit 一起工作"]')!
         .closest(".chat-content")!
         .getBoundingClientRect();
       const scroller = document.querySelector("main .overflow-y-auto")!;
@@ -192,7 +197,7 @@ test("发送首条及后续消息时用户提问立即显示在思考状态上�
   await page.goto("/");
   await expect(page.getByText("初始研发会话").first()).toBeVisible();
 
-  const input = page.getByPlaceholder("和 Codex 一起工作");
+  const input = page.getByPlaceholder("和 Orbit 一起工作");
   await input.fill("[DELAY] 第一条用户提问");
   await page.getByRole("button", { name: "发送", exact: true }).click();
 
@@ -221,7 +226,7 @@ test("发送首条及后续消息时用户提问立即显示在思考状态上�
   await expect(thinkingBtn).toHaveAttribute("aria-expanded", "true");
 
   // Wait for first turn to complete and confirm no duplicate user bubble.
-  await expect(page.getByText("Hello from mock Codex!", { exact: true })).toBeVisible();
+  await expect(page.getByText("Hello from mock LLM!", { exact: true })).toBeVisible();
   await expect(userBubbles).toHaveCount(1);
   await expect(page.getByRole("button", { name: /用时/ }).first()).toHaveAttribute(
     "aria-expanded",
@@ -249,7 +254,7 @@ test("发送首条及后续消息时用户提问立即显示在思考状态上�
   expect(secondOrder.secondUserTop).toBeLessThan(secondOrder.secondAssistantTop);
 
   // Wait for second turn to complete and confirm counts remain 2.
-  await expect(page.getByText("Hello from mock Codex!", { exact: true })).toHaveCount(2);
+  await expect(page.getByText("Hello from mock LLM!", { exact: true })).toHaveCount(2);
   await expect(userBubbles).toHaveCount(2);
 });
 
@@ -299,7 +304,7 @@ test("权限审批弹窗固定在输入框上方且多条以列表展示，不�
     const scroller = document.querySelector("main .overflow-y-auto")!;
     const approval = document.querySelector('section[aria-label="权限审批请求"]')!;
     const composerCard = document
-      .querySelector('textarea[placeholder="和 Codex 一起工作"]')!
+      .querySelector('textarea[placeholder="和 Orbit 一起工作"]')!
       .closest(".rounded-\\[22px\\]")!;
     const approvalBox = approval.getBoundingClientRect();
     const composerBox = composerCard.getBoundingClientRect();
@@ -353,6 +358,27 @@ test("输入框支持文件附件、审批权限设置、供应商模型双栏�
     ccswitchDetected: true,
     providers: [
       {
+        id: "mock",
+        name: "Mock Provider",
+        source: "custom",
+        agentType: "codex",
+        baseUrl: daemon.mockBaseUrl,
+        credentialRef: null,
+        hasCredential: false,
+        defaultModel: "mock-model",
+        models: [
+          {
+            id: "mock-model",
+            displayName: "Mock Model",
+            reasoningLevels: ["low", "medium", "high"],
+          },
+        ],
+        configVersion: "mock-v1",
+        enabled: true,
+        updatedAt: Date.now(),
+        apiFormat: "openai-responses",
+      },
+      {
         id: "ccswitch:relay",
         name: "Backup Relay",
         source: "ccswitch",
@@ -387,11 +413,11 @@ test("输入框支持文件附件、审批权限设置、供应商模型双栏�
   await page.getByRole("tab", { name: "Backup Relay" }).click();
   await page.getByRole("button", { name: "gpt-5.3-codex", exact: true }).click();
   await page.getByRole("radio", { name: /推理强度：高/ }).click();
-  // 真实后端里没有这个供应商，发送前切回默认环境，并重新选择模型/推理强度。
-  await page.getByRole("tab", { name: "默认环境供应商" }).click();
-  await page.getByRole("button", { name: /account-model/ }).click();
+  // 切回真实可用的 Mock Provider，并重新选择模型/推理强度。
+  await page.getByRole("tab", { name: "Mock Provider" }).click();
+  await page.getByText("mock-model", { exact: true }).click();
   await page.getByRole("radio", { name: /推理强度：高/ }).click();
-  await expect(page.getByTitle(/切换供应商、模型与推理强度/)).toContainText("Account model");
+  await expect(page.getByTitle(/切换供应商、模型与推理强度/)).toContainText("Mock Model");
   await expect(page.getByTitle(/切换供应商、模型与推理强度/)).toContainText("高");
   await page.keyboard.press("Escape");
 
@@ -415,9 +441,9 @@ test("输入框支持文件附件、审批权限设置、供应商模型双栏�
   await page.keyboard.press("Escape");
 
   // Send message with attachment and verify backend received attachments + approvalPolicy
-  await page.getByPlaceholder("和 Codex 一起工作").fill("请阅读附件");
+  await page.getByPlaceholder("和 Orbit 一起工作").fill("请阅读附件");
   await page.getByRole("button", { name: "发送", exact: true }).click();
-  await expect(page.getByText("Hello from mock Codex!", { exact: true })).toBeVisible();
+  await expect(page.getByText("Hello from mock LLM!", { exact: true })).toBeVisible();
   await expect(page.getByLabel("用户消息").first()).toContainText("README.md");
 
   const sendCall = (await daemon.commands()).find(
@@ -426,7 +452,7 @@ test("输入框支持文件附件、审批权限设置、供应商模型双栏�
   expect(sendCall?.args).toMatchObject({
     input: {
       prompt: "请阅读附件",
-      model: "account-model",
+      model: "mock-model",
       reasoningEffort: "high",
       approvalPolicy: "untrusted",
       attachments: [{ path: readme, name: "README.md", kind: "file" }],
@@ -483,7 +509,7 @@ test("顶部移除 debug 图标且会话右边线在各桌面宽度下与顶部�
         .querySelector("main table")!
         .parentElement!.getBoundingClientRect();
       const composer = document
-        .querySelector('textarea[placeholder="和 Codex 一起工作"]')!
+        .querySelector('textarea[placeholder="和 Orbit 一起工作"]')!
         .closest(".chat-content")!
         .getBoundingClientRect();
       const scroller = document.querySelector("main .overflow-y-auto")!;

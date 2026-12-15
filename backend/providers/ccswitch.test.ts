@@ -10,7 +10,6 @@ import {
   extractClaudeFields,
   extractCodexFields,
   loadCcswitchFromDir,
-  loadDefaultEnvCodexModels,
 } from "./ccswitch";
 
 const roots: string[] = [];
@@ -179,12 +178,6 @@ describe("CC Switch provider discovery", () => {
     expect(loaded.records).toHaveLength(0);
   });
 
-  it("loads default environment presets", () => {
-    const models = loadDefaultEnvCodexModels().map((model) => model.id);
-    for (const preset of ["gpt-5.3-codex", "gpt-5.4", "o3"]) {
-      expect(models).toContain(preset);
-    }
-  });
 });
 
 describe("CC Switch protocol extensions", () => {

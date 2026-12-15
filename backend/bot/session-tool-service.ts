@@ -1,7 +1,4 @@
-/**
- * Transport-independent Orbit session tool state and business operations.
- * Shared by the built-in kernel (in-process) and the legacy Codex HTTP MCP adapter.
- */
+/** Orbit session tool state and business operations, called in-process by the kernel. */
 import type {
   ApprovalDecisionKind,
   ProviderModel,
@@ -195,7 +192,6 @@ function createTaskSession(
   title: string,
   providerId: string,
   model: string | null,
-  engine?: import("../types").EngineKind,
 ): Session {
   const session = state.db.createSession(
     workspaceId,
@@ -204,7 +200,6 @@ function createTaskSession(
     providerId,
     model,
     null,
-    engine ?? state.db.getSession(parentId)?.engine ?? state.db.loadSettings().defaultEngine ?? "codex",
   );
   try {
     state.db.markBotTaskSession(session.id, parentId);
@@ -295,14 +290,14 @@ export async function executeTool(
     );
   }
   if (name === "orbit_list_models") {
-    const engine = origin.engine ?? "codex";
-    const provider = state.resolveRuntimeProvider(scope.providerId, engine);
-    const models: ProviderModel[] =
-      scope.providerId === "default"
-        ? engine === "codex"
-          ? (await import("../providers/ccswitch")).loadDefaultEnvCodexModels()
-          : []
-        : provider.models;
+    let models: ProviderModel[] = [];
+    if (scope.providerId && scope.providerId !== "default") {
+      try {
+        models = state.resolveRuntimeProvider(scope.providerId).models;
+      } catch {
+        models = [];
+      }
+    }
     return {
       provider: scope.providerId,
       configuredModel: origin.model,
@@ -327,7 +322,6 @@ export async function executeTool(
       required(args.title, "title"),
       scope.providerId,
       scope.model,
-      origin.engine,
     );
     state.emit("session:created", session);
     const prompt = `这是主会话派发的任务，请在本会话直接完成，不要再次派发。\n来源主会话 ID：${origin.id}\n项目 ID：${workspaceId}\n\n${required(args.prompt, "prompt")}`;
@@ -369,7 +363,6 @@ export async function executeTool(
       scope.providerId,
       scope.model,
       null,
-      origin.engine ?? state.db.loadSettings().defaultEngine ?? "codex",
     );
     state.emit("session:created", session);
     selectSession(state, scope, session);

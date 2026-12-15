@@ -9,7 +9,7 @@ test("普通消息只触发一轮模型调用，不产生额外的管理请求",
   const reply = "当前项目有 1 个未归档会话";
   await page.goto("/");
   await expect(page.getByText("初始研发会话").first()).toBeVisible();
-  await page.getByPlaceholder("和 Codex 一起工作").fill(`[REPLY]${reply}`);
+  await page.getByPlaceholder("和 Orbit 一起工作").fill(`[REPLY]${reply}`);
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByText(reply, { exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "待发送消息队列" })).toBeHidden();
@@ -22,7 +22,7 @@ test("回车后立即发送，不等待模型完成响应", async ({ page, daemo
   await daemon.seedSession(workspace.id, "初始研发会话");
   await page.goto("/");
   await expect(page.getByText("初始研发会话").first()).toBeVisible();
-  const input = page.getByPlaceholder("和 Codex 一起工作");
+  const input = page.getByPlaceholder("和 Orbit 一起工作");
   await input.fill("[DELAY] 检查发送响应速度");
   await input.press("Enter");
   await expect(input).toHaveValue("", { timeout: 300 });
@@ -32,7 +32,7 @@ test("回车后立即发送，不等待模型完成响应", async ({ page, daemo
   const commands = await daemon.commands();
   expect(commands.filter((c) => c.cmd === "agent_send_turn")).toHaveLength(1);
   await input.fill("下一条草稿");
-  await expect(page.getByText("Hello from mock Codex!", { exact: true })).toBeVisible();
+  await expect(page.getByText("Hello from mock LLM!", { exact: true })).toBeVisible();
   await expect(input).toHaveValue("下一条草稿");
   await expect(page.getByLabel("用户消息")).toHaveCount(1);
 });
@@ -111,7 +111,7 @@ test("任务真实完成后自动汇总回主会话，后端重启也不会重�
     input: { sessionId: worker.id, prompt: "完成独立任务并报告验证结果", providerId: null },
   });
   await expect(page.getByLabel("自动任务回报")).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText("Hello from mock Codex!", { exact: true })).toBeVisible();
+  await expect(page.getByText("Hello from mock LLM!", { exact: true })).toBeVisible();
   const messages = () => daemon.rpc<MessageItem[]>("session_get_messages", { sessionId: parent.id, limit: 1000 });
   await expect.poll(async () => {
     const history = await messages();
@@ -123,7 +123,7 @@ test("任务真实完成后自动汇总回主会话，后端重启也不会重�
   const reports = history.filter(item => item.content.orbitTaskReportId === execution.taskId);
   expect(reports).toHaveLength(1);
   expect(reports[0].content.text).toContain(worker.id);
-  expect(reports[0].content.text).toContain("Hello from mock Codex!");
+  expect(reports[0].content.text).toContain("Hello from mock LLM!");
   expect(history.some(item => item.role === "assistant" && item.taskId === reports[0].taskId)).toBe(true);
   await expect(page.locator("main header h1")).toHaveText("汇总主会话");
 

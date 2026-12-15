@@ -22,8 +22,8 @@ test.describe("Orbit Desktop E2E", () => {
     await expect(page.getByText("初始研发会话").first()).toBeVisible();
     await expect(page.locator("aside").getByRole("button", { name: "orbit", exact: true })).toBeVisible();
 
-    // Send a prompt and verify the real mock Codex turn streams into Markdown + code.
-    const input = page.getByPlaceholder(/输入任务指令|和 Codex 一起工作/);
+    // Send a prompt and verify the real mock LLM turn streams into Markdown + code.
+    const input = page.getByPlaceholder(/输入任务指令|和 Orbit 一起工作/);
     await input.fill("[MARKDOWN] 帮我检查 Orbit 架构");
     await page.getByRole("button", { name: "发送" }).click();
 
@@ -54,7 +54,7 @@ test.describe("Orbit Desktop E2E", () => {
     await daemon.seedSession(workspace.id, "初始研发会话");
     await page.goto("/");
 
-    const input = page.getByPlaceholder(/输入任务指令|和 Codex 一起工作/);
+    const input = page.getByPlaceholder(/输入任务指令|和 Orbit 一起工作/);
     await input.fill("[APPROVAL] 执行单测");
 
     // Simulate active IME composition: Enter must NOT trigger agent_send_turn.
@@ -73,12 +73,12 @@ test.describe("Orbit Desktop E2E", () => {
     // Inline approval card should appear and complete turn upon acceptance.
     await expect(page.getByText(/权限审批请求/)).toBeVisible();
     await expect(
-      page.getByText("Need permission to run cleanup command", { exact: true }),
+      page.getByText("执行命令：touch /orbit-e2e-approval/ok", { exact: true }),
     ).toBeVisible();
 
     await page.getByRole("button", { name: "允许一次" }).click();
 
-    await expect(page.getByText("Need permission to run cleanup command")).toBeHidden();
+    await expect(page.getByText("执行命令：touch /orbit-e2e-approval/ok")).toBeHidden();
     await expect(page.getByText("approval=accept", { exact: true })).toBeVisible();
   });
 
@@ -93,6 +93,27 @@ test.describe("Orbit Desktop E2E", () => {
     await daemon.emit("provider:config_refreshed", {
       ccswitchDetected: true,
       providers: [
+        {
+          id: "mock",
+          name: "Mock Provider",
+          source: "custom",
+          agentType: "codex",
+          baseUrl: daemon.mockBaseUrl,
+          credentialRef: null,
+          hasCredential: false,
+          defaultModel: "mock-model",
+          models: [
+            {
+              id: "mock-model",
+              displayName: "Mock Model",
+              reasoningLevels: ["low", "medium", "high"],
+            },
+          ],
+          configVersion: "mock-v1",
+          enabled: true,
+          updatedAt: now,
+          apiFormat: "openai-responses",
+        },
         {
           id: "ccswitch:openrouter",
           name: "OpenRouter",
@@ -126,7 +147,7 @@ test.describe("Orbit Desktop E2E", () => {
 
     // Default provider shown in sidebar status card.
     const sidebar = page.locator("aside").first();
-    await expect(sidebar.getByText("默认环境")).toBeVisible();
+    await expect(sidebar.getByText("Mock Provider")).toBeVisible();
 
     // Switch default provider directly from composer dropdown without restart.
     await page.getByTitle(/切换供应商/).click();
@@ -146,9 +167,9 @@ test.describe("Orbit Desktop E2E", () => {
     await expect(page.getByText("未检测到 CC Switch")).toBeVisible();
     await expect(page.getByRole("button", { name: "打开 CC Switch" })).toBeVisible();
 
-    // Engine tab verifies the configured Codex CLI (the E2E mock binary).
-    await page.getByRole("tab", { name: /引擎与路径/ }).click();
-    await expect(page.getByText(/codex-cli 0\.175\.0-mock/)).toBeVisible();
+    // Kernel tab reports the built-in kernel capability.
+    await page.getByRole("tab", { name: /内核设置/ }).click();
+    await expect(page.getByText("独立 Agent 内核（Orbit）")).toBeVisible();
   });
 
   test("右侧辅助面板：结构化代码 Diff 与 Runtime 状态", async ({ page, daemon }) => {
@@ -186,7 +207,7 @@ test.describe("Orbit Desktop E2E", () => {
     await page.goto("/");
 
     // Run one turn so a runtime exists for the Runtime tab.
-    await page.getByPlaceholder(/输入任务指令|和 Codex 一起工作/).fill("[REPLY]ok");
+    await page.getByPlaceholder(/输入任务指令|和 Orbit 一起工作/).fill("[REPLY]ok");
     await page.getByRole("button", { name: "发送" }).click();
     await expect(page.getByText("ok", { exact: true })).toBeVisible();
 
@@ -202,7 +223,7 @@ test.describe("Orbit Desktop E2E", () => {
 
     // Switch to Runtime tab
     await page.getByRole("tab", { name: /Runtime/ }).click();
-    await expect(page.getByText(/PID: \d+/)).toBeVisible();
+    await expect(page.getByText("内置运行时")).toBeVisible();
     await expect(page.getByText("运行中任务: 0")).toBeVisible();
   });
 

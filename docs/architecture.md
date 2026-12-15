@@ -7,9 +7,10 @@
 | 技术栈 | Electron 45 + TypeScript 后端 + React 19 + SQLite（`node:sqlite`） |
 | 关联文档 | `docs/superpowers/plans/prd.md`、`docs/superpowers/plans/independent-kernel-plan.md` |
 
-> **2026-12-13 更新**：Rust daemon、Cargo workspace 与 Tauri 宿主已移除。桌面启动、
-> 浏览器开发、测试和安装包全部使用仓库内的 TypeScript 后端和 Node mock Codex。
-> 历史迁移计划保留在 `docs/superpowers/plans/`，不再描述当前生效的步骤。
+> **2026-12-15 更新**：已移除旧 Codex app-server 引擎兼容层，所有会话统一由内置
+> 独立 Agent 内核执行，不依赖外部 CLI。桌面启动、浏览器开发、测试和安装包全部使用
+> 仓库内的 TypeScript 后端与 `testkit/mock-llm-server.ts`。历史计划保留在
+> `docs/superpowers/plans/`。
 
 ---
 
@@ -31,14 +32,13 @@ flowchart TB
         Entry["entry.ts"]
         Http["transport.ts：POST /rpc · GET /events"]
         Dispatch["commands.ts：统一命令分发"]
-        Agent["agent-service.ts：引擎路由 · 轮次编排"]
-        Codex["codex/：Codex app-server 适配器"]
+        Agent["agent-service.ts：轮次编排 · 分支 · 审批"]
         Kernel["kernel/：独立 Agent 内核 · 多协议 · 工具/沙箱 · 压缩/Fork"]
         Store["storage/：SQLite · 锁 · 凭据"]
         Providers["providers/"]
         Workspace["workspace/：Git · 文件 · 搜索"]
         Static["static/：预览服务"]
-        Bot["bot/：SessionToolService · HTTP MCP 适配 · 回执"]
+        Bot["bot/：SessionToolService · 回执"]
     end
     UI --> Client
     Client -->|"Electron preload IPC"| Preload
@@ -54,9 +54,7 @@ flowchart TB
     Dispatch --> Workspace
     Dispatch --> Static
     Dispatch --> Bot
-    Agent --> Codex
     Agent --> Kernel
-    Codex -->|"stdio JSON-RPC"| CodexProcess["codex app-server（旧引擎）"]
     Kernel -->|"HTTPS SSE（Responses / Chat / Anthropic）"| LLM["OpenAI / Anthropic / DeepSeek / Kimi / 本地网关"]
 ```
 
@@ -66,16 +64,13 @@ flowchart TB
    原生对话框、文件打开、剪贴板路径由 Electron preload 提供。
 2. **进程边界清晰**：主进程只持有连接、令牌与窗口生命周期；TypeScript 后端作为独立进程
    运行，崩溃与重启不阻塞窗口，数据目录锁保证同一时刻只有一个写者。
-3. **供应商隔离与双引擎**：会话通过 `sessions.engine` 归属引擎，旧行回填 `codex`。
-   Codex 引擎每个供应商配置快照对应独立 `codex app-server` 子进程；独立内核（`orbit`）
-   的 runtime 为进程内逻辑 Runtime（`processId: null`），仍按
-   `(engine, providerId, configVersion)` 隔离配置快照。新会话默认引擎由设置
-   `defaultEngine` 决定，只影响新建会话；修改配置不会打断进行中的轮次。
+3. **供应商隔离**：内核 runtime 为进程内逻辑 Runtime（`processId: null`），按
+   `(providerId, configVersion)` 隔离配置快照；配置变更生成新 runtime，不打断正在执行的
+   轮次。独立内核必须选择已配置 API 的供应商，不提供 CLI 默认环境。
 4. **同协议双模式**：Electron 桌面通过 main 持有的 loopback 连接，浏览器开发与 E2E 直接
    连接同一后端协议；发布版不暴露测试路由。
-5. **无 Rust 构建**：所有生产、开发、测试和打包步骤只需要 Node/pnpm、Electron、Swift
-   （仅 macOS 原生 helper）和系统 Git；只有旧 Codex 引擎会话需要 Codex CLI，独立内核
-   零外部 CLI 依赖。
+5. **零外部依赖**：所有生产、开发、测试和打包步骤只需要 Node/pnpm、Electron、Swift
+   （仅 macOS 原生 helper）和系统 Git，不依赖 Codex 或其他外部 CLI。
 
 ---
 
@@ -87,21 +82,19 @@ backend/                  # TypeScript 业务后端
 ├── transport.ts          # HTTP / WebSocket / 测试路由
 ├── commands.ts           # 全部 RPC 命令与参数校验
 ├── state.ts              # AppState、RuntimePool、内部事件总线
-├── events.ts             # 双引擎事件桥、24ms 流式合帧
-├── agent-service.ts      # 引擎路由、轮次编排、分支、审批
-├── codex/                # 旧引擎：app-server 适配、检测、诊断、模型目录
+├── events.ts             # 内核事件桥、24ms 流式合帧
+├── agent-service.ts      # 轮次编排、分支、审批
 ├── kernel/               # 独立内核：接口、Provider、Loop、Transcript、工具/沙箱、压缩、Trace
 ├── providers/            # CC Switch 读取（Codex/Claude/OpenAI-compatible）、连接测试、监听
 ├── storage/              # SQLite、迁移、锁、凭据
 ├── workspace/            # Git、结构化 diff、文件动作、搜索
 ├── static/               # 静态预览服务与站点目录
-└── bot/                  # 微信 iLink、SessionToolService、Codex MCP 适配、任务回执
+└── bot/                  # 微信 iLink、SessionToolService、任务回执
 electron/                 # 主进程、preload、supervisor、测试控制
 src/                      # React 19 工作台
-e2e/                      # 浏览器端到端测试（真实后端 + mock Codex）
+e2e/                      # 浏览器端到端测试（真实后端 + mock LLM）
 e2e-desktop/              # Electron 端到端测试
-testkit/mock-codex.mjs    # 确定性 Codex app-server mock（旧引擎）
-testkit/mock-llm-server.ts # 可编程三协议 SSE mock（独立内核）
+testkit/mock-llm-server.ts # 可编程三协议 SSE mock
 native/macos/             # Keychain 与 flock helper（Swift）
 scripts/                  # 开发、构建、签名与验证脚本
 assets/icons/             # 应用与 DMG 图标
@@ -120,7 +113,7 @@ assets/icons/             # 应用与 DMG 图标
 3. 后端强制随机端口、空 Origin 白名单、关闭 `/test/*`，并获取数据目录 `flock`。
 4. 后端在 stdout 打印 `{"type":"ready","version":1,"url":...}`；main 校验 loopback 后
    建立共享 HTTP/WebSocket 连接。
-5. 父进程关闭 stdin、SIGTERM/SIGINT 或子进程崩溃都会释放锁并清理 Codex、Bot、静态服务。
+5. 父进程关闭 stdin、SIGTERM/SIGINT 或子进程崩溃都会释放锁并清理内核运行、Bot、静态服务。
    意外退出后 supervisor 自动重启一次；再次退出等待用户显式重试。
 
 ### 独立模式
@@ -174,17 +167,17 @@ assets/icons/             # 应用与 DMG 图标
 ### 协议与认证
 
 - Provider 显式配置 `apiFormat`：`openai-responses`（旧记录默认）、`openai-chat`、`anthropic`；
-  与 `engine` 独立。`authMode` 区分 `bearer` 与 `x-api-key`（Anthropic 默认 `x-api-key`）。
-- CC Switch 读取 `codex`、`claude` 与 OpenAI-compatible 配置；Codex TOML `wire_api = "chat"`
-  映射为 `openai-chat`；Claude `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` 按配置映射认证方式。
+  独立于供应商配置。`authMode` 区分 `bearer` 与 `x-api-key`（Anthropic 默认 `x-api-key`）。
+- CC Switch 读取 `codex`、`claude` 与 OpenAI-compatible 供应商配置（`codex` 为 CC Switch
+  的 Responses 配置段名）；`wire_api = "chat"` 映射为 `openai-chat`；Claude
+  `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` 按配置映射认证方式。
 - 会话中途切换协议（如 GPT → Claude → DeepSeek）时，`switchApi` 把当前 transcript 归档为
   旧 generation 并转换为目标协议原生格式，丢弃不可迁移的加密推理块。
 - 请求实现基于 Node 原生 HTTP(S)，不依赖 LLM SDK；Anthropic 的 SSE 状态机、thinking
   signature 保真、cache_control 4 断点、tool_result 合并与原生物化图片均在 TS 中实现。
 - `provider_test` 使用协议专属最小探测（先 `GET /models`，不支持时回退最小 completion）；
   `provider_list_models` 合并已配置目录与远端模型；`session_suggest_next_step` 使用无工具
-  单次调用。`codex_detect` 仅反映旧 Codex CLI 状态，独立内核能力由 `kernel_capabilities`
-  查询。
+  单次调用。平台沙箱与工具能力由 `kernel_capabilities` 查询。
 
 ### 会话存储与生命周期
 
@@ -214,14 +207,11 @@ traces/<sessionId>/              # 隔离于模型工作区的原始请求/响�
   临时目录 + manifest，随后 DB 插入会话/历史并提交 operation journal；启动时对账孤儿
   目录与 pending 操作。旧 generation 缺失或校验失败时明确报错，不近似截断。Fork 不复制
   凭据、运行中任务或审批许可。
-- 旧 Codex 会话继续由 Codex 引擎处理；`session_migrate_to_kernel` 显式创建独立内核副本，
-  仅从 `message_cache` 导入用户/助手文本与工具摘要（有损迁移，不伪造 call_id/推理/开发者
-  上下文），并在 `meta.migrated_from` 记录来源。
+- 历史 `sessions.engine` 列在旧数据库中保留但不再参与路由；所有会话统一由内置内核执行。
 
 ### 安全与工具执行
 
-- 首期新引擎只启用 macOS（`kernel_capabilities` 在其他平台报告不可用原因，Windows/Linux
-  继续使用 Codex）。
+- 首期内核只启用 macOS（`kernel_capabilities` 在其他平台报告不可用原因）。
 - `workspace-write` / `read-only` 使用 macOS seatbelt (`sandbox-exec`) 做 OS 级隔离：
   `workspace-write` 仅允许可写根目录与 `/tmp`，默认禁止网络；`read-only` 禁止写入；
   Orbit 数据目录被拒绝写入（若 Bot 工作区位于数据目录内则单独重新放行）。沙箱不可用时
@@ -240,8 +230,8 @@ traces/<sessionId>/              # 隔离于模型工作区的原始请求/响�
 
 ### 工具执行差异
 
-- 首期只有单一 `bash` 工具（及 `orbit_*` 协同工具），没有 Codex 的 `fileChange` 结构化
-  卡片与多 agent / web search 工具；Diff 面板继续基于 Git 工作区状态驱动。
+- 首期内置工具为单一 `bash` 工具（及 `orbit_*` 协同工具），不提供独立 `fileChange`
+  结构化卡片与多 agent / web search 工具；Diff 面板继续基于 Git 工作区状态驱动。
 - 模型标题更新暂不发出；`session_title_updated` 类型保持兼容，标题使用 DB 自动生成。
 
 ---
@@ -250,7 +240,7 @@ traces/<sessionId>/              # 隔离于模型工作区的原始请求/响�
 
 - 默认数据库：macOS `~/Library/Application Support/Orbit/orbit.db`（WAL）。
 - 迁移 1–5 与旧 Rust 版本逐字等价；迁移 6–8 增加 Bot 归属/访问/路由；迁移 9 新增
-  `sessions.engine`（旧行回填 `codex`）与 `session_operations` 操作日志表。
+  `session_operations` 操作日志表并保留旧 `sessions.engine` 列以兼容既有数据库。
 - 供应商扩展字段（`apiFormat`、`authMode`、`headers`、`requestExtra`、`models`）存入既有
   `providers.extra_json`，不破坏旧表结构。
 - 独立内核数据：`sessions/<id>/`、`traces/<id>/`，文件 0600、目录 0700。
@@ -264,24 +254,22 @@ traces/<sessionId>/              # 隔离于模型工作区的原始请求/响�
 
 ## 6. 主要业务流
 
-- **会话与历史**：会话创建（记录 `engine`，默认取 `settings.defaultEngine`）、标题回填、
-  归档/删除、历史分页、分支（`session_fork`）只在所选轮次处复制历史。Codex 保留原生
-  turn ID；Orbit 使用 taskId 边界与 generation 归档供再次分支。
-- **轮次编排**：`agent_send_turn` 按会话 engine 选择内核，解析供应商快照，复用或启动
-  runtime，创建/恢复会话，配置会话工具（Codex：HTTP MCP；Orbit：进程内 ToolRegistry），
-  写入 task 与用户消息，随后流式落库助手项、审批、token 用量与任务状态。
-- **审批**：Codex 服务端请求携带 `id + method` 并由适配器回写；Orbit 由 `ApprovalGate`
-  挂起 Promise，通过同一 `approval_respond` RPC 恢复，晚到审批安全忽略。断线可通过
-  `approval_list_pending` 恢复。
+- **会话与历史**：会话创建、标题回填、归档/删除、历史分页、分支（`session_fork`）只在
+  所选轮次处复制历史；内核使用 taskId 边界与 generation 归档供再次分支。
+- **轮次编排**：`agent_send_turn` 解析供应商快照，复用或启动 runtime，创建/恢复会话，
+  配置进程内 ToolRegistry，写入 task 与用户消息，随后流式落库助手项、审批、token 用量
+  与任务状态。
+- **审批**：`ApprovalGate` 挂起 Promise，通过 `agent_respond_approval` RPC 恢复，晚到审批
+  安全忽略。断线可通过 `approval_list_pending` 恢复。
 - **Provider**：CC Switch 只读读取 `~/.cc-switch/cc-switch.db` 或 `config.json`，支持
-  Codex / Claude / OpenAI-compatible 与协议映射；配置版本由 base URL、模型、Key、模型
-  窗口元数据与协议/认证方式哈希得出，用于 runtime 隔离。
+  Codex / Claude / OpenAI-compatible 供应商配置与协议映射；配置版本由 base URL、模型、
+  Key、模型窗口元数据与协议/认证方式哈希得出，用于 runtime 隔离。
 - **工作区**：Git status、HEAD 内容对比、结构化 hunk、路径解析、另存为、文件搜索、
-  `.codex/prompts` 与 skills 发现。
+  `.codex/prompts` 与 skills 发现（兼容既有自定义提示词目录）。
 - **静态预览**：内置 HTTP 服务支持目录索引、307 重定向、隐藏/穿越/symlink 拦截、
   端口回退、LAN 候选探测和站点发布/删除。
 - **Bot**：微信 iLink 扫码、长轮询、白名单、会话绑定、命令、审批桥接、队列、
-  MCP 会话工具（列表/创建/切换/删除/模型/派发/发消息/停止/审批）和任务结果回执。
+  内置会话工具（列表/创建/切换/删除/模型/派发/发消息/停止/审批）和任务结果回执。
 
 ---
 
@@ -290,9 +278,9 @@ traces/<sessionId>/              # 隔离于模型工作区的原始请求/响�
 | 层次 | 命令 | 范围 |
 |---|---|---|
 | 前端单元/组件 | `pnpm test` | stores、组件、IPC 客户端 |
-| 后端单元/集成 | `pnpm test:backend` | SQLite、迁移、锁、凭据、Codex mock、独立内核三协议/重试/沙箱/审批/压缩/Fork/传输代理、Git、静态服务、RPC/WS |
+| 后端单元/集成 | `pnpm test:backend` | SQLite、迁移、锁、凭据、内核三协议/重试/沙箱/审批/压缩/Fork/传输代理、Git、静态服务、RPC/WS |
 | Electron 单元 | `pnpm test:electron:unit` | supervisor、transport、native、URL 策略 |
-| 浏览器 E2E | `pnpm test:e2e` | 真实后端 + Node mock Codex + Vite |
+| 浏览器 E2E | `pnpm test:e2e` | 真实后端 + Node mock LLM + Vite |
 | 桌面 E2E | `pnpm test:e2e:electron` | 真实 Electron 主进程、sidecar、重启与崩溃 |
 
 `pnpm test:all` 覆盖上述全部层次。

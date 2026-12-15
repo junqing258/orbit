@@ -135,7 +135,7 @@ describe("ChatPane integration", () => {
     vi.spyOn(ipc, "workspaceList").mockResolvedValue([{ id: "general-workspace", name: "通用聊天", rootPath: "/tmp/general-chat", createdAt: 1, updatedAt: 1, lastOpenedAt: 1 }]);
     const sendSpy = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({ taskId: "general-task", runtimeId: "general-runtime", userMessage: { id: "general-message", sessionId: "general-session", taskId: "general-task", nativeItemId: null, seq: 1, role: "user", msgType: "text", content: { text: "你好" }, createdAt: 1 } });
     render(<ChatPane />);
-    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), { target: { value: "你好" } });
+    fireEvent.change(screen.getByPlaceholderText("和 Orbit 一起工作"), { target: { value: "你好" } });
     expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: null })));
@@ -149,7 +149,7 @@ describe("ChatPane integration", () => {
     let resolveSend!: (value: Awaited<ReturnType<typeof ipc.agentSendTurn>>) => void;
     const send = vi.spyOn(ipc, "agentSendTurn").mockReturnValue(new Promise(resolve => { resolveSend = resolve; }));
     render(<ChatPane />);
-    const input = screen.getByPlaceholderText("和 Codex 一起工作");
+    const input = screen.getByPlaceholderText("和 Orbit 一起工作");
     fireEvent.change(input, { target: { value: "直接在当前会话处理" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(input).toHaveValue("");
@@ -167,8 +167,8 @@ describe("ChatPane integration", () => {
     const query = "用内置工具获取，项目有几个会话";
     const send = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({ taskId: "tool-task", runtimeId: "runtime", userMessage: { id: "tool-user", sessionId: "sess-1", taskId: "tool-task", nativeItemId: null, seq: 1, role: "user", msgType: "text", content: { text: query }, createdAt: Date.now() } });
     render(<ChatPane />);
-    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), { target: { value: query } });
-    fireEvent.keyDown(screen.getByPlaceholderText("和 Codex 一起工作"), { key: "Enter" });
+    fireEvent.change(screen.getByPlaceholderText("和 Orbit 一起工作"), { target: { value: query } });
+    fireEvent.keyDown(screen.getByPlaceholderText("和 Orbit 一起工作"), { key: "Enter" });
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "sess-1", prompt: query })));
     expect(send).toHaveBeenCalledOnce();
     expect("agentControl" in ipc).toBe(false);
@@ -178,8 +178,8 @@ describe("ChatPane integration", () => {
     const send = vi.spyOn(ipc, "agentSendTurn").mockResolvedValue({ taskId: "new-model", runtimeId: "runtime", userMessage: { id: "model-user", sessionId: "sess-1", taskId: "new-model", nativeItemId: null, seq: 1, role: "user", msgType: "text", content: { text: "继续写代码" }, createdAt: Date.now() } });
     render(<ChatPane />);
     act(() => useSessionStore.setState(state => ({ sessionsByWorkspace: { ...state.sessionsByWorkspace, "ws-1": state.sessionsByWorkspace["ws-1"].map(s => ({ ...s, model: "gpt-5.4" })) } })));
-    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), { target: { value: "继续写代码" } });
-    fireEvent.keyDown(screen.getByPlaceholderText("和 Codex 一起工作"), { key: "Enter" });
+    fireEvent.change(screen.getByPlaceholderText("和 Orbit 一起工作"), { target: { value: "继续写代码" } });
+    fireEvent.keyDown(screen.getByPlaceholderText("和 Orbit 一起工作"), { key: "Enter" });
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ model: "gpt-5.4", prompt: "继续写代码" })));
   });
 
@@ -188,7 +188,7 @@ describe("ChatPane integration", () => {
     const interrupt = vi.spyOn(ipc, "agentInterruptTurn").mockResolvedValue({ outcome: "requested", taskId: "running" });
     useSessionStore.getState().updateSessionStatus("sess-1", "running");
     render(<ChatPane />);
-    const input = screen.getByPlaceholderText("和 Codex 一起工作");
+    const input = screen.getByPlaceholderText("和 Orbit 一起工作");
     fireEvent.change(input, { target: { value: "停止当前任务" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(interrupt).toHaveBeenCalledWith("sess-1"));
@@ -215,7 +215,7 @@ describe("ChatPane integration", () => {
     });
 
     render(<ChatPane />);
-    const textarea = screen.getByPlaceholderText(/和 Codex 一起工作/i);
+    const textarea = screen.getByPlaceholderText(/和 Orbit 一起工作/i);
 
     fireEvent.change(textarea, { target: { value: "你好世界" } });
 
@@ -258,7 +258,7 @@ describe("ChatPane integration", () => {
     const { container } = render(<ChatPane />);
 
     const approvalRegion = screen.getByRole("region", { name: "权限审批请求" });
-    const textarea = screen.getByPlaceholderText("和 Codex 一起工作");
+    const textarea = screen.getByPlaceholderText("和 Orbit 一起工作");
     const scroller = container.querySelector("main .overflow-y-auto");
     expect(scroller).not.toBeNull();
     expect(scroller!.contains(approvalRegion)).toBe(false);
@@ -369,10 +369,10 @@ describe("ChatPane integration", () => {
     const send = vi.spyOn(ipc, "agentSendTurn").mockReturnValue(
       new Promise(() => {}),
     );
-    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), {
+    fireEvent.change(screen.getByPlaceholderText("和 Orbit 一起工作"), {
       target: { value: "继续" },
     });
-    fireEvent.keyDown(screen.getByPlaceholderText("和 Codex 一起工作"), {
+    fireEvent.keyDown(screen.getByPlaceholderText("和 Orbit 一起工作"), {
       key: "Enter",
     });
     await waitFor(() => expect(send).toHaveBeenCalled());
@@ -384,7 +384,6 @@ describe("ChatPane integration", () => {
 
   it("switches provider, model, and reasoning effort via unified split picker", async () => {
     vi.spyOn(ipc, "providerSetDefault").mockResolvedValue({
-      codexPath: null,
       defaultProviderId: "ccswitch:p2",
       defaultModel: "gpt-5.3-codex",
       defaultReasoningEffort: "medium",
@@ -480,7 +479,7 @@ describe("ChatPane integration", () => {
     expect(chipBar).not.toHaveTextContent("shot.png");
 
     // Send prompt + remaining attachment
-    fireEvent.change(screen.getByPlaceholderText("和 Codex 一起工作"), {
+    fireEvent.change(screen.getByPlaceholderText("和 Orbit 一起工作"), {
       target: { value: "检查这个文件" },
     });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
@@ -503,7 +502,7 @@ describe("ChatPane integration", () => {
     const send = vi.spyOn(ipc, "agentSendTurn");
     useSessionStore.getState().updateSessionStatus("sess-1", "running");
     render(<ChatPane />);
-    const input = screen.getByPlaceholderText("和 Codex 一起工作");
+    const input = screen.getByPlaceholderText("和 Orbit 一起工作");
     fireEvent.change(input, { target: { value: "继续检查测试" } });
     fireEvent.click(screen.getByRole("button", { name: "加入队列" }));
     expect(send).not.toHaveBeenCalled();
@@ -530,7 +529,7 @@ describe("ChatPane integration", () => {
     );
 
     render(<ChatPane />);
-    const input = screen.getByPlaceholderText("和 Codex 一起工作");
+    const input = screen.getByPlaceholderText("和 Orbit 一起工作");
     fireEvent.change(input, { target: { value: "先显示用户提问" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
 
@@ -712,7 +711,7 @@ describe("ChatPane integration", () => {
     });
 
     render(<ChatPane />);
-    const textarea = screen.getByPlaceholderText("和 Codex 一起工作");
+    const textarea = screen.getByPlaceholderText("和 Orbit 一起工作");
 
     // 1. Typing `/` opens Slash command menu and `/diff` opens the right diff panel
     fireEvent.change(textarea, {
@@ -805,7 +804,7 @@ describe("ChatPane integration", () => {
     });
 
     render(<ChatPane />);
-    const textarea = screen.getByPlaceholderText("和 Codex 一起工作");
+    const textarea = screen.getByPlaceholderText("和 Orbit 一起工作");
 
     // Type `@` after text to trigger file search
     fireEvent.change(textarea, {
@@ -870,7 +869,7 @@ describe("ChatPane integration", () => {
     ]);
 
     render(<ChatPane />);
-    const textarea = screen.getByPlaceholderText("和 Codex 一起工作");
+    const textarea = screen.getByPlaceholderText("和 Orbit 一起工作");
 
     fireEvent.change(textarea, { target: { value: "/diff", selectionStart: 5 } });
     expect(
@@ -893,7 +892,6 @@ describe("ChatPane integration", () => {
 
   it("warns about performance degradation when switching models mid-session and supports restoring or starting a new session", async () => {
     vi.spyOn(ipc, "providerSetDefault").mockResolvedValue({
-      codexPath: null,
       defaultProviderId: "ccswitch:p1",
       defaultModel: "gpt-5.3-codex",
       defaultReasoningEffort: "medium",
@@ -964,7 +962,7 @@ describe("ChatPane integration", () => {
     ).not.toBeInTheDocument();
 
     // Switching model via `/model gpt-5.4` also shows the warning
-    const textarea = screen.getByPlaceholderText("和 Codex 一起工作");
+    const textarea = screen.getByPlaceholderText("和 Orbit 一起工作");
     fireEvent.change(textarea, {
       target: { value: "/model gpt-5.4", selectionStart: 14 },
     });

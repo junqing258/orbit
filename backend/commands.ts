@@ -5,12 +5,10 @@ import { spawn } from "node:child_process";
 import type {
   AppSettings,
   BotChannelUpdateInput,
-  EngineKind,
   Provider,
   ProviderFormat,
   ProviderModel,
   ProviderTestResult,
-  RuntimeSpawnSpec,
   SendTurnInput,
   TurnAttachment,
 } from "./types";
@@ -24,13 +22,12 @@ import {
   respondApproval,
   sendTurn,
 } from "./agent-service";
-import { detectCodexBinary } from "./codex/detect";
-import { kernelCapabilities, checkMacSandbox } from "./kernel/tools/bash";
+import { kernelCapabilities } from "./kernel/tools/bash";
 import { listRemoteModels, mergeModelCatalog } from "./kernel/catalog";
 import { getProvider, isProviderFormat } from "./kernel/providers";
 import { oneShotCompletion } from "./kernel/oneshot";
 import { contextWindowFor } from "./kernel/pricing";
-import type { KernelConfig, TranscriptItem } from "./kernel/types";
+import type { KernelConfig } from "./kernel/types";
 import {
   errorMessage,
   isPlainObject,
@@ -54,7 +51,6 @@ import { discoverCustomSlashCommands, searchWorkspaceFilesInRoot } from "./works
 import { testProviderConnection } from "./providers/test-conn";
 import {
   loadCcswitchCodexProviders,
-  loadDefaultEnvCodexModels,
   type CcSwitchLoadResult,
 } from "./providers/ccswitch";
 import { toServerConfig } from "./static/manager";
@@ -137,7 +133,6 @@ function parseSettings(args: Record<string, unknown>): AppSettings {
   const defaults = defaultAppSettings();
   const staticRaw = isPlainObject(raw.staticServer) ? raw.staticServer : {};
   return {
-    codexPath: typeof raw.codexPath === "string" ? raw.codexPath : null,
     defaultProviderId:
       typeof raw.defaultProviderId === "string" ? raw.defaultProviderId : null,
     defaultModel:
@@ -179,10 +174,6 @@ function parseSettings(args: Record<string, unknown>): AppSettings {
           ? staticRaw.autoInjectPrompt
           : defaults.staticServer.autoInjectPrompt,
     },
-    defaultEngine:
-      raw.defaultEngine === "orbit" || raw.defaultEngine === "codex"
-        ? raw.defaultEngine
-        : defaults.defaultEngine,
     kernel: (() => {
       const kernelRaw = isPlainObject(raw.kernel) ? raw.kernel : {};
       const defaultKernel = defaults.kernel ?? {};
@@ -291,54 +282,17 @@ function isOfficialOpenAiUrl(baseUrl: string): boolean {
   }
 }
 
-/** Legacy Codex CLI account models (default environment only; never used by the Orbit engine). */
-async function codexAccountModels(
-  state: AppState,
-  baseUrl: string | null,
-  apiKey: string | null,
-): Promise<ProviderModel[] | null> {
-  const settings = state.db.loadSettings();
-  const binary = await detectCodexBinary(settings.codexPath);
-  if (!binary.found || !binary.path) return null;
-  const kernel = state.resolveKernel("codex");
-  const runtimeId = `catalog-${Date.now()}`;
-  const spec: RuntimeSpawnSpec = {
-    runtimeId,
-    agentType: "codex",
-    providerId: "catalog",
-    configVersion: "catalog",
-    executablePath: binary.path,
-    baseUrl,
-    apiKey,
-    envOverrides: {},
-    models: [],
-  };
-  try {
-    await kernel.start(spec);
-  } catch {
-    return null;
-  }
-  let models: ProviderModel[];
-  try {
-    models = await kernel.listModels(runtimeId);
-  } catch {
-    models = [];
-  }
-  await kernel.stop(runtimeId).catch(() => undefined);
-  return models.length > 0 ? models : null;
-}
-
 async function providerListModels(
   state: AppState,
   providerId: string | null,
 ): Promise<ProviderModel[]> {
-  const trimmed = providerId?.trim();
-  if (!trimmed || trimmed === "default") {
-    const accountModels = await codexAccountModels(state, null, null);
-    return accountModels ?? loadDefaultEnvCodexModels();
+  let target = providerId?.trim() || null;
+  if (!target || target === "default") {
+    target = state.effectiveDefaultProviderId();
   }
-  const resolved = state.resolveProviderWithSecret(trimmed);
-  if (!resolved) return loadDefaultEnvCodexModels();
+  if (!target) return [];
+  const resolved = state.resolveProviderWithSecret(target);
+  if (!resolved) return [];
   const { provider, apiKey } = resolved;
   const format: ProviderFormat = isProviderFormat(provider.apiFormat)
     ? provider.apiFormat
@@ -352,12 +306,7 @@ async function providerListModels(
     defaultModel: provider.defaultModel,
     models: provider.models,
   });
-  const merged = mergeModelCatalog(
-    provider.models ?? [],
-    remote,
-    provider.defaultModel,
-  );
-  return merged;
+  return mergeModelCatalog(provider.models ?? [], remote, provider.defaultModel);
 }
 
 function parseNextStep(body: unknown): string | null {
@@ -427,10 +376,9 @@ async function suggestNextStep(
   const session = state.db.getSession(sessionId);
   if (!session) throw new Error("未找到会话");
   if (session.isArchived || session.status !== "idle") return null;
-  const engine: EngineKind = session.engine ?? "codex";
-  const providerId = session.providerId ?? "default";
-  if (engine === "orbit" && providerId === "default") return null;
-  const provider = state.resolveRuntimeProvider(providerId, engine);
+  const providerId = session.providerId ?? state.effectiveDefaultProviderId();
+  if (!providerId || providerId === "default") return null;
+  const provider = state.resolveRuntimeProvider(providerId);
   if (!provider.baseUrl) return null;
   const model =
     session.model?.trim() ||
@@ -672,24 +620,8 @@ export async function dispatch(
           settings.defaultReasoningEffort;
         const title =
           optionalString(args, "title")?.trim() || "新会话";
-        const requestedEngine = optionalString(args, "engine");
-        if (requestedEngine && requestedEngine !== "codex" && requestedEngine !== "orbit") {
-          throw invalid("engine 必须是 codex 或 orbit");
-        }
-        const engine: EngineKind =
-          (requestedEngine as EngineKind | null) ??
-          settings.defaultEngine ??
-          "codex";
-        if (engine === "orbit") {
-          const sandbox = checkMacSandbox();
-          if (!sandbox.available) {
-            throw new Error(
-              sandbox.reason ?? "当前平台暂不支持独立内核的沙箱执行，请继续使用 Codex 引擎",
-            );
-          }
-        }
         if (workspaceId === "__bot__") {
-          return { ok: true, data: state.db.createBotSession(title, chosenProvider && chosenProvider !== "default" ? chosenProvider : null, chosenModel, chosenEffort, engine) };
+          return { ok: true, data: state.db.createBotSession(title, chosenProvider && chosenProvider !== "default" ? chosenProvider : null, chosenModel, chosenEffort) };
         }
         return {
           ok: true,
@@ -700,7 +632,6 @@ export async function dispatch(
             chosenProvider && chosenProvider !== "default" ? chosenProvider : null,
             chosenModel,
             chosenEffort,
-            engine,
           ),
         };
       }
@@ -710,135 +641,6 @@ export async function dispatch(
         return {
           ok: true,
           data: await forkSession(state, sessionId, messageId),
-        };
-      }
-      case "session_migrate_to_kernel": {
-        const sessionId = requiredString(args, "sessionId");
-        const source = state.db.getSession(sessionId);
-        if (!source) throw new Error("未找到会话");
-        if ((source.engine ?? "codex") === "orbit") {
-          throw new Error("该会话已使用独立内核");
-        }
-        if (!source.workspaceId) throw new Error("Bot 会话暂不支持迁移到独立内核");
-        const workspace = requireWorkspace(state, source.workspaceId);
-        const targetProviderId =
-          optionalString(args, "providerId") ??
-          source.providerId ??
-          state.effectiveDefaultProviderId();
-        if (!targetProviderId || targetProviderId === "default") {
-          throw new Error("迁移到独立内核需要先选择已配置 API 的供应商");
-        }
-        const provider = state.resolveRuntimeProvider(targetProviderId, "orbit");
-        if (!provider.baseUrl) {
-          throw new Error("迁移到独立内核需要已配置 API 的供应商（Base URL 与凭据）");
-        }
-        const model =
-          optionalString(args, "model") ??
-          source.model ??
-          provider.defaultModel ??
-          state.db.loadSettings().defaultModel;
-        const format: ProviderFormat = provider.apiFormat ?? "openai-responses";
-        const messages = state.db.listMessages(source.id, null, 100000);
-        const responsesItems: TranscriptItem[] = [];
-        const turnIds = new Set<string>();
-        for (const message of messages) {
-          if (message.taskId) turnIds.add(message.taskId);
-          const content = (message.content ?? {}) as Record<string, unknown>;
-          if (message.role === "user") {
-            const text =
-              typeof content.orbitDisplayText === "string"
-                ? content.orbitDisplayText
-                : typeof content.text === "string"
-                  ? content.text
-                  : "";
-            if (text.trim()) {
-              responsesItems.push({
-                type: "message",
-                role: "user",
-                content: [{ type: "input_text", text }],
-              });
-            }
-          } else if (message.msgType === "text" || message.msgType === "agentMessage") {
-            const text =
-              typeof content.text === "string"
-                ? content.text
-                : typeof content.content === "string"
-                  ? content.content
-                  : "";
-            if (text.trim()) {
-              responsesItems.push({
-                type: "message",
-                role: "assistant",
-                content: [{ type: "output_text", text }],
-              });
-            }
-          } else if (message.msgType === "commandExecution" || message.msgType === "command") {
-            const command = typeof content.command === "string" ? content.command : "";
-            const output = takeChars(
-              String(content.aggregatedOutput ?? content.text ?? ""),
-              2000,
-            );
-            const summary = `[迁移的工具调用摘要] 命令：${command}
-输出：${output}`;
-            responsesItems.push({
-              type: "message",
-              role: "assistant",
-              content: [{ type: "output_text", text: summary }],
-            });
-          } else if (message.msgType === "mcpToolCall" || message.msgType === "dynamicToolCall") {
-            const tool = String(content.tool ?? content.toolName ?? "");
-            const result = takeChars(
-              typeof content.result === "string"
-                ? content.result
-                : JSON.stringify(content.result ?? content.error ?? ""),
-              2000,
-            );
-            responsesItems.push({
-              type: "message",
-              role: "assistant",
-              content: [
-                {
-                  type: "output_text",
-                  text: `[迁移的工具调用摘要] 工具：${tool}
-结果：${result}`,
-                },
-              ],
-            });
-          }
-        }
-        const migrated = state.db.createSession(
-          workspace.id,
-          `${source.title} · 迁移`,
-          "codex",
-          targetProviderId,
-          model,
-          source.reasoningEffort,
-          "orbit",
-        );
-        try {
-          state.orbitAdapter.writeMigratedTranscript(
-            migrated.id,
-            format,
-            responsesItems,
-            { sessionId: source.id, turnIds: [...turnIds] },
-          );
-          state.db.updateSessionNativeId(migrated.id, migrated.id);
-        } catch (error) {
-          try {
-            state.db.deleteSession(migrated.id);
-          } catch {
-            // Best effort cleanup.
-          }
-          throw error;
-        }
-        return {
-          ok: true,
-          data: {
-            session: state.db.getSession(migrated.id) ?? migrated,
-            lossy: true,
-            message:
-              "已创建独立内核迁移副本（有损迁移：仅导入用户/助手文本和工具摘要，不保留原始工具调用 ID、推理或开发者上下文）",
-          },
         };
       }
       case "session_rename": {
@@ -1005,21 +807,14 @@ export async function dispatch(
         return { ok: true, data: listPendingApprovals(state) };
       case "runtime_list":
         return { ok: true, data: state.runtimePool.list() };
-      case "request_route_list": {
-        const sessionId = optionalString(args, "sessionId");
-        const session = sessionId ? state.db.getSession(sessionId) : null;
-        void session;
-        const routes = [
-          ...state.resolveKernel("codex").requestDiagnostics(sessionId),
-          ...state.resolveKernel("orbit").requestDiagnostics(sessionId),
-        ];
-        routes.sort((a, b) => b.startedAt - a.startedAt);
-        return { ok: true, data: routes.slice(0, 20) };
-      }
+      case "request_route_list":
+        return {
+          ok: true,
+          data: state.kernel.requestDiagnostics(optionalString(args, "sessionId")),
+        };
       case "runtime_stop": {
         const runtimeId = requiredString(args, "runtimeId");
-        const engine = state.runtimeEngineFor(runtimeId);
-        await state.resolveKernel(engine).stop(runtimeId);
+        await state.kernel.stop(runtimeId);
         state.unregisterRuntime(runtimeId);
         for (const [sessionId, id] of state.sessionRuntimeMap) {
           if (id === runtimeId) state.sessionRuntimeMap.delete(sessionId);
@@ -1082,12 +877,6 @@ export async function dispatch(
           state.emit("static_server:status_changed", status);
         }
         return { ok: true, data: settings };
-      }
-      case "codex_detect": {
-        const customPath = optionalString(args, "customPath");
-        const effective =
-          customPath ?? state.db.loadSettings().codexPath;
-        return { ok: true, data: await detectCodexBinary(effective) };
       }
 
       /* ---- static preview ---- */
@@ -1225,7 +1014,6 @@ export const commandInternals = {
   isOfficialOpenAiUrl,
   suggestNextStep,
   providerListModels,
-  codexAccountModels,
   fileAction,
 };
 

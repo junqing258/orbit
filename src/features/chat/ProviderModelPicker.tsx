@@ -95,7 +95,7 @@ export function ProviderModelPicker({
   const isProviderUnavailable = Boolean(defaultProviderId && !activeProvider);
   const providerLabel =
     activeProvider?.name ??
-    (defaultProviderId ? "供应商不可用" : "默认环境供应商");
+    (defaultProviderId ? "供应商不可用" : "未选择供应商");
 
   const activeProviderModels = useMemo(
     () =>
@@ -129,7 +129,8 @@ export function ProviderModelPicker({
     }> = [];
 
     const addBucket = (providerId: string | null, provider?: Provider) => {
-      const providerName = provider?.name ?? "默认环境供应商";
+      if (!providerId || !provider) return;
+      const providerName = provider.name;
       const list = resolveModelsForProvider(
         providerId,
         providers,
@@ -150,7 +151,6 @@ export function ProviderModelPicker({
       }
     };
 
-    addBucket(null, undefined);
     for (const p of providers) {
       addBucket(p.id, p);
     }
@@ -262,24 +262,6 @@ export function ProviderModelPicker({
             aria-orientation="vertical"
             className="flex w-[46px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-hairline px-1 py-1.5"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!defaultProviderId}
-              aria-label="默认环境供应商"
-              title="默认环境供应商"
-              onClick={() => {
-                setSearch("");
-                void onSelectProvider(null);
-              }}
-              className={cn(
-                "relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-soft-cloud focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-                !defaultProviderId && "bg-soft-cloud ring-1 ring-hairline",
-              )}
-            >
-              <ProviderGlyph size="md" />
-            </button>
-
             {providers.map((p) => {
               const selected = p.id === defaultProviderId;
               return (
@@ -382,22 +364,13 @@ export function ProviderModelPicker({
                   <span className="truncate text-[11px] font-medium text-steel">
                     {providerLabel}
                   </span>
-                  {activeProvider ? (
+                  {activeProvider && (
                     <Badge
                       variant="code"
                       className="shrink-0 px-1.5 py-0 text-[9.5px]"
                     >
                       {activeProvider.source === "ccswitch" ? "CC" : "自定义"}
                     </Badge>
-                  ) : (
-                    !defaultProviderId && (
-                      <Badge
-                        variant="code"
-                        className="shrink-0 px-1.5 py-0 text-[9.5px]"
-                      >
-                        CLI
-                      </Badge>
-                    )
                   )}
                 </div>
 

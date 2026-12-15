@@ -2,7 +2,6 @@
  * Field names match the existing Rust serde `camelCase` JSON contract exactly. */
 
 export type AgentType = "codex" | "claude_code" | "gemini_cli" | "open_code";
-export type EngineKind = "codex" | "orbit";
 export type ProviderFormat = "openai-responses" | "openai-chat" | "anthropic";
 export type ProviderSource = "ccswitch" | "custom";
 export type RuntimeStatus =
@@ -68,8 +67,6 @@ export interface Session {
   ownerKind: "project" | "bot";
   nativeSessionId: string | null;
   agentType: AgentType;
-  /** Kernel that owns this session; legacy rows are "codex". */
-  engine?: EngineKind;
   providerId: string | null;
   model: string | null;
   reasoningEffort: string | null;
@@ -83,7 +80,6 @@ export interface Session {
 export interface RuntimeInfo {
   id: string;
   agentType: AgentType;
-  engine?: EngineKind;
   providerId: string;
   configVersion: string;
   processId: number | null;
@@ -158,7 +154,6 @@ export interface KernelSettings {
 }
 
 export interface AppSettings {
-  codexPath: string | null;
   defaultProviderId: string | null;
   defaultModel: string | null;
   defaultReasoningEffort: string;
@@ -166,8 +161,6 @@ export interface AppSettings {
   sandboxMode: string;
   theme: string;
   staticServer: StaticServerSettings;
-  /** Engine used for newly created sessions. Existing sessions keep their own engine. */
-  defaultEngine?: EngineKind;
   kernel?: KernelSettings;
 }
 
@@ -184,7 +177,6 @@ export function defaultStaticServerSettings(): StaticServerSettings {
 
 export function defaultAppSettings(): AppSettings {
   return {
-    codexPath: null,
     defaultProviderId: null,
     defaultModel: "gpt-5.3-codex",
     defaultReasoningEffort: "medium",
@@ -192,7 +184,6 @@ export function defaultAppSettings(): AppSettings {
     sandboxMode: "workspace-write",
     theme: "system",
     staticServer: defaultStaticServerSettings(),
-    defaultEngine: "codex",
     kernel: {
       autoCompact: false,
       compactThresholdTokens: null,
@@ -233,13 +224,6 @@ export interface TokenUsagePayload {
   outputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
-}
-
-export interface CodexBinaryInfo {
-  found: boolean;
-  path: string | null;
-  version: string | null;
-  message: string;
 }
 
 export interface RequestRouteDiagnostic {

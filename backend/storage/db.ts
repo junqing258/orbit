@@ -5,7 +5,6 @@ import path from "node:path";
 import {
   type AgentType,
   type AppSettings,
-  type EngineKind,
   type BotChannelRecord,
   type BotMessageLogRecord,
   type BotSessionBinding,
@@ -95,7 +94,6 @@ function mapSessionRow(row: SqlRow): Session {
     ownerKind: str(row.owner_kind) === "bot" ? "bot" : "project",
     nativeSessionId: optStr(row.native_session_id),
     agentType: agentTypeFromLossy(optStr(row.agent_type)),
-    engine: optStr(row.engine) === "orbit" ? "orbit" : "codex",
     providerId: optStr(row.provider_id),
     model: optStr(row.model),
     reasoningEffort: optStr(row.reasoning_effort),
@@ -159,7 +157,7 @@ const CHANNEL_COLUMNS =
 const BINDING_COLUMNS =
   "id, channel_id, peer_id, workspace_id, session_id, context_token, context_updated_at, last_reply_cache, updated_at";
 const SESSION_COLUMNS =
-  "id, workspace_id, owner_kind, native_session_id, agent_type, engine, provider_id, model, reasoning_effort, title, status, is_archived, created_at, updated_at";
+  "id, workspace_id, owner_kind, native_session_id, agent_type, provider_id, model, reasoning_effort, title, status, is_archived, created_at, updated_at";
 const MESSAGE_COLUMNS =
   "id, session_id, task_id, native_item_id, seq, role, msg_type, content_json, created_at";
 
@@ -358,8 +356,8 @@ export class OrbitDb {
 
   listSessions(workspaceId: string, includeArchived: boolean): Session[] {
     const sql = includeArchived
-      ? `SELECT ${SESSION_COLUMNS} FROM sessions WHERE workspace_id = ? ORDER BY updated_at DESC`
-      : `SELECT ${SESSION_COLUMNS} FROM sessions WHERE workspace_id = ? AND is_archived = 0 ORDER BY updated_at DESC`;
+      ? `SELECT ${SESSION_COLUMNS} FROM sessions WHERE workspace_id = ? ORDER BY updated_at DESC, rowid DESC`
+      : `SELECT ${SESSION_COLUMNS} FROM sessions WHERE workspace_id = ? AND is_archived = 0 ORDER BY updated_at DESC, rowid DESC`;
     const sessions = this.db
       .prepare(sql)
       .all(workspaceId)
@@ -383,46 +381,46 @@ export class OrbitDb {
   listBotSessions(includeArchived = false): Session[] {
     return this.db.prepare(`SELECT ${SESSION_COLUMNS} FROM sessions
       WHERE owner_kind = 'bot' ${includeArchived ? "" : "AND is_archived = 0"}
-      ORDER BY updated_at DESC`).all().map(mapSessionRow);
+      ORDER BY updated_at DESC, rowid DESC`).all().map(mapSessionRow);
   }
 
-  createBotSession(title: string, providerId: string | null, model: string | null, reasoningEffort: string | null, engine: EngineKind = "codex"): Session {
-    return this.transaction(() => this.insertBotSession(title, providerId, model, reasoningEffort, engine));
+  createBotSession(title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
+    return this.transaction(() => this.insertBotSession(title, providerId, model, reasoningEffort));
   }
 
-  private insertBotSession(title: string, providerId: string | null, model: string | null, reasoningEffort: string | null, engine: EngineKind = "codex"): Session {
+  private insertBotSession(title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
       const id = uuid();
       const timestamp = now();
       this.db.prepare(`INSERT INTO sessions
-        (id, owner_kind, workspace_id, agent_type, engine, provider_id, model, reasoning_effort, title, status, created_at, updated_at)
-        VALUES (?, 'bot', NULL, 'codex', ?, ?, ?, ?, ?, 'idle', ?, ?)`)
-        .run(id, engine, providerId, model, reasoningEffort, title, timestamp, timestamp);
+        (id, owner_kind, workspace_id, agent_type, provider_id, model, reasoning_effort, title, status, created_at, updated_at)
+        VALUES (?, 'bot', NULL, 'codex', ?, ?, ?, ?, 'idle', ?, ?)`)
+        .run(id, providerId, model, reasoningEffort, title, timestamp, timestamp);
       this.db.prepare("INSERT INTO session_title_sources(session_id, source) VALUES (?, ?)")
         .run(id, title === "新会话" ? "pending" : "manual");
       return this.getSession(id)!;
   }
 
   /** Upgrade a legacy peer on first use. Retrying returns the already-bound Bot session. */
-  ensurePeerBotSession(channelId: string, peerId: string, providerId: string | null, model: string | null, reasoningEffort: string | null, engine: EngineKind = "codex"): Session {
+  ensurePeerBotSession(channelId: string, peerId: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
     return this.transaction(() => {
       const binding = this.getBotBinding(channelId, peerId);
       const existing = binding ? this.getSession(binding.sessionId) : null;
       if (existing?.ownerKind === "bot" && this.peerCanAccessBotSession(channelId, peerId, existing.id)) return existing;
-      return this.insertAndBindPeerBotSession(channelId, peerId, "微信会话", providerId, model, reasoningEffort, engine);
+      return this.insertAndBindPeerBotSession(channelId, peerId, "微信会话", providerId, model, reasoningEffort);
     });
   }
 
-  createPeerBotSession(channelId: string, peerId: string, title: string, providerId: string | null, model: string | null, reasoningEffort: string | null, engine: EngineKind = "codex"): Session {
-    return this.transaction(() => this.insertAndBindPeerBotSession(channelId, peerId, title, providerId, model, reasoningEffort, engine));
+  createPeerBotSession(channelId: string, peerId: string, title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
+    return this.transaction(() => this.insertAndBindPeerBotSession(channelId, peerId, title, providerId, model, reasoningEffort));
   }
 
-  private insertAndBindPeerBotSession(channelId: string, peerId: string, title: string, providerId: string | null, model: string | null, reasoningEffort: string | null, engine: EngineKind = "codex"): Session {
+  private insertAndBindPeerBotSession(channelId: string, peerId: string, title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
     const previous = this.getBotBinding(channelId, peerId);
     if (previous && this.getSession(previous.sessionId)?.ownerKind === "project") {
       this.db.prepare("INSERT OR IGNORE INTO bot_legacy_session_routes(session_id, channel_id, peer_id) VALUES (?, ?, ?)")
         .run(previous.sessionId, channelId, peerId);
     }
-    const session = this.insertBotSession(title, providerId, model, reasoningEffort, engine);
+    const session = this.insertBotSession(title, providerId, model, reasoningEffort);
     this.db.prepare("INSERT INTO bot_session_access(channel_id, peer_id, session_id) VALUES (?, ?, ?)").run(channelId, peerId, session.id);
     this.db.prepare(`INSERT INTO bot_session_bindings
       (id, channel_id, peer_id, workspace_id, session_id, updated_at) VALUES (?, ?, ?, NULL, ?, ?)
@@ -449,7 +447,7 @@ export class OrbitDb {
     return this.db.prepare(`SELECT ${SESSION_COLUMNS.split(", ").map((column) => `s.${column}`).join(", ")}
       FROM sessions s JOIN bot_session_access a ON a.session_id = s.id
       WHERE a.channel_id = ? AND a.peer_id = ? AND s.owner_kind = 'bot' AND s.is_archived = 0
-      ORDER BY s.updated_at DESC`).all(channelId, peerId).map(mapSessionRow);
+      ORDER BY s.updated_at DESC, s.rowid DESC`).all(channelId, peerId).map(mapSessionRow);
   }
 
   selectPeerBotSession(channelId: string, peerId: string, sessionId: string): void {
@@ -468,7 +466,6 @@ export class OrbitDb {
     providerId: string | null,
     model: string | null,
     reasoningEffort: string | null,
-    engine: EngineKind = "codex",
   ): Session {
     const timestamp = now();
     const session: Session = {
@@ -477,7 +474,6 @@ export class OrbitDb {
       ownerKind: "project",
       nativeSessionId: null,
       agentType,
-      engine,
       providerId,
       model,
       reasoningEffort,
@@ -490,16 +486,15 @@ export class OrbitDb {
     this.db
       .prepare(
         `INSERT INTO sessions (
-            id, workspace_id, native_session_id, agent_type, engine, provider_id, model,
+            id, workspace_id, native_session_id, agent_type, provider_id, model,
             reasoning_effort, title, status, is_archived, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       )
       .run(
         session.id,
         session.workspaceId,
         session.nativeSessionId,
         session.agentType,
-        session.engine ?? "codex",
         session.providerId,
         session.model,
         session.reasoningEffort,
@@ -528,7 +523,7 @@ export class OrbitDb {
       .get(sessionId, messageId, messageId);
     const turnId = row ? optStr(row.turn_id) : null;
     if (!turnId || turnId.length === 0) {
-      throw new Error("此消息缺少 Codex 轮次信息，无法创建分支");
+      throw new Error("此消息缺少轮次信息，无法创建分支");
     }
     const endRow = this.db
       .prepare(
@@ -545,7 +540,7 @@ export class OrbitDb {
     source: Session,
     nativeId: string,
     endSeq: number,
-    options: { sessionId?: string; engine?: EngineKind } = {},
+    options: { sessionId?: string } = {},
   ): Session {
     return this.transaction(() => {
       const id = options.sessionId ?? uuid();
@@ -553,16 +548,15 @@ export class OrbitDb {
       const title = `${source.title} · 分支`;
       this.db
         .prepare(
-          `INSERT INTO sessions (id, workspace_id, native_session_id, agent_type, engine, provider_id,
+          `INSERT INTO sessions (id, workspace_id, native_session_id, agent_type, provider_id,
              model, reasoning_effort, title, status, is_archived, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?)`,
         )
         .run(
           id,
           source.workspaceId,
           nativeId,
           source.agentType,
-          options.engine ?? source.engine ?? "codex",
           source.providerId,
           source.model,
           source.reasoningEffort,
@@ -589,7 +583,6 @@ export class OrbitDb {
         ...source,
         id,
         nativeSessionId: nativeId,
-        engine: options.engine ?? source.engine ?? "codex",
         title,
         status: "idle",
         isArchived: false,
@@ -952,7 +945,7 @@ export class OrbitDb {
       .prepare(
         `SELECT id, name, source, agent_type, base_url, credential_ref, default_model,
                 config_version, enabled, extra_json, updated_at
-         FROM providers WHERE source = 'custom' ORDER BY updated_at DESC`,
+         FROM providers WHERE source = 'custom' ORDER BY updated_at DESC, rowid DESC`,
       )
       .all()
       .map((row) => {
@@ -1248,7 +1241,7 @@ export class OrbitDb {
   listBotBindingsForSession(sessionId: string): BotSessionBinding[] {
     return this.db
       .prepare(
-        `SELECT ${BINDING_COLUMNS} FROM bot_session_bindings WHERE session_id = ? ORDER BY updated_at DESC`,
+        `SELECT ${BINDING_COLUMNS} FROM bot_session_bindings WHERE session_id = ? ORDER BY updated_at DESC, rowid DESC`,
       )
       .all(sessionId)
       .map(mapBotBindingRow);
@@ -1257,7 +1250,7 @@ export class OrbitDb {
   listAllBotBindings(): BotSessionBinding[] {
     return this.db
       .prepare(
-        `SELECT ${BINDING_COLUMNS} FROM bot_session_bindings ORDER BY updated_at DESC`,
+        `SELECT ${BINDING_COLUMNS} FROM bot_session_bindings ORDER BY updated_at DESC, rowid DESC`,
       )
       .all()
       .map(mapBotBindingRow);

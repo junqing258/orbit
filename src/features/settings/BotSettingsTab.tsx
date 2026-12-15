@@ -339,7 +339,6 @@ export function BotSettingsTab() {
                     ? `（${providers.find((p) => p.id === defaultProviderId)?.name ?? defaultProviderId}）`
                     : ""}
                 </option>
-                <option value="default">Codex CLI 默认环境</option>
                 {providers
                   .filter((p) => p.enabled)
                   .map((p) => (

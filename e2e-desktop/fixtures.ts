@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   _electron as electron,
   expect,
@@ -10,9 +11,11 @@ import {
   type Page,
 } from "@playwright/test";
 
+import { startMockLlm, type MockLlmServer } from "../testkit/mock-llm-server";
+
 const REPO_ROOT = process.cwd();
 const TEST_MAIN = path.join(REPO_ROOT, "e2e-dist", "test-main.cjs");
-const INPUT_PLACEHOLDER = "和 Codex 一起工作";
+const INPUT_PLACEHOLDER = "和 Orbit 一起工作";
 
 export interface DialogResults {
   directory?: string | null;
@@ -22,7 +25,6 @@ export interface DialogResults {
 }
 
 interface DesktopControl {
-  configureMockCodex(codexPath: string): Promise<void>;
   setDialogResults(results: DialogResults): void;
   seedWorkspace(
     rootPath: string,
@@ -44,7 +46,6 @@ function baseEnv(
   homeDir: string,
   dataDir: string,
   userDataDir: string,
-  mockCodexPath: string,
 ): Record<string, string> {
   const env: Record<string, string> = Object.fromEntries(
     Object.entries(process.env).filter(
@@ -65,8 +66,6 @@ function baseEnv(
   return {
     ...env,
     HOME: homeDir,
-    CODEX_HOME: path.join(homeDir, ".codex"),
-    PATH: `${path.dirname(mockCodexPath)}:${env.PATH ?? ""}`,
     ORBIT_E2E: "1",
     ORBIT_E2E_REPO_ROOT: REPO_ROOT,
     ORBIT_E2E_DATA_DIR: dataDir,
@@ -115,16 +114,18 @@ export class DesktopHarness {
   readonly homeDir: string;
   readonly dataDir: string;
   readonly userDataDir: string;
-  readonly mockCodexPath: string;
+  readonly mockBaseUrl: string;
   app!: ElectronApplication;
   page!: Page;
+  private readonly mock: MockLlmServer;
 
-  private constructor(rootDir: string) {
+  private constructor(rootDir: string, mock: MockLlmServer) {
     this.rootDir = rootDir;
     this.homeDir = path.join(rootDir, "home");
     this.dataDir = path.join(rootDir, "data");
     this.userDataDir = path.join(rootDir, "userData");
-    this.mockCodexPath = path.join(REPO_ROOT, "testkit", "mock-codex.mjs");
+    this.mock = mock;
+    this.mockBaseUrl = mock.baseUrl;
     for (const directory of [this.homeDir, this.dataDir, this.userDataDir]) {
       fs.mkdirSync(directory, { recursive: true });
     }
@@ -136,11 +137,13 @@ export class DesktopHarness {
         throw new Error(`缺少 Electron 测试构建：${binary}，请先运行 global setup`);
       }
     }
+    const mock = await startMockLlm();
     const harness = new DesktopHarness(
       fs.mkdtempSync(path.join(os.tmpdir(), "orbit-desktop-e2e-")),
+      mock,
     );
     await harness.launch();
-    await harness.configureCodex();
+    await harness.configureProvider();
     return harness;
   }
 
@@ -150,12 +153,7 @@ export class DesktopHarness {
   }
 
   private env() {
-    return baseEnv(
-      this.homeDir,
-      this.dataDir,
-      this.userDataDir,
-      this.mockCodexPath,
-    );
+    return baseEnv(this.homeDir, this.dataDir, this.userDataDir);
   }
 
   async launch(): Promise<void> {
@@ -172,10 +170,50 @@ export class DesktopHarness {
     await waitForControl(this.app);
   }
 
-  async configureCodex(): Promise<void> {
-    await controlCall<void>(this.app, "configureMockCodex", [
-      this.mockCodexPath,
-    ]);
+  async configureProvider(): Promise<void> {
+    const db = new DatabaseSync(path.join(this.dataDir, "orbit.db"));
+    try {
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.prepare(
+        `INSERT OR REPLACE INTO providers (
+           id, name, source, agent_type, base_url, credential_ref,
+           default_model, config_version, enabled, extra_json, updated_at
+         ) VALUES (?, ?, 'custom', 'codex', ?, NULL, ?, 'mock-v1', 1, ?, ?)`,
+      ).run(
+        "mock",
+        "Mock Provider",
+        this.mockBaseUrl,
+        "mock-model",
+        JSON.stringify({
+          apiFormat: "openai-responses",
+          authMode: "bearer",
+          models: [
+            {
+              id: "mock-model",
+              displayName: "Mock Model",
+              reasoningLevels: ["low", "medium", "high"],
+              contextWindow: 128000,
+              autoCompactTokenLimit: null,
+            },
+          ],
+        }),
+        Date.now(),
+      );
+    } finally {
+      db.close();
+    }
+    const settings = await this.rpc<Record<string, unknown>>("settings_get");
+    const staticServer = (settings.staticServer ?? {}) as Record<string, unknown>;
+    const kernel = (settings.kernel ?? {}) as Record<string, unknown>;
+    await this.rpc("settings_update", {
+      settings: {
+        ...settings,
+        defaultProviderId: "mock",
+        defaultModel: "mock-model",
+        staticServer: { ...staticServer, enabled: false },
+        kernel: { ...kernel, progressUpdates: false },
+      },
+    });
   }
 
   async setDialogResults(results: DialogResults): Promise<void> {
@@ -230,7 +268,7 @@ export class DesktopHarness {
   async relaunch(): Promise<void> {
     await this.close();
     await this.launch();
-    await this.configureCodex();
+    await this.configureProvider();
   }
 
   /** Launch a second Electron process against the same userData directory. */
@@ -287,6 +325,7 @@ export class DesktopHarness {
 
   async dispose(): Promise<void> {
     await this.close();
+    await this.mock.close().catch(() => undefined);
     fs.rmSync(this.rootDir, { recursive: true, force: true });
   }
 }

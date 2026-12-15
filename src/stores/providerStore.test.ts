@@ -54,7 +54,6 @@ describe("providerStore", () => {
 
   it("switches default provider via IPC without requiring app restart", async () => {
     const spy = vi.spyOn(ipc, "providerSetDefault").mockResolvedValue({
-      codexPath: null,
       defaultProviderId: "ccswitch:p1",
       defaultModel: "gpt-5.3-codex",
       defaultReasoningEffort: "medium",

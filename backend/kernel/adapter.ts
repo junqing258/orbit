@@ -29,8 +29,7 @@ import { traceDir } from "./trace";
 import { ApprovalGate, type ApprovalPolicy, type SandboxMode } from "./tools/approval-gate";
 import { kernelCapabilities } from "./tools/bash";
 import { ToolRegistry } from "./tools/registry";
-import type { KernelConfig, ProviderFormat, SessionConfigSnapshot, SessionMeta, TranscriptItem } from "./types";
-import { convert } from "./providers/convert";
+import type { KernelConfig, ProviderFormat, SessionConfigSnapshot, SessionMeta } from "./types";
 import { sessionToolInstructions } from "../bot/tools-spec";
 import type { ToolScope } from "../bot/session-tool-service";
 import { sanitizeRequestExtra } from "./providers/request-extra";
@@ -194,7 +193,7 @@ export class OrbitKernelAdapter implements AgentKernel {
     const caps = kernelCapabilities();
     if (!caps.supported) {
       throw new Error(
-        caps.reason ?? "当前平台暂不支持独立内核的沙箱执行，请继续使用 Codex 引擎",
+        caps.reason ?? "当前平台暂不支持独立内核的沙箱执行",
       );
     }
     fs.mkdirSync(path.join(this.dataDir, "sessions"), { recursive: true, mode: 0o700 });
@@ -832,41 +831,6 @@ export class OrbitKernelAdapter implements AgentKernel {
 
   runtimeProcessId(_runtimeId: string): number | null {
     return null;
-  }
-
-  /** Explicit, lossy migration of legacy message_cache history into a native transcript. */
-  writeMigratedTranscript(
-    sessionId: string,
-    format: ProviderFormat,
-    responsesItems: TranscriptItem[],
-    source: { sessionId: string; turnIds: string[] },
-  ): void {
-    const items = convert(responsesItems, "openai-responses", format) ?? responsesItems;
-    const store = new TranscriptStore(this.sessionDir(sessionId), sessionId);
-    store.ensureDirs();
-    const meta: SessionMeta = {
-      ...defaultMeta(sessionId),
-      session_id: sessionId,
-      migrated_from: source,
-    };
-    store.saveConfig({
-      providerFormat: format,
-      model: null,
-      reasoningEffort: null,
-      cwd: process.cwd(),
-      approvalPolicy: "on-request",
-      sandboxMode: "workspace-write",
-      writableRoots: [],
-      developerInstructions: null,
-      updatedAt: Date.now(),
-    });
-    store.save(items, meta, { good: true, force: true });
-    store.journal("legacy_migration", {
-      sourceSessionId: source.sessionId,
-      turnIds: source.turnIds,
-      items: items.length,
-      lossy: true,
-    });
   }
 
   /** Stop all logical runtimes (called during shutdown). */

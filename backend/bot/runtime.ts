@@ -16,9 +16,6 @@ import { defaultWeChatChannelSettings } from "../types";
 import { BotError } from "./errors";
 import { extractTaskReplyText } from "./formatter";
 import type { ActiveBotTask, BotGateway, QueuedBotPrompt } from "./gateway";
-import {
-  loadDefaultEnvCodexModels,
-} from "../providers/ccswitch";
 import { fetchProviderModels } from "../providers/test-conn";
 import { type AppState } from "../state";
 import { sendTurn, respondApproval } from "../agent-service";
@@ -309,7 +306,7 @@ export function resolvePeerWorkspace(
 }
 
 export interface ResolvedBotRoute {
-  providerId: string;
+  providerId: string | null;
   providerName: string;
   model: string | null;
   availableModels: ProviderModel[];
@@ -323,33 +320,30 @@ export async function resolveBotRoute(
   const botSettings = parseWechatSettings(channel);
   const appSettings = state.db.loadSettings();
   const providers = state.allProviders();
-  const engine = appSettings.defaultEngine ?? "codex";
   const providerUsable = (provider: Provider) =>
-    provider.enabled &&
-    (engine === "orbit" ? Boolean(provider.baseUrl?.trim()) : provider.agentType === "codex");
+    provider.enabled && Boolean(provider.baseUrl?.trim());
   const preferredProviderId =
     (botSettings.providerId?.trim() || null) ??
     (() => {
       const id = appSettings.defaultProviderId?.trim();
       if (!id) return null;
-      if (id === "default" || providers.some((provider) => provider.id === id && provider.enabled)) {
-        return id;
-      }
-      return null;
+      const candidate = providers.find(
+        (provider) => provider.id === id && providerUsable(provider),
+      );
+      return candidate ? id : null;
     })() ??
     state.ccswitchRecords.find(
-      (record) => record.isCurrent && record.provider.enabled,
+      (record) => record.isCurrent && providerUsable(record.provider),
     )?.provider.id ??
     providers.find(providerUsable)?.id ??
-    "default";
+    null;
 
-  if (preferredProviderId === "default") {
-    const envModels = loadDefaultEnvCodexModels();
+  if (!preferredProviderId) {
     return {
-      providerId: "default",
-      providerName: "默认环境",
-      model: envModels[0]?.id ?? appSettings.defaultModel,
-      availableModels: envModels,
+      providerId: null,
+      providerName: "未配置供应商",
+      model: appSettings.defaultModel,
+      availableModels: [],
     };
   }
 
@@ -408,15 +402,13 @@ export function createBotSessionWithRoute(
 ): Session {
   const settings = state.db.loadSettings();
   const title = customTitle?.trim() || "微信会话";
-  const providerId = route.providerId === "default" ? null : route.providerId;
   const session = state.db.createSession(
     workspaceId,
     title,
     "codex",
-    providerId,
+    route.providerId,
     route.model,
     settings.defaultReasoningEffort,
-    settings.defaultEngine ?? "codex",
   );
   state.emit("session:created", session);
   return session;
@@ -438,7 +430,7 @@ export async function bindPeerToWorkspace(
       state.db
         .listSessions(workspace.id, false)
         .find(
-          (item) => (item.providerId ?? "default") === route.providerId,
+          (item) => (item.providerId ?? null) === route.providerId,
         ) ?? null;
   }
   if (!session) {
@@ -473,7 +465,7 @@ export async function ensurePeerSessionBinding(
   }
   const route = await resolveBotRoute(state, channel, false);
   const settings = state.db.loadSettings();
-  const session = state.db.ensurePeerBotSession(channel.id, peerId, route.providerId === "default" ? null : route.providerId, route.model, settings.defaultReasoningEffort, settings.defaultEngine ?? "codex");
+  const session = state.db.ensurePeerBotSession(channel.id, peerId, route.providerId, route.model, settings.defaultReasoningEffort);
   if (contextToken) state.db.updateBotBindingContext(channel.id, peerId, contextToken);
   state.emit("session:created", session);
   state.emit("bot:bindings_changed", {});
@@ -617,29 +609,6 @@ export async function dispatchPromptToSession(
   const workspace = session.workspaceId ? state.db.getWorkspace(session.workspaceId) : null;
   if (session.ownerKind === "project" && !workspace) throw new Error("项目已不存在");
 
-  // A thread created by a different provider cannot be rebound cleanly; start
-  // an independent bot session instead of routing stale history through it.
-  const providerMismatch =
-    (session.engine ?? "codex") === "codex" &&
-    session.nativeSessionId !== null &&
-    (session.providerId ?? "default") !== route.providerId;
-  if (providerMismatch) {
-    const mismatchSettings = state.db.loadSettings();
-    const fresh = session.ownerKind === "bot"
-      ? state.db.createPeerBotSession(channelId, peerId, "微信会话", route.providerId === "default" ? null : route.providerId, route.model, mismatchSettings.defaultReasoningEffort, mismatchSettings.defaultEngine ?? "codex")
-      : createBotSessionWithRoute(state, workspace!.id, null, route);
-    const contextToken =
-      state.db.getBotBinding(channelId, peerId)?.contextToken ?? null;
-    if (workspace) state.db.upsertBotBinding(
-      channelId,
-      peerId,
-      workspace.id,
-      fresh.id,
-      contextToken,
-    );
-    state.emit("bot:bindings_changed", {});
-    session = fresh;
-  }
   const activeSessionId = session.id;
 
   if (settings.sendAck) {

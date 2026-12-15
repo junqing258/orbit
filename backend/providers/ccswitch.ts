@@ -323,44 +323,6 @@ function readFromJson(jsonPath: string): CcSwitchProviderRecord[] {
   return records;
 }
 
-/** Loads fallback models for the default Codex environment by reading
- * `~/.codex/config.toml` and appending standard Codex presets. */
-export function loadDefaultEnvCodexModels(): ProviderModel[] {
-  const models: ProviderModel[] = [];
-  const configPath = path.join(os.homedir(), ".codex", "config.toml");
-  if (fs.existsSync(configPath)) {
-    try {
-      const document = parseToml(fs.readFileSync(configPath, "utf8")) as Record<
-        string,
-        unknown
-      >;
-      const model = document.model;
-      if (typeof model === "string" && model.trim().length > 0) {
-        pushUniqueModel(models, {
-          id: model.trim(),
-          displayName: null,
-          reasoningLevels: [],
-          contextWindow: null,
-          autoCompactTokenLimit: null,
-        });
-      }
-      extractTomlNuxModels(document, models);
-    } catch {
-      // Invalid user config never prevents startup.
-    }
-  }
-  for (const preset of ["gpt-5.3-codex", "gpt-5.4", "o3"]) {
-    pushUniqueModel(models, {
-      id: preset,
-      displayName: null,
-      reasoningLevels: [],
-      contextWindow: null,
-      autoCompactTokenLimit: null,
-    });
-  }
-  return models;
-}
-
 function pushUniqueModel(models: ProviderModel[], candidate: ProviderModel): void {
   const id = candidate.id.trim();
   if (id.length === 0) return;
@@ -457,25 +419,6 @@ function parseModelEntry(entry: unknown): ProviderModel | null {
     contextWindow,
     autoCompactTokenLimit,
   };
-}
-
-function extractTomlNuxModels(
-  document: Record<string, unknown>,
-  models: ProviderModel[],
-): void {
-  const tui = document.tui;
-  if (!tui || typeof tui !== "object") return;
-  const nux = (tui as Record<string, unknown>).model_availability_nux;
-  if (!nux || typeof nux !== "object") return;
-  for (const key of Object.keys(nux as Record<string, unknown>)) {
-    pushUniqueModel(models, {
-      id: key,
-      displayName: null,
-      reasoningLevels: [],
-      contextWindow: null,
-      autoCompactTokenLimit: null,
-    });
-  }
 }
 
 /** Extracts base_url, model, api_key and configured models from a CC Switch

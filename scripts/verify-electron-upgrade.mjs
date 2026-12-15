@@ -6,7 +6,7 @@ import path from "node:path";
 import { _electron as electron } from "@playwright/test";
 
 const ROOT = process.cwd();
-const INPUT = "和 Codex 一起工作";
+const INPUT = "和 Orbit 一起工作";
 
 function findApp() {
   const explicit = process.argv[2];

@@ -3,7 +3,7 @@ import path from "node:path";
 import type { MessageItem } from "../src/lib/ipc/types";
 import { expect, test, type DesktopHarness } from "./fixtures";
 
-const INPUT = "和 Codex 一起工作";
+const INPUT = "和 Orbit 一起工作";
 
 test("Bot 工作区通过 Electron IPC 展示产物并支持新建会话", async ({ desktop }) => {
   const root = path.join(desktop.dataDir, "bot-workspace");
@@ -57,7 +57,7 @@ test("审批请求与停止生成在 Electron 中可用", async ({ desktop }) =>
   await page.getByRole("button", { name: "发送", exact: true }).click();
   const panel = page.getByRole("region", { name: "权限审批请求" });
   await expect(
-    panel.getByText("Need permission to run cleanup command", { exact: true }),
+    panel.getByText("执行命令：touch /orbit-e2e-approval/ok", { exact: true }),
   ).toBeVisible({ timeout: 15_000 });
   await panel.getByRole("button", { name: "允许一次" }).click();
   await expect(panel).toBeHidden();
@@ -144,7 +144,7 @@ test("main 崩溃时 daemon 通过 stdin EOF 退出并释放数据目录锁", as
   desktop,
 }) => {
   await openSeededSession(desktop);
-  // Leave an active Codex turn running so shutdown exercises runtime cleanup.
+  // Leave an active kernel turn running so shutdown exercises runtime cleanup.
   await desktop.page.getByPlaceholder(INPUT).fill("[SLOW] 崩溃时仍在执行");
   await desktop.page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(desktop.page.getByLabel("停止")).toBeVisible();
@@ -169,7 +169,6 @@ test("main 崩溃时 daemon 通过 stdin EOF 退出并释放数据目录锁", as
 
   // The lock is free: a fresh app can start on the same directories.
   await desktop.launch();
-  await desktop.configureCodex();
   await expect(desktop.page.getByPlaceholder(INPUT)).toBeVisible();
 });
 
@@ -202,7 +201,7 @@ test("附件选择经原生对话框返回完整路径并传给真实 daemon", a
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByText("查看附件", { exact: true })).toBeVisible();
   await expect(
-    page.getByText("Hello from mock Codex!", { exact: true }),
+    page.getByText("Hello from mock LLM!", { exact: true }),
   ).toBeVisible({ timeout: 15_000 });
 
   let attachments: Array<{ path: string }> = [];

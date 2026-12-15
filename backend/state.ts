@@ -3,7 +3,6 @@ import path from "node:path";
 
 import type {
   ApprovalRequestPayload,
-  EngineKind,
   MessageItem,
   Provider,
   ProviderFormat,
@@ -18,10 +17,8 @@ import {
   type CcSwitchStatus,
   loadCcswitchCodexProviders,
 } from "./providers/ccswitch";
-import { CodexAppServerAdapter } from "./codex/adapter";
 import { OrbitKernelAdapter } from "./kernel/adapter";
 import { reconcileSessionOperations } from "./kernel/session-cleanup";
-import type { AgentKernel } from "./kernel/interface";
 import { CredentialStore } from "./storage/credentials";
 import { OrbitDb } from "./storage/db";
 import { StaticServerManager, toServerConfig, type StaticServerConfig } from "./static/manager";
@@ -42,7 +39,6 @@ export interface ActiveTaskRef {
   taskId: string;
   runtimeId: string;
   nativeTurnId: string;
-  engine?: EngineKind;
 }
 
 export interface RuntimeProviderConfig {
@@ -79,13 +75,12 @@ export type OrbitBridgeEvent =
 
 export interface RuntimePoolKey {
   agentType: string;
-  engine?: EngineKind;
   providerId: string;
   configVersion: string;
 }
 
 function poolKeyString(key: RuntimePoolKey): string {
-  return `${key.engine ?? "codex"}\u0000${key.agentType}\u0000${key.providerId}\u0000${key.configVersion}`;
+  return `${key.agentType}\u0000${key.providerId}\u0000${key.configVersion}`;
 }
 
 /** Tracks active and idle Agent runtimes keyed by provider snapshot. */
@@ -105,7 +100,6 @@ export class RuntimePool {
     this.keyIndex.set(
       poolKeyString({
         agentType: info.agentType,
-        engine: info.engine ?? "codex",
         providerId: info.providerId,
         configVersion: info.configVersion,
       }),
@@ -149,7 +143,6 @@ export class RuntimePool {
     this.runtimes.delete(runtimeId);
     const key = poolKeyString({
       agentType: removed.agentType,
-      engine: removed.engine ?? "codex",
       providerId: removed.providerId,
       configVersion: removed.configVersion,
     });
@@ -229,10 +222,7 @@ export class AppState {
   readonly homeDir: string;
   readonly credentials: CredentialStore;
   readonly runtimePool = new RuntimePool();
-  readonly codexAdapter = new CodexAppServerAdapter();
-  readonly orbitAdapter: OrbitKernelAdapter;
-  private readonly kernels = new Map<EngineKind, AgentKernel>();
-  readonly runtimeEngines = new Map<string, EngineKind>();
+  readonly kernel: OrbitKernelAdapter;
   eventBridgeInstalled = false;
   ccswitchStatus: CcSwitchStatus;
   ccswitchRecords: CcSwitchProviderRecord[];
@@ -259,9 +249,7 @@ export class AppState {
     this.staticServer = new StaticServerManager(
       toServerConfig(settings.staticServer),
     );
-    this.orbitAdapter = new OrbitKernelAdapter(this, { homeDir: this.homeDir });
-    this.kernels.set("codex", this.codexAdapter);
-    this.kernels.set("orbit", this.orbitAdapter);
+    this.kernel = new OrbitKernelAdapter(this, { homeDir: this.homeDir });
     try {
       reconcileSessionOperations(this);
     } catch {
@@ -284,30 +272,12 @@ export class AppState {
     this.events.emit(event, payload);
   }
 
-  resolveKernel(engine: EngineKind): AgentKernel {
-    return this.kernels.get(engine) ?? this.codexAdapter;
-  }
-
-  kernelForSession(sessionId: string): AgentKernel {
-    const session = this.db.getSession(sessionId);
-    return this.resolveKernel(session?.engine ?? "codex");
-  }
-
   registerRuntime(info: RuntimeInfo): void {
     this.runtimePool.register(info);
-    this.runtimeEngines.set(info.id, info.engine ?? "codex");
-  }
-
-  runtimeEngineFor(runtimeId: string): EngineKind {
-    const tracked = this.runtimeEngines.get(runtimeId);
-    if (tracked) return tracked;
-    const info = this.runtimePool.list().find((item) => item.id === runtimeId);
-    return info?.engine ?? "codex";
   }
 
   unregisterRuntime(runtimeId: string): void {
     this.runtimePool.remove(runtimeId);
-    this.runtimeEngines.delete(runtimeId);
   }
 
   botWorkspacePath(): string {
@@ -364,22 +334,11 @@ export class AppState {
     return { provider: custom, apiKey: secret };
   }
 
-  resolveRuntimeProvider(
-    providerId: string,
-    engine: EngineKind = "codex",
-  ): RuntimeProviderConfig {
+  resolveRuntimeProvider(providerId: string): RuntimeProviderConfig {
     if (providerId === "default") {
-      return {
-        baseUrl: null,
-        apiKey: null,
-        configVersion: "default",
-        defaultModel: null,
-        models: [],
-        apiFormat: "openai-responses",
-        authMode: "bearer",
-        headers: {},
-        requestExtra: null,
-      };
+      throw new Error(
+        "provider error: 未找到所选供应商: default，请重新选择供应商",
+      );
     }
     const resolved = this.resolveProviderWithSecret(providerId);
     if (!resolved) {
@@ -388,12 +347,8 @@ export class AppState {
       );
     }
     const { provider, apiKey } = resolved;
-    if (!provider.enabled || (engine === "codex" && provider.agentType !== "codex")) {
-      throw new Error(
-        engine === "codex"
-          ? "provider error: 所选供应商不可用于 Codex"
-          : "provider error: 所选供应商不可用",
-      );
+    if (!provider.enabled) {
+      throw new Error("provider error: 所选供应商不可用");
     }
     let parsed: URL;
     try {
@@ -432,7 +387,7 @@ export class AppState {
   async shutdownBackgroundServices(): Promise<void> {
     for (const runtime of this.runtimePool.list()) {
       try {
-        await this.resolveKernel(this.runtimeEngineFor(runtime.id)).stop(runtime.id);
+        await this.kernel.stop(runtime.id);
       } catch (error) {
         console.warn(
           `failed to stop runtime during shutdown: ${redactSecrets(String(error))}`,
@@ -440,7 +395,7 @@ export class AppState {
       }
     }
     try {
-      await this.orbitAdapter.stopAll();
+      await this.kernel.stopAll();
     } catch {
       // Best effort.
     }

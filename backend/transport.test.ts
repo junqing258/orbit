@@ -10,11 +10,12 @@ import { OrbitDb } from "./storage/db";
 import { handleInboundMessage } from "./bot/service";
 import { ensureDefaultWechatChannel } from "./bot/runtime";
 import { BotGateway } from "./bot/gateway";
-import { executeTool } from "./bot/tools-server";
+import { executeTool } from "./bot/session-tool-service";
+import { startMockLlm, type MockLlmServer } from "../testkit/mock-llm-server";
 
-const MOCK = path.join(process.cwd(), "testkit", "mock-codex.mjs");
 const roots: string[] = [];
 const handles: BackendHandle[] = [];
+const mocks: MockLlmServer[] = [];
 let originalHome: string | undefined;
 
 function tempRoot(prefix: string): string {
@@ -30,6 +31,9 @@ beforeEach(() => {
 afterEach(async () => {
   for (const handle of handles.splice(0)) {
     await handle.shutdown().catch(() => undefined);
+  }
+  for (const mock of mocks.splice(0)) {
+    await mock.close().catch(() => undefined);
   }
   if (originalHome !== undefined) process.env.HOME = originalHome;
   while (roots.length > 0) {
@@ -103,16 +107,43 @@ async function startIsolatedBackend(): Promise<BackendHandle> {
   const dataDir = path.join(root, "data");
   fs.mkdirSync(dataDir, { recursive: true });
   process.env.HOME = root;
-  process.env.CODEX_HOME = path.join(root, ".codex");
-  // Seed isolated settings before the backend starts its background services.
+  const mock = await startMockLlm();
+  mocks.push(mock);
+  // Seed isolated settings and a configured API provider before the backend starts.
   const db = OrbitDb.open(path.join(dataDir, "orbit.db"));
   const settings = db.loadSettings();
+  db.upsertCustomProvider({
+    id: "mock",
+    name: "Mock Provider",
+    source: "custom",
+    agentType: "codex",
+    baseUrl: mock.baseUrl,
+    credentialRef: null,
+    hasCredential: false,
+    defaultModel: "mock-model",
+    models: [
+      {
+        id: "mock-model",
+        displayName: "Mock Model",
+        reasoningLevels: ["low", "medium", "high"],
+        contextWindow: 128000,
+        autoCompactTokenLimit: null,
+      },
+    ],
+    icon: null,
+    iconColor: null,
+    configVersion: "v1",
+    enabled: true,
+    updatedAt: 1,
+    apiFormat: "openai-responses",
+    authMode: "bearer",
+  });
   db.saveSettings({
     ...settings,
-    codexPath: MOCK,
-    defaultModel: "gpt-5.3-codex",
-    defaultProviderId: null,
+    defaultModel: "mock-model",
+    defaultProviderId: "mock",
     staticServer: { ...settings.staticServer, enabled: false },
+    kernel: { ...(settings.kernel ?? {}), progressUpdates: false },
   });
   db.close();
   const handle = await startBackend({
@@ -154,7 +185,7 @@ describe("TypeScript backend process contract", () => {
     const handle = await startIsolatedBackend();
     const project = await rpc<{ id: string }>(handle, "workspace_add", { rootPath: tempRoot("orbit-task-project-"), name: "Target" });
     const bot = await rpc<{ id: string }>(handle, "session_create", { workspaceId: "__bot__" });
-    const scope = { sessionId: bot.id, providerId: "default", model: null, bot: null, botCoordinator: true, taskSession: false, reportOnly: false, attachments: [] };
+    const scope = { sessionId: bot.id, providerId: "mock", model: "mock-model", bot: null, botCoordinator: true, taskSession: false, reportOnly: false, attachments: [] };
     await expect(executeTool(handle.state, scope, "orbit_delegate_task", { title: "task", prompt: "[REPLY]done" })).rejects.toThrow("workspaceId");
     const result = await executeTool(handle.state, scope, "orbit_delegate_task", { workspaceId: project.id, title: "task", prompt: "[REPLY]done" }) as { session: { id: string; workspaceId: string } };
     expect(result.session.workspaceId).toBe(project.id);
@@ -372,9 +403,12 @@ describe("TypeScript backend process contract", () => {
       title: "重启前会话",
       providerId: null,
     });
-    await rpc(handle, "agent_send_turn", {
+    const turn = await rpc<{ taskId: string }>(handle, "agent_send_turn", {
       input: { sessionId: session.id, prompt: "[REPLY]before restart" },
     });
+    await expect
+      .poll(() => handle.state.db.getTask(turn.taskId)?.status, { timeout: 5_000 })
+      .toBe("completed");
     await expect(
       startBackend({
         port: 0,

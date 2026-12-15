@@ -23,8 +23,8 @@ function takeTerminalTask(
 
 export const eventBridgeInternals = { takeTerminalTask };
 
-/** Subscribes to every registered engine once and translates native IDs into
- * Orbit IDs, batches stream deltas into ~24ms windows, and emits UI events. */
+/** Subscribes to the kernel event stream, translates IDs, batches stream
+ * deltas into ~24ms windows, and emits UI events. */
 export function spawnEventBridge(state: AppState): void {
   if (state.eventBridgeInstalled) return;
   state.eventBridgeInstalled = true;
@@ -54,28 +54,20 @@ export function spawnEventBridge(state: AppState): void {
   };
 
   const completedTurns = new Set<string>();
-  let activePumps = 0;
-  const closeFlush = () => {
-    activePumps -= 1;
-    if (activePumps <= 0 && flushTimer) {
-      clearInterval(flushTimer);
-      flushTimer = null;
-    }
-  };
-  const pump = async (engine: "codex" | "orbit", kernel: ReturnType<AppState["resolveKernel"]>) => {
-    activePumps += 1;
+  void (async () => {
     try {
-      for await (const event of kernel.subscribeEvents()) {
+      for await (const event of state.kernel.subscribeEvents()) {
         await handleEvent(state, event, completedTurns, pushDelta);
       }
     } catch (error) {
-      console.warn(`${engine} event bridge stopped: ${String(error)}`);
+      console.warn(`kernel event bridge stopped: ${String(error)}`);
     } finally {
-      closeFlush();
+      if (flushTimer) {
+        clearInterval(flushTimer);
+        flushTimer = null;
+      }
     }
-  };
-  void pump("codex", state.resolveKernel("codex"));
-  void pump("orbit", state.resolveKernel("orbit"));
+  })();
 }
 
 async function handleEvent(
@@ -203,7 +195,6 @@ async function handleEvent(
     case "runtime_status_changed": {
       state.runtimePool.updateStatus(event.runtimeId, event.status);
       if (event.status === "failed" || event.status === "stopped") {
-        state.runtimeEngines.delete(event.runtimeId);
         for (const [sessionId, runtimeId] of state.sessionRuntimeMap) {
           if (runtimeId === event.runtimeId) {
             state.sessionRuntimeMap.delete(sessionId);

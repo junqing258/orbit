@@ -41,7 +41,7 @@ test("会话菜单支持重命名、归档、恢复和确认删除", async ({ pa
   await page.getByRole("button", { name: "恢复会话", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeHidden();
   await sidebar.getByRole("button", { name: "返回会话" }).click();
-  await expect(page.getByPlaceholder("和 Codex 一起工作")).toBeEnabled();
+  await expect(page.getByPlaceholder("和 Orbit 一起工作")).toBeEnabled();
 
   menu = await openSessionMenu(page, "项目方案审核");
   await menu.getByRole("menuitem", { name: "删除", exact: true }).click();

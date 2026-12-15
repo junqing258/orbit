@@ -351,7 +351,7 @@ async function collectSkillsFromDir(
         .replace(/^#+/, "")
         .trim()
         .slice(0, 100) ??
-      "Codex Skill";
+      "Skill";
     results.push({
       name,
       description,

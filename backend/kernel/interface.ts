@@ -49,8 +49,7 @@ export interface KernelStartHandle {
   processId: number | null;
 }
 
-/** Uniform contract implemented by the legacy Codex app-server adapter and the
- * built-in Orbit kernel adapter. */
+/** Uniform contract implemented by the built-in Orbit kernel adapter. */
 export interface AgentKernel {
   subscribeEvents(): AsyncIterable<AgentEvent> & { close(): void };
   start(spec: RuntimeSpawnSpec): Promise<KernelStartHandle>;
@@ -84,12 +83,4 @@ export interface AgentKernel {
   ): unknown;
   requestDiagnostics(sessionId: string | null): RequestRouteDiagnostic[];
   runtimeProcessId(runtimeId: string): number | null;
-}
-
-export type EngineKind = "codex" | "orbit";
-
-export const ENGINE_KINDS: EngineKind[] = ["codex", "orbit"];
-
-export function engineFromLossy(value: string | null | undefined): EngineKind {
-  return value === "orbit" ? "orbit" : "codex";
 }

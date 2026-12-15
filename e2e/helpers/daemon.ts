@@ -4,10 +4,12 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import { startMockLlm } from "../../testkit/mock-llm-server";
 
 const REPO_ROOT = process.cwd();
 const BACKEND_ENTRY = path.join(REPO_ROOT, "dist-electron", "backend.cjs");
-const MOCK_CODEX = path.join(REPO_ROOT, "testkit", "mock-codex.mjs");
 
 export interface DaemonWorkspace {
   id: string;
@@ -30,7 +32,7 @@ export interface E2EDaemon extends DaemonConnection {
   dataDir: string;
   homeDir: string;
   rootDir: string;
-  mockCodexPath: string;
+  mockBaseUrl: string;
   rpc<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
   seedWorkspace(name?: string): Promise<DaemonWorkspace>;
   seedSession(workspaceId: string, title: string): Promise<DaemonSession>;
@@ -59,7 +61,7 @@ export function ensureDaemonBinaries(): Promise<void> {
       stdio: "inherit",
       timeout: 5 * 60 * 1000,
     });
-    for (const required of [BACKEND_ENTRY, MOCK_CODEX]) {
+    for (const required of [BACKEND_ENTRY]) {
       if (!fs.existsSync(required)) {
         throw new Error(`缺少 E2E 构建产物：${required}`);
       }
@@ -117,6 +119,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
   const dataDir = path.join(rootDir, "data");
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(dataDir, { recursive: true });
+  const mock = await startMockLlm();
 
   const port = await freePort();
   const token = crypto.randomUUID();
@@ -163,6 +166,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
     await waitForReady(child, url);
   } catch (error) {
     child.kill("SIGKILL");
+    await mock.close().catch(() => undefined);
     throw new Error(`${String(error)}\n${stderr}`);
   }
 
@@ -205,15 +209,56 @@ export async function startDaemon(): Promise<E2EDaemon> {
     return body.data as T;
   };
 
+  {
+    const db = new DatabaseSync(path.join(dataDir, "orbit.db"));
+    try {
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.prepare(
+        `INSERT OR REPLACE INTO providers (
+           id, name, source, agent_type, base_url, credential_ref,
+           default_model, config_version, enabled, extra_json, updated_at
+         ) VALUES (?, ?, 'custom', 'codex', ?, NULL, ?, 'mock-v1', 1, ?, ?)`,
+      ).run(
+        "mock",
+        "Mock Provider",
+        mock.baseUrl,
+        "mock-model",
+        JSON.stringify({
+          apiFormat: "openai-responses",
+          authMode: "bearer",
+          models: [
+            {
+              id: "mock-model",
+              displayName: "Mock Model",
+              reasoningLevels: ["low", "medium", "high"],
+              contextWindow: 128000,
+              autoCompactTokenLimit: null,
+            },
+            {
+              id: "mock-model-2",
+              displayName: "Mock Model 2",
+              reasoningLevels: ["low", "medium", "high"],
+              contextWindow: 128000,
+              autoCompactTokenLimit: null,
+            },
+          ],
+        }),
+        Date.now(),
+      );
+    } finally {
+      db.close();
+    }
+  }
   const settings = await rpc<Record<string, unknown>>("settings_get");
   const staticServer = (settings.staticServer ?? {}) as Record<string, unknown>;
+  const kernel = (settings.kernel ?? {}) as Record<string, unknown>;
   await rpc("settings_update", {
     settings: {
       ...settings,
-      codexPath: MOCK_CODEX,
-      defaultProviderId: null,
-      defaultModel: "gpt-5.3-codex",
+      defaultProviderId: "mock",
+      defaultModel: "mock-model",
       staticServer: { ...staticServer, enabled: false },
+      kernel: { ...kernel, progressUpdates: false },
     },
   });
 
@@ -223,7 +268,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
     dataDir,
     homeDir,
     rootDir,
-    mockCodexPath: MOCK_CODEX,
+    mockBaseUrl: mock.baseUrl,
     rpc,
     seedWorkspace: async (name) => {
       const rootPath = daemon.makeDirectory(name ?? "workspace");
@@ -236,8 +281,8 @@ export async function startDaemon(): Promise<E2EDaemon> {
       rpc<DaemonSession>("session_create", {
         workspaceId,
         title,
-        providerId: null,
-        model: "gpt-5.3-codex",
+        providerId: "mock",
+        model: "mock-model",
       }),
     seedMessages: async (sessionId, count, prefix) => {
       await httpJson("/test/seed-messages", {
@@ -271,6 +316,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
     },
     stop: async () => {
       await stopChild();
+      await mock.close().catch(() => undefined);
       fs.rmSync(rootDir, { recursive: true, force: true });
     },
   };

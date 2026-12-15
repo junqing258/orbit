@@ -2,11 +2,13 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { _electron as electron } from "@playwright/test";
+import { startMockLlm } from "../testkit/mock-llm-server.ts";
 
 const ROOT = process.cwd();
-const INPUT = "和 Codex 一起工作";
+const INPUT = "和 Orbit 一起工作";
 
 function findApp() {
   const explicit = process.argv[2];
@@ -54,9 +56,9 @@ for (const key of ["ORBIT_DAEMON_URL", "ORBIT_DAEMON_TOKEN", "ORBIT_DAEMON_DATA_
 Object.assign(env, {
   HOME: home,
   ORBIT_ELECTRON_USER_DATA: path.join(home, "electron-user-data"),
-  CODEX_HOME: path.join(home, ".codex"),
 });
 
+const mock = await startMockLlm();
 const startedAt = Date.now();
 const app = await electron.launch({
   executablePath: binary,
@@ -87,30 +89,64 @@ const info = await page.evaluate(async () => {
 });
 if (info.status !== "ready") throw new Error(`后端未就绪: ${JSON.stringify(info)}`);
 
-const mockCodex =
-  process.env.ORBIT_SMOKE_CODEX ?? path.join(ROOT, "testkit", "mock-codex.mjs");
-const workspace = await page.evaluate(async ({ rootPath, codexPath }) => {
+const orbitDataDir = path.join(home, "Library", "Application Support", "Orbit");
+{
+  const db = new DatabaseSync(path.join(orbitDataDir, "orbit.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(
+      `INSERT OR REPLACE INTO providers (
+         id, name, source, agent_type, base_url, credential_ref,
+         default_model, config_version, enabled, extra_json, updated_at
+       ) VALUES (?, ?, 'custom', 'codex', ?, NULL, ?, 'mock-v1', 1, ?, ?)`,
+    ).run(
+      "mock",
+      "Mock Provider",
+      mock.baseUrl,
+      "mock-model",
+      JSON.stringify({
+        apiFormat: "openai-responses",
+        authMode: "bearer",
+        models: [
+          {
+            id: "mock-model",
+            displayName: "Mock Model",
+            reasoningLevels: ["low", "medium", "high"],
+            contextWindow: 128000,
+            autoCompactTokenLimit: null,
+          },
+        ],
+      }),
+      Date.now(),
+    );
+  } finally {
+    db.close();
+  }
+}
+
+const workspace = await page.evaluate(async (rootPath) => {
   const transport = window.orbitDesktopTransport;
   const settings = await transport.rpc("settings_get", {});
+  const kernel = (settings.kernel ?? {});
   await transport.rpc("settings_update", {
     settings: {
       ...settings,
-      codexPath,
-      defaultProviderId: null,
-      defaultModel: "gpt-5.3-codex",
+      defaultProviderId: "mock",
+      defaultModel: "mock-model",
       staticServer: { ...(settings.staticServer ?? {}), enabled: false },
+      kernel: { ...kernel, progressUpdates: false },
     },
   });
   return transport.rpc("workspace_add", { rootPath, name: "打包冒烟项目" });
-}, { rootPath: workspaceDir, codexPath: mockCodex });
+}, workspaceDir);
 
 const session = await page.evaluate(async (workspaceId) => {
   const transport = window.orbitDesktopTransport;
   return transport.rpc("session_create", {
     workspaceId,
     title: "打包冒烟会话",
-    providerId: null,
-    model: "gpt-5.3-codex",
+    providerId: "mock",
+    model: "mock-model",
   });
 }, workspace.id);
 
@@ -161,6 +197,7 @@ console.log(
 );
 
 await app.close();
+await mock.close().catch(() => undefined);
 const deadline = Date.now() + 10_000;
 while (daemonPid(appPath) && Date.now() < deadline) {
   await new Promise((resolve) => setTimeout(resolve, 250));

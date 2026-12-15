@@ -394,12 +394,10 @@ export class MockLlmServer {
       (marker === "REPLY"
         ? markerPayload(parsed.userText, "REPLY")
         : marker === "MARKDOWN"
-          ? "## Mock Title\n\nHello **markdown**"
-          : marker === "DELAY"
-            ? "delayed reply"
-            : marker === "REASONING"
-              ? "finished reasoning reply"
-              : "Hello from mock LLM!");
+          ? "## 诊断结果\n\nOrbit 架构运行正常。\n\n```ts\nconst orbit_ready = true;\n```\n"
+          : marker === "REASONING"
+            ? "finished reasoning reply"
+            : "Hello from mock LLM!");
     const wantsReasoning = marker === "REASONING";
     let reasoning = wantsReasoning ? "thinking about the request" : "";
     if (marker === "EMPTY_ONCE" && markerCount === 0) {
@@ -407,11 +405,12 @@ export class MockLlmServer {
     }
     let tool: ToolInfo | null = null;
     const toolCommand = markerPayload(parsed.userText, "TOOL");
-    const approvalCommand = markerPayload(parsed.userText, "APPROVAL");
     if (parsed.toolResult !== null) {
       text =
         marker === "APPROVAL"
-          ? `result:${parsed.toolResult}`
+          ? parsed.toolResult.toLowerCase().includes("declined")
+            ? "approval=decline"
+            : "approval=accept"
           : marker === "ENV"
             ? parsed.toolResult
             : marker === "TOOL"
@@ -424,7 +423,7 @@ export class MockLlmServer {
         marker === "TOOL"
           ? toolCommand || "echo tool-ok"
           : marker === "APPROVAL"
-            ? approvalCommand || "echo approval-ok"
+            ? "touch /orbit-e2e-approval/ok"
             : "env";
       tool = {
         call_id: `call_${this.requests.length}`,
@@ -447,9 +446,12 @@ export class MockLlmServer {
       text = "";
     }
 
+    if (marker === "DELAY") {
+      await this.delay(1500);
+    }
     const chunks: Array<{ text?: string; reasoning?: string; delayMs?: number }> =
       marker === "SLOW"
-        ? Array.from({ length: 80 }, (_, index) => ({ text: `chunk-${index} `, delayMs: 25 }))
+        ? Array.from({ length: 40 }, (_, index) => ({ text: `chunk-${index} `, delayMs: 25 }))
         : marker === "HALF_UTF8"
           ? [{ text: "你好" }]
           : text

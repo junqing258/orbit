@@ -36,7 +36,7 @@ test.describe("Composer Slash Command & @ Mention E2E", () => {
     await daemon.seedSession(workspace.id, "初始研发会话");
     await page.goto("/");
 
-    const input = page.getByPlaceholder("和 Codex 一起工作");
+    const input = page.getByPlaceholder("和 Orbit 一起工作");
     await expect(input).toBeVisible();
 
     // 1. Type `/` to open Slash command menu and execute `/diff`
@@ -85,7 +85,7 @@ test.describe("Composer Slash Command & @ Mention E2E", () => {
     await daemon.seedSession(workspace.id, "初始研发会话");
     await page.goto("/");
 
-    const input = page.getByPlaceholder("和 Codex 一起工作");
+    const input = page.getByPlaceholder("和 Orbit 一起工作");
     await input.click();
     await input.type("请分析 @ChatPane");
 
@@ -138,7 +138,7 @@ test.describe("Composer Slash Command & @ Mention E2E", () => {
     await daemon.seedSession(workspace.id, "初始研发会话");
     await page.goto("/");
 
-    const input = page.getByPlaceholder("和 Codex 一起工作");
+    const input = page.getByPlaceholder("和 Orbit 一起工作");
     await expect(input).toBeVisible();
 
     // Send a first turn so the session has active conversation history
@@ -151,30 +151,30 @@ test.describe("Composer Slash Command & @ Mention E2E", () => {
     await picker.click();
 
     // Switching to another model shows the alert banner above the composer
-    await page.getByRole("button", { name: /account-model/ }).click();
+    await page.getByRole("button", { name: /mock-model-2/ }).click();
     await page.keyboard.press("Escape");
 
     const warning = page.getByRole("alert", {
       name: "会话中切换模型性能提醒",
     });
     await expect(warning).toBeVisible();
-    await expect(warning).toContainText("gpt-5.3-codex → account-model");
+    await expect(warning).toContainText("mock-model → mock-model-2");
     await expect(warning).toContainText("性能下降");
 
     // Restoring previous model clears the warning
     await warning.getByRole("button", { name: "恢复原模型" }).click();
     await expect(warning).toBeHidden();
-    await expect(picker).toContainText("gpt-5.3-codex");
+    await expect(picker).toContainText("Mock Model");
 
     // Switching again via `/model` triggers the warning and allows creating a new session
-    await input.fill("/model account-model");
+    await input.fill("/model mock-model-2");
     await input.press("Enter");
     await expect(warning).toBeVisible();
 
     await warning.getByRole("button", { name: "新建会话" }).click();
     await expect(warning).toBeHidden();
     await expect(page.getByRole("status")).toContainText(
-      "已使用 account-model 创建新会话",
+      "已使用 mock-model-2 创建新会话",
     );
   });
 });

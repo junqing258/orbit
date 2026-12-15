@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 describe("kernel database extensions", () => {
-  it("backfills sessions.engine to codex for legacy databases", () => {
+  it("opens legacy databases and creates sessions without engine fields", () => {
     const target = path.join(tempDir("orbit-engine-migrate-"), "orbit.db");
     const legacy = new DatabaseSync(target);
     for (const migration of MIGRATIONS.filter((item) => item.version <= 8)) {
@@ -33,13 +33,12 @@ describe("kernel database extensions", () => {
     `);
     legacy.close();
     const db = OrbitDb.open(target);
-    expect(db.getSession("legacy")?.engine).toBe("codex");
+    expect(db.getSession("legacy")?.title).toBe("Old");
     const workspace = db.addWorkspace("New", "/new");
-    const orbit = db.createSession(workspace.id, "Orbit", "codex", "p", "m", "high", "orbit");
-    expect(orbit.engine).toBe("orbit");
-    expect(db.getSession(orbit.id)?.engine).toBe("orbit");
-    const bot = db.createBotSession("Bot", "p", "m", "low", "orbit");
-    expect(bot.engine).toBe("orbit");
+    const orbit = db.createSession(workspace.id, "Orbit", "codex", "p", "m", "high");
+    expect(db.getSession(orbit.id)?.providerId).toBe("p");
+    const bot = db.createBotSession("Bot", "p", "m", "low");
+    expect(bot.ownerKind).toBe("bot");
     db.upsertBotChannel({
       id: "c",
       channelType: "wechat_ilink",
@@ -54,12 +53,12 @@ describe("kernel database extensions", () => {
       createdAt: 1,
       updatedAt: 1,
     });
-    const peer = db.ensurePeerBotSession("c", "peer", "p", "m", null, "orbit");
-    expect(peer.engine).toBe("orbit");
+    const peer = db.ensurePeerBotSession("c", "peer", "p", "m", null);
+    expect(peer.providerId).toBe("p");
     db.close();
     const reopened = OrbitDb.open(target);
-    expect(reopened.getSession(orbit.id)?.engine).toBe("orbit");
-    expect(reopened.getSession("legacy")?.engine).toBe("codex");
+    expect(reopened.getSession(orbit.id)?.model).toBe("m");
+    expect(reopened.getSession("legacy")?.title).toBe("Old");
     reopened.close();
   });
 
@@ -122,10 +121,8 @@ describe("kernel database extensions", () => {
     const source = db.createSession(workspace.id, "S", "codex", null, null, null);
     const fork = db.forkSessionHistory(source, "native", 0, {
       sessionId: "fixed-fork-id",
-      engine: "orbit",
     });
     expect(fork.id).toBe("fixed-fork-id");
-    expect(fork.engine).toBe("orbit");
     expect(fork.nativeSessionId).toBe("native");
     db.insertSessionOperation("fork:fixed-fork-id", "fork", "fixed-fork-id", {
       sourceSessionId: source.id,

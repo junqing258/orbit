@@ -36,8 +36,6 @@ async function startKernelBackend() {
   const settings = db.loadSettings();
   db.saveSettings({
     ...settings,
-    codexPath: "/definitely/missing/codex",
-    defaultEngine: "orbit",
     defaultProviderId: "mock",
     defaultModel: "mock-model",
     staticServer: { ...settings.staticServer, enabled: false },
@@ -129,24 +127,22 @@ async function openEvents(handle: BackendHandle) {
 }
 
 describe("independent kernel through the HTTP backend", () => {
-  it("serves a full Orbit engine turn without any codex CLI", async () => {
+  it("serves a full kernel turn through the HTTP backend", async () => {
     const { handle, mock, workspaceDir } = await startKernelBackend();
-    const caps = await rpc<{ engine: string; supported: boolean }>(
+    const caps = await rpc<{ supported: boolean }>(
       handle,
       "kernel_capabilities",
     );
-    expect(caps.engine).toBe("orbit");
     if (process.platform === "darwin") expect(caps.supported).toBe(true);
     const workspace = await rpc<{ id: string }>(handle, "workspace_add", {
       rootPath: workspaceDir,
       name: "Kernel",
     });
-    const session = await rpc<{ id: string; engine: string }>(
+    const session = await rpc<{ id: string }>(
       handle,
       "session_create",
       { workspaceId: workspace.id, providerId: "mock", model: "mock-model" },
     );
-    expect(session.engine).toBe("orbit");
     const events = await openEvents(handle);
     const sent = await rpc<{ taskId: string; runtimeId: string }>(
       handle,
@@ -189,14 +185,13 @@ describe("independent kernel through the HTTP backend", () => {
       modelProvider: "openai-responses",
     });
     expect(routes[0].endpoint).toContain("/responses");
-    const runtimes = await rpc<Array<{ id: string; engine: string; processId: number | null }>>(
+    const runtimes = await rpc<Array<{ id: string; processId: number | null }>>(
       handle,
       "runtime_list",
     );
     expect(runtimes).toContainEqual(
       expect.objectContaining({
         id: sent.runtimeId,
-        engine: "orbit",
         processId: null,
       }),
     );

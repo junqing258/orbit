@@ -8,10 +8,8 @@ import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 
 const sources: Record<RequestRouteDiagnostic["configSource"], string> = {
-  codex_config: "Codex 进程配置",
-  thread_override: "Codex 会话覆盖配置",
   kernel_config: "独立内核配置",
-  unavailable: "无法读取 Codex 配置",
+  unavailable: "无法读取配置",
 };
 const statuses: Record<string, string> = {
   dispatching: "正在发送", running: "进行中", completed: "已完成", failed: "失败", interrupted: "已停止",
@@ -30,15 +28,15 @@ function RouteDetails({ route }: { route: RequestRouteDiagnostic }) {
     <div className="space-y-2.5 border-t border-hairline p-3 text-[11px]">
       {mismatch && <p role="alert" className="rounded bg-danger-soft p-2 text-destructive">请求地址与配置不一致</p>}
       <dl className="space-y-2">
-        <div><dt className="text-steel">Orbit 所选 Base URL</dt><dd className="break-all font-mono text-ink">{route.selectedBaseUrl ?? "默认环境"}</dd></div>
+        <div><dt className="text-steel">Orbit 所选 Base URL</dt><dd className="break-all font-mono text-ink">{route.selectedBaseUrl ?? "未配置"}</dd></div>
         <div><dt className="text-steel">生效 Base URL · <span>{sources[route.configSource]}</span></dt><dd className="break-all font-mono text-ink">{route.effectiveBaseUrl ?? "未知，未读取到配置"}</dd></div>
         <div className="rounded bg-soft-cloud p-2"><dt className="text-steel">请求 Endpoint（按生效配置）</dt><dd className="break-all font-mono text-ink">{route.endpoint ?? "未知"}</dd></div>
         {route.observedEndpoint ? (
           <div className="rounded bg-soft-cloud p-2"><dt className="text-steel">HTTP 错误回传的请求地址</dt><dd className="break-all font-mono text-ink">{route.observedEndpoint}</dd></div>
         ) : (
-          <div className="text-steel">尚未观测到网络地址；CLI 未回传 HTTP 请求 URL。</div>
+          <div className="text-steel">尚未观测到 HTTP 错误回传的请求地址。</div>
         )}
-        <div><dt className="text-steel">模型</dt><dd className="break-all font-mono text-ink">{route.model ?? "默认模型"}</dd></div>
+        <div><dt className="text-steel">模型</dt><dd className="break-all font-mono text-ink">{route.model ?? "未指定模型"}</dd></div>
         <div><dt className="text-steel">内核 / 协议标识</dt><dd className="break-all font-mono text-ink">{route.modelProvider ?? "未知"}</dd></div>
         <div><dt className="text-steel">供应商 ID / 配置版本</dt><dd className="break-all font-mono text-ink">{route.providerId} / {route.configVersion}</dd></div>
         <div><dt className="text-steel">Runtime / 任务 ID</dt><dd className="break-all font-mono text-ink">{route.runtimeId}<br />{route.taskId}</dd></div>

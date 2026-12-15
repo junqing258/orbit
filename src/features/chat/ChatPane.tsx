@@ -448,7 +448,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
     }
   }, [effortOptions, effort]);
 
-  // Load Codex custom prompts & skills for the active workspace
+  // Load custom prompts & skills for the active workspace
   useEffect(() => {
     let cancelled = false;
     void ipc
@@ -1068,7 +1068,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
 
   /**
    * Executes a slash invocation (`/command [args]`). Returns `true` if handled as a slash command,
-   * or `false` if the text is not a recognized command and should be sent to Codex as-is.
+   * or `false` if the text is not a recognized command and should be sent to the agent as-is.
    */
   const executeSlashCommand = async (
     rawName: string,
@@ -1361,7 +1361,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
       return;
     }
 
-    // Skill item: attach as native Codex skill chip and clear `/skill` text
+    // Skill item: attach as native skill chip and clear `/skill` text
     appendAttachments([
       {
         path: item.command.path,
@@ -1631,7 +1631,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           </div>
         )}
 
-        {/* Floating Prompt Composer — minimal Codex/ChatGPT card */}
+        {/* Floating Prompt Composer */}
         {/* 输入区背景遮罩用 w-screen 横向铺满面板，必须裁掉横向溢出，避免底部出现横向滚动条。 */}
         <div
           ref={composerOverlayRef}
@@ -1879,7 +1879,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
                   placeholder={
                     activeSession?.isArchived
                       ? "此会话已归档，恢复后可继续聊天"
-                      : showNextStep ? nextStep! : "和 Codex 一起工作"
+                      : showNextStep ? nextStep! : "和 Orbit 一起工作"
                   }
                   className={`min-h-[44px] border-0 bg-transparent px-1 py-0.5 text-[14px] leading-[1.55] tracking-[-0.01em] text-ink shadow-none ${showNextStep ? "absolute inset-0 h-full placeholder:text-transparent" : "placeholder:text-mute/75"} focus-visible:border-0 focus-visible:ring-0`}
                 />

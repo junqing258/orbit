@@ -308,7 +308,7 @@ export function RightPanel({ headerActions }: RightPanelProps) {
                       </span>
                     </div>
                     <div className="flex items-center justify-between px-1 font-mono text-[11px] tabular-nums">
-                      <span>PID: {rt.processId ?? "-"}</span>
+                      <span>{rt.processId === null ? "内置运行时" : `PID: ${rt.processId}`}</span>
                       <span>运行中任务: {rt.activeTasks}</span>
                     </div>
                   </CardContent>

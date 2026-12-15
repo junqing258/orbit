@@ -12,7 +12,6 @@ export const DEFAULT_STATIC_SERVER_SETTINGS: StaticServerSettings = {
 };
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  codexPath: null,
   defaultProviderId: null,
   defaultModel: "gpt-5.3-codex",
   defaultReasoningEffort: "medium",
@@ -20,7 +19,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   sandboxMode: "workspace-write",
   theme: "system",
   staticServer: { ...DEFAULT_STATIC_SERVER_SETTINGS },
-  defaultEngine: "codex",
   kernel: {
     autoCompact: false,
     compactThresholdTokens: null,
