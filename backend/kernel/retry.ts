@@ -263,6 +263,9 @@ export function failureText(
   const status = exc.status;
   if (status === 0) return `No answer from ${hostName}${retried}: ${detail}`;
   if (status === 401) {
+    if (hostName === "chatgpt.com" || hostName === "chat.openai.com") {
+      return `${hostName} did not accept the ChatGPT OAuth token (HTTP 401): ${detail} Re-authenticate in Codex CLI or CC Switch.`;
+    }
     return `${hostName} did not accept the API key (HTTP 401): ${detail} Check the key in the provider settings.`;
   }
   if (status === 402 || exc.code === "insufficient_quota") {

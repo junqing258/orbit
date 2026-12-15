@@ -76,11 +76,20 @@ pnpm dev
 | `pnpm test:electron:unit` | Electron 单元测试 |
 | `pnpm test:e2e` | 浏览器端到端测试 |
 | `pnpm test:e2e:electron` | 桌面端到端测试 |
+| `pnpm test:e2e:live` | 使用真实 DeepSeek Flash 的 Agent 集成测试 |
 | `pnpm test:all` | 运行脚本定义的类型检查与测试集合 |
 | `pnpm electron:build arm64` | 构建 macOS Apple Silicon 应用与 DMG |
 | `pnpm electron:build x64` | 构建 macOS Intel 应用与 DMG |
 
 macOS 打包需要可用的签名证书，可参考 `scripts/README.md` 与 `docs/electron-release-candidate.md`。
+
+### 真实模型集成测试
+
+通过运行环境提供 `DEEPSEEK_API_KEY` 后执行 `pnpm test:e2e:live`。用例在临时工作区验证源码修复、拒绝越界写入后的回退，以及重启 daemon 后续跑原会话。文件读写用例要求 Agent 读取两份 JSON、编写并运行报表脚本，再由测试程序替换输入、独立复跑并验证结果。默认关闭思考模式，设置 `ORBIT_LIVE_THINKING=1` 可用思考模式运行同一用例。每次运行会调用付费 API，串行执行且关闭测试重试。
+
+使用 `pnpm test:e2e:live -g 'invokes'` 单独验证工具调用。需要将 `officecli`、`unzip` 和已配置的 `ego-browser` 加入 PATH。用例验证 Agent 通过 officecli 创建并回读 DOCX，以及通过 ego-browser 操作本机测试页面并提取点击后显示的随机值。
+
+可靠性用例的诊断文件 `deepseek-live.json` 位于 `test-results/live/` 的用例目录内，包含请求次数、模型返回的 token 用量、路由、审批决定和命令退出码。
 
 ## 构建打包
 

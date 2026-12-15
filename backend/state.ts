@@ -17,7 +17,13 @@ import {
   type CcSwitchStatus,
   loadCcswitchCodexProviders,
 } from "./providers/ccswitch";
+import {
+  ensureFreshCodexOAuth,
+  isChatGptCodexBaseUrl,
+  type CodexOAuthState,
+} from "./providers/codex-oauth";
 import { OrbitKernelAdapter } from "./kernel/adapter";
+import type { TransportConfig } from "./kernel/types";
 import { reconcileSessionOperations } from "./kernel/session-cleanup";
 import { CredentialStore } from "./storage/credentials";
 import { OrbitDb } from "./storage/db";
@@ -51,6 +57,7 @@ export interface RuntimeProviderConfig {
   authMode?: "bearer" | "x-api-key" | "none";
   headers?: Record<string, string>;
   requestExtra?: Record<string, unknown> | null;
+  oauth?: CodexOAuthState | null;
 }
 
 export type OrbitBridgeEvent =
@@ -316,12 +323,16 @@ export class AppState {
 
   resolveProviderWithSecret(
     providerId: string,
-  ): { provider: Provider; apiKey: string | null } | null {
+  ): { provider: Provider; apiKey: string | null; oauth?: CodexOAuthState | null } | null {
     const record = this.ccswitchRecords.find(
       (item) => item.provider.id === providerId,
     );
     if (record) {
-      return { provider: record.provider, apiKey: record.apiKey };
+      return {
+        provider: record.provider,
+        apiKey: record.apiKey,
+        oauth: record.oauth ?? null,
+      };
     }
     const custom = this.db
       .listCustomProviders()
@@ -331,7 +342,48 @@ export class AppState {
     if (custom.credentialRef) {
       secret = this.credentials.getSecret(custom.credentialRef);
     }
-    return { provider: custom, apiKey: secret };
+    return { provider: custom, apiKey: secret, oauth: null };
+  }
+
+  kernelTransportConfig(): TransportConfig | undefined {
+    const kernel = this.db.loadSettings().kernel ?? {};
+    const merged: TransportConfig = {};
+    if (kernel.proxyUrl) merged.proxy = kernel.proxyUrl;
+    if (kernel.noProxy) merged.noProxy = kernel.noProxy;
+    if (kernel.caCert) merged.caCert = kernel.caCert;
+    return Object.keys(merged).length > 0 ? merged : undefined;
+  }
+
+  syncProviderOAuth(
+    providerId: string,
+    apiKey: string,
+    headers?: Record<string, string>,
+  ): void {
+    const record = this.ccswitchRecords.find(
+      (item) => item.provider.id === providerId,
+    );
+    if (!record) return;
+    record.apiKey = apiKey;
+    record.provider.hasCredential = Boolean(apiKey.trim().length > 0);
+    if (headers && Object.keys(headers).length > 0) {
+      record.provider.headers = { ...(record.provider.headers ?? {}), ...headers };
+    }
+  }
+
+  async resolveFreshProviderAuth(
+    providerId: string,
+    oauth: CodexOAuthState | null | undefined,
+    options?: { forceRefresh?: boolean; transport?: TransportConfig },
+  ): Promise<{ apiKey: string; headers: Record<string, string> } | null> {
+    if (!oauth) return null;
+    const fresh = await ensureFreshCodexOAuth(oauth, {
+      forceRefresh: options?.forceRefresh,
+      transport: options?.transport ?? this.kernelTransportConfig(),
+    });
+    if (fresh) {
+      this.syncProviderOAuth(providerId, fresh.apiKey, fresh.headers);
+    }
+    return fresh;
   }
 
   resolveRuntimeProvider(providerId: string): RuntimeProviderConfig {
@@ -346,7 +398,7 @@ export class AppState {
         `provider error: 未找到所选供应商: ${providerId}，请重新选择供应商`,
       );
     }
-    const { provider, apiKey } = resolved;
+    const { provider, apiKey, oauth } = resolved;
     if (!provider.enabled) {
       throw new Error("provider error: 所选供应商不可用");
     }
@@ -362,11 +414,19 @@ export class AppState {
     ) {
       throw new Error("provider error: 所选供应商的 Base URL 必须是 HTTP(S) 地址");
     }
-    if (
-      provider.hasCredential &&
-      (!apiKey || apiKey.trim().length === 0)
-    ) {
+    const hasApiKey = Boolean(apiKey && apiKey.trim().length > 0);
+    const hasRefreshableOAuth = Boolean(oauth?.refreshToken);
+    if (provider.hasCredential && !hasApiKey && !hasRefreshableOAuth) {
       throw new Error("provider error: 无法读取所选供应商的 API Key，请检查供应商设置");
+    }
+    if (
+      isChatGptCodexBaseUrl(provider.baseUrl) &&
+      !hasApiKey &&
+      !hasRefreshableOAuth
+    ) {
+      throw new Error(
+        "provider error: 未找到 OpenAI ChatGPT 登录凭据，请先在 Codex CLI 或 CC Switch 中登录 OpenAI 账号",
+      );
     }
     const apiFormat: ProviderFormat = provider.apiFormat ?? "openai-responses";
     const authMode =
@@ -381,6 +441,7 @@ export class AppState {
       authMode,
       headers: provider.headers ?? {},
       requestExtra: provider.requestExtra ?? null,
+      oauth: oauth ?? null,
     };
   }
 

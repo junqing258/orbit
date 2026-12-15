@@ -15,6 +15,7 @@ import {
   readResponsesStream,
   textOf,
 } from "./base";
+import { isChatGptCodexBaseUrl } from "../../providers/codex-oauth";
 import { sanitizeRequestExtra } from "./request-extra";
 
 const UNSENT_ID = new Set(["message", "reasoning", "function_call"]);
@@ -208,16 +209,17 @@ export class ResponsesProvider implements ModelProvider {
       return item;
     });
     const effort = (cfg.reasoning_effort as string | null | undefined) ?? "medium";
+    const chatgptCodex = isChatGptCodexBaseUrl(cfg.api_base);
     const body: Record<string, unknown> = {
       model: cfg.model,
-      instructions: host.prompt,
+      instructions: host.prompt || (chatgptCodex ? "You are a helpful assistant." : host.prompt),
       input: items,
       tools: this.tools(host.tools),
       parallel_tool_calls: cfg.parallel_tool_calls !== false,
       reasoning: { effort },
       store: false,
       include: ["reasoning.encrypted_content"],
-      stream: cfg.stream !== false,
+      stream: chatgptCodex ? true : cfg.stream !== false,
     };
     if (cfg.service_tier !== undefined && cfg.service_tier !== null) {
       body.service_tier = cfg.service_tier;
@@ -247,6 +249,7 @@ export class ResponsesProvider implements ModelProvider {
       headers.session_id = sessionUuid(host.meta.session_id);
     }
     const url = `${cfg.api_base.replace(/\/+$/u, "")}/responses`;
+    const stream = isChatGptCodexBaseUrl(cfg.api_base) ? true : cfg.stream !== false;
     const out = await postJson({
       host,
       url,
@@ -254,7 +257,7 @@ export class ResponsesProvider implements ModelProvider {
       body,
       key: "input",
       token,
-      stream: cfg.stream !== false,
+      stream,
       streamReader: async (lines) =>
         readResponsesStream(lines, (kind, data) => host._on_stream(kind, data)),
     });

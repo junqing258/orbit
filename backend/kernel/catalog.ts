@@ -4,6 +4,10 @@ import type {
   ProviderModel,
   ProviderTestResult,
 } from "../types";
+import {
+  isChatGptCodexBaseUrl,
+  readCodexClientVersion,
+} from "../providers/codex-oauth";
 import { contextWindowFor } from "./pricing";
 import {
   readResponseText,
@@ -117,7 +121,8 @@ function parseModelItem(item: unknown): ProviderModel | null {
   }
   if (!item || typeof item !== "object" || Array.isArray(item)) return null;
   const record = item as Record<string, unknown>;
-  const rawId = record.id ?? record.model ?? record.name;
+  if (record.visibility === "hide" || record.supported_in_api === false) return null;
+  const rawId = record.id ?? record.slug ?? record.model ?? record.name;
   if (typeof rawId !== "string" || !rawId.trim()) return null;
   const id = rawId.trim();
   const displayRaw = record.display_name ?? record.displayName;
@@ -125,6 +130,18 @@ function parseModelItem(item: unknown): ProviderModel | null {
     typeof displayRaw === "string" && displayRaw.trim() && displayRaw.trim() !== id
       ? displayRaw.trim()
       : null;
+  const reasoningLevels = Array.isArray(record.supported_reasoning_levels)
+    ? record.supported_reasoning_levels
+        .map((entry) => {
+          if (typeof entry === "string") return entry.trim().toLowerCase();
+          if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+            const effort = (entry as Record<string, unknown>).effort;
+            return typeof effort === "string" ? effort.trim().toLowerCase() : "";
+          }
+          return "";
+        })
+        .filter((entry) => entry.length > 0)
+    : [];
   const contextRaw =
     record.context_window ??
     record.contextWindow ??
@@ -136,7 +153,7 @@ function parseModelItem(item: unknown): ProviderModel | null {
   return enrichModel({
     id,
     displayName,
-    reasoningLevels: [],
+    reasoningLevels,
     contextWindow,
     source: "remote",
   });
@@ -212,8 +229,11 @@ export async function listRemoteModels(
       }
       return out;
     }
+    const modelsUrl = isChatGptCodexBaseUrl(base)
+      ? `${base}/models?client_version=${encodeURIComponent(readCodexClientVersion())}`
+      : `${base}/models`;
     const { status, body } = await getJson(
-      `${base}/models`,
+      modelsUrl,
       headers,
       config.transport,
       10_000,
@@ -263,6 +283,7 @@ export function mergeModelCatalog(
 function minimalRequestBody(
   format: ProviderFormat,
   model: string,
+  baseUrl = "",
 ): Record<string, unknown> {
   if (format === "anthropic") {
     return {
@@ -277,6 +298,15 @@ function minimalRequestBody(
       max_tokens: 1,
       messages: [{ role: "user", content: "ping" }],
       stream: false,
+    };
+  }
+  if (isChatGptCodexBaseUrl(baseUrl)) {
+    return {
+      model,
+      instructions: "Reply with OK.",
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "ping" }] }],
+      store: false,
+      stream: true,
     };
   }
   return {
@@ -327,7 +357,12 @@ export async function probeProvider(
   if (format === "anthropic") {
     headers["anthropic-version"] = "2023-06-01";
   }
-  const listPath = format === "anthropic" ? `${base}/models?limit=1` : `${base}/models`;
+  const listPath =
+    format === "anthropic"
+      ? `${base}/models?limit=1`
+      : isChatGptCodexBaseUrl(base)
+        ? `${base}/models?client_version=${encodeURIComponent(readCodexClientVersion())}`
+        : `${base}/models`;
   let statusCode: number | null = null;
   try {
     const list = await getJson(listPath, headers, config.transport, 10_000);
@@ -349,7 +384,7 @@ export async function probeProvider(
       };
     }
     // Some gateways do not expose GET /models: probe with a minimal completion.
-    const body = minimalRequestBody(format, defaultProbeModel(config, format));
+    const body = minimalRequestBody(format, defaultProbeModel(config, format), config.baseUrl);
     const requestHeaders: Record<string, string> = {
       "Content-Type": "application/json",
       ...authHeaders({

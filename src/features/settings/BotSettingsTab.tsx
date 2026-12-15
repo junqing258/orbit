@@ -14,7 +14,7 @@ import { BotMascot } from "@/components/BotMascot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
 import type { BotChannelView, BotConnectionStatus, WeChatChannelSettings } from "@/lib/ipc/types";
 import { useBotStore } from "@/stores/botStore";
 import { useProviderStore } from "@/stores/providerStore";
@@ -321,7 +321,7 @@ export function BotSettingsTab() {
               >
                 模型供应商
               </label>
-              <select
+              <Select
                 id="bot-provider-select"
                 value={settingsDraft.providerId ?? ""}
                 onChange={(e) =>
@@ -331,7 +331,7 @@ export function BotSettingsTab() {
                     model: null,
                   }))
                 }
-                className="h-8 w-full rounded-[6px] border border-hairline bg-card px-2.5 text-xs text-ink outline-none focus:border-ink"
+                className="h-8 text-xs"
               >
                 <option value="">
                   跟随 Orbit 默认供应商
@@ -347,7 +347,7 @@ export function BotSettingsTab() {
                       {p.defaultModel ? ` · ${p.defaultModel}` : ""}
                     </option>
                   ))}
-              </select>
+              </Select>
             </div>
 
             <p className="text-xs text-muted-foreground">

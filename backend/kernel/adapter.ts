@@ -538,6 +538,15 @@ export class OrbitKernelAdapter implements AgentKernel {
       ),
     ];
     const deniedWriteRoots = [path.resolve(this.dataDir)];
+    const transportConfig = (() => {
+      const specTransport =
+        (spec as unknown as { transport?: KernelConfig["transport"] }).transport ?? {};
+      const merged: NonNullable<KernelConfig["transport"]> = { ...specTransport };
+      if (kernelSettings.proxyUrl) merged.proxy = kernelSettings.proxyUrl;
+      if (kernelSettings.noProxy) merged.noProxy = kernelSettings.noProxy;
+      if (kernelSettings.caCert) merged.caCert = kernelSettings.caCert;
+      return Object.keys(merged).length > 0 ? merged : undefined;
+    })();
     const cfg: KernelConfig = {
       model,
       api_base: baseUrl,
@@ -545,7 +554,23 @@ export class OrbitKernelAdapter implements AgentKernel {
       apiKey: spec.apiKey ?? null,
       authMode:
         spec.authMode ?? (format === "anthropic" ? "x-api-key" : "bearer"),
-      headers: spec.headers,
+      headers: spec.headers ? { ...spec.headers } : undefined,
+      resolveAuth: spec.oauth
+        ? async (forceRefresh = false) => {
+            const fresh = await this.state.resolveFreshProviderAuth(
+              spec.providerId,
+              spec.oauth,
+              { forceRefresh, transport: transportConfig },
+            );
+            if (fresh) {
+              spec.apiKey = fresh.apiKey;
+              if (Object.keys(fresh.headers).length > 0) {
+                spec.headers = { ...(spec.headers ?? {}), ...fresh.headers };
+              }
+            }
+            return fresh;
+          }
+        : undefined,
       reasoning_effort: req.reasoningEffort ?? loop.config.reasoningEffort ?? settings.defaultReasoningEffort,
       reasoning_summary: format === "openai-responses" ? "auto" : undefined,
       max_output_tokens: null,
@@ -588,15 +613,7 @@ export class OrbitKernelAdapter implements AgentKernel {
       envOverrides,
       networkAccess: kernelSettings.networkAccess === true,
       sessionId: req.sessionId,
-      transport: (() => {
-        const specTransport =
-          (spec as unknown as { transport?: KernelConfig["transport"] }).transport ?? {};
-        const merged: NonNullable<KernelConfig["transport"]> = { ...specTransport };
-        if (kernelSettings.proxyUrl) merged.proxy = kernelSettings.proxyUrl;
-        if (kernelSettings.noProxy) merged.noProxy = kernelSettings.noProxy;
-        if (kernelSettings.caCert) merged.caCert = kernelSettings.caCert;
-        return Object.keys(merged).length > 0 ? merged : undefined;
-      })(),
+      transport: transportConfig,
     };
     const toolRegistry = new ToolRegistry({
       sessionId: req.sessionId,

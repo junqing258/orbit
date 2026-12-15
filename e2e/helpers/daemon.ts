@@ -111,7 +111,14 @@ function waitForReady(child: ChildProcess, url: string): Promise<void> {
   });
 }
 
-export async function startDaemon(): Promise<E2EDaemon> {
+interface TestProvider {
+  id: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
+
+export async function startDaemon(provider?: TestProvider): Promise<E2EDaemon> {
   await ensureDaemonBinaries();
 
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-e2e-"));
@@ -119,7 +126,26 @@ export async function startDaemon(): Promise<E2EDaemon> {
   const dataDir = path.join(rootDir, "data");
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(dataDir, { recursive: true });
-  const mock = await startMockLlm();
+  const mock = provider ? null : await startMockLlm();
+  const providerId = provider?.id ?? "mock";
+  const model = provider?.model ?? "mock-model";
+  const baseUrl = provider?.baseUrl ?? mock!.baseUrl;
+  const credentialRef = provider ? `orbit:provider:${provider.id}` : null;
+  const localDataDir = process.platform === "darwin"
+    ? path.join(homeDir, "Library", "Application Support")
+    : path.join(homeDir, "xdg-data");
+  if (provider && credentialRef) {
+    const credentialsDir = path.join(localDataDir, "Orbit");
+    fs.mkdirSync(credentialsDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(credentialsDir, ".credentials.json"),
+      JSON.stringify({ [credentialRef]: provider.apiKey }),
+      { mode: 0o600 },
+    );
+  }
+  // Tool subprocesses must not inherit the live provider credential.
+  const childEnv = { ...process.env };
+  delete childEnv.DEEPSEEK_API_KEY;
 
   const port = await freePort();
   const token = crypto.randomUUID();
@@ -146,8 +172,9 @@ export async function startDaemon(): Promise<E2EDaemon> {
       {
         cwd: REPO_ROOT,
         env: {
-          ...process.env,
+          ...childEnv,
           HOME: homeDir,
+          ...(provider ? { XDG_DATA_HOME: localDataDir, LOCALAPPDATA: localDataDir } : {}),
           CODEX_HOME: path.join(homeDir, ".codex"),
           ORBIT_NATIVE_HELPER_DIR: path.join(REPO_ROOT, "native", "macos", "bin"),
         },
@@ -166,7 +193,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
     await waitForReady(child, url);
   } catch (error) {
     child.kill("SIGKILL");
-    await mock.close().catch(() => undefined);
+    await mock?.close().catch(() => undefined);
     throw new Error(`${String(error)}\n${stderr}`);
   }
 
@@ -217,30 +244,32 @@ export async function startDaemon(): Promise<E2EDaemon> {
         `INSERT OR REPLACE INTO providers (
            id, name, source, agent_type, base_url, credential_ref,
            default_model, config_version, enabled, extra_json, updated_at
-         ) VALUES (?, ?, 'custom', 'codex', ?, NULL, ?, 'mock-v1', 1, ?, ?)`,
+         ) VALUES (?, ?, 'custom', 'codex', ?, ?, ?, ?, 1, ?, ?)`,
       ).run(
-        "mock",
-        "Mock Provider",
-        mock.baseUrl,
-        "mock-model",
+        providerId,
+        provider ? providerId : "Mock Provider",
+        baseUrl,
+        credentialRef,
+        model,
+        provider ? "live-v1" : "mock-v1",
         JSON.stringify({
-          apiFormat: "openai-responses",
+          apiFormat: provider ? "openai-chat" : "openai-responses",
           authMode: "bearer",
           models: [
             {
-              id: "mock-model",
-              displayName: "Mock Model",
-              reasoningLevels: ["low", "medium", "high"],
-              contextWindow: 128000,
+              id: model,
+              displayName: provider ? model : "Mock Model",
+              reasoningLevels: provider ? ["none", "high"] : ["low", "medium", "high"],
+              contextWindow: provider ? 1_048_576 : 128000,
               autoCompactTokenLimit: null,
             },
-            {
+            ...(provider ? [] : [{
               id: "mock-model-2",
               displayName: "Mock Model 2",
               reasoningLevels: ["low", "medium", "high"],
               contextWindow: 128000,
               autoCompactTokenLimit: null,
-            },
+            }]),
           ],
         }),
         Date.now(),
@@ -255,8 +284,8 @@ export async function startDaemon(): Promise<E2EDaemon> {
   await rpc("settings_update", {
     settings: {
       ...settings,
-      defaultProviderId: "mock",
-      defaultModel: "mock-model",
+      defaultProviderId: providerId,
+      defaultModel: model,
       staticServer: { ...staticServer, enabled: false },
       kernel: { ...kernel, progressUpdates: false },
     },
@@ -268,7 +297,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
     dataDir,
     homeDir,
     rootDir,
-    mockBaseUrl: mock.baseUrl,
+    mockBaseUrl: mock?.baseUrl ?? "",
     rpc,
     seedWorkspace: async (name) => {
       const rootPath = daemon.makeDirectory(name ?? "workspace");
@@ -281,8 +310,8 @@ export async function startDaemon(): Promise<E2EDaemon> {
       rpc<DaemonSession>("session_create", {
         workspaceId,
         title,
-        providerId: "mock",
-        model: "mock-model",
+        providerId,
+        model,
       }),
     seedMessages: async (sessionId, count, prefix) => {
       await httpJson("/test/seed-messages", {
@@ -316,7 +345,7 @@ export async function startDaemon(): Promise<E2EDaemon> {
     },
     stop: async () => {
       await stopChild();
-      await mock.close().catch(() => undefined);
+      await mock?.close().catch(() => undefined);
       fs.rmSync(rootDir, { recursive: true, force: true });
     },
   };

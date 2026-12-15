@@ -692,20 +692,49 @@ export class AgentLoop {
     }
   }
 
-  /** Request-layer retries (HTTP 5xx and connection failures). */
+  /** Request-layer retries (HTTP 5xx, OAuth 401 refresh, and connection failures). */
   private async sendRequest(host: ProviderHost, token: string | null): Promise<NormalizedResponse> {
     const cfg = this.cfg!;
     const limit = this.retryLimit(cfg, "request_max_retries");
     const signal = this.controller!.signal;
+    let currentToken = token;
+    let authRefreshed = false;
+    if (cfg.resolveAuth) {
+      const fresh = await cfg.resolveAuth(false);
+      if (fresh) {
+        currentToken = fresh.apiKey;
+        cfg.apiKey = fresh.apiKey;
+        host.cfg.apiKey = fresh.apiKey;
+        if (fresh.headers && Object.keys(fresh.headers).length > 0) {
+          cfg.headers = { ...(cfg.headers ?? {}), ...fresh.headers };
+          host.cfg.headers = { ...(host.cfg.headers ?? {}), ...fresh.headers };
+        }
+      }
+    }
     let lastError: unknown = null;
     for (let attempt = 0; attempt <= limit; attempt += 1) {
       if (signal.aborted) throw new CancelledError();
       try {
-        return await this.sendOnce(host, token);
+        return await this.sendOnce(host, currentToken);
       } catch (error) {
         if (error instanceof CancelledError) throw error;
         lastError = error;
         if (error instanceof HttpStatusError) {
+          if (error.status === 401 && !authRefreshed && cfg.resolveAuth) {
+            authRefreshed = true;
+            const fresh = await cfg.resolveAuth(true);
+            if (fresh) {
+              currentToken = fresh.apiKey;
+              cfg.apiKey = fresh.apiKey;
+              host.cfg.apiKey = fresh.apiKey;
+              if (fresh.headers && Object.keys(fresh.headers).length > 0) {
+                cfg.headers = { ...(cfg.headers ?? {}), ...fresh.headers };
+                host.cfg.headers = { ...(host.cfg.headers ?? {}), ...fresh.headers };
+              }
+              attempt -= 1;
+              continue;
+            }
+          }
           const modelError = new ModelError(error.status, error.body);
           if (
             error.status < 500 ||

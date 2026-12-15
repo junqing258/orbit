@@ -293,7 +293,19 @@ async function providerListModels(
   if (!target) return [];
   const resolved = state.resolveProviderWithSecret(target);
   if (!resolved) return [];
-  const { provider, apiKey } = resolved;
+  const { provider, oauth } = resolved;
+  let apiKey = resolved.apiKey;
+  let headers = provider.headers ? { ...provider.headers } : undefined;
+  const transport = state.kernelTransportConfig();
+  if (oauth) {
+    const fresh = await state.resolveFreshProviderAuth(provider.id, oauth, { transport });
+    if (fresh) {
+      apiKey = fresh.apiKey;
+      if (Object.keys(fresh.headers).length > 0) {
+        headers = { ...(headers ?? {}), ...fresh.headers };
+      }
+    }
+  }
   const format: ProviderFormat = isProviderFormat(provider.apiFormat)
     ? provider.apiFormat
     : "openai-responses";
@@ -302,9 +314,10 @@ async function providerListModels(
     apiKey,
     apiFormat: format,
     authMode: provider.authMode ?? (format === "anthropic" ? "x-api-key" : "bearer"),
-    headers: provider.headers,
+    headers,
     defaultModel: provider.defaultModel,
     models: provider.models,
+    transport,
   });
   return mergeModelCatalog(provider.models ?? [], remote, provider.defaultModel);
 }
@@ -392,6 +405,7 @@ async function suggestNextStep(
   }));
   if (trimmed.length === 0) return null;
   const format: ProviderFormat = provider.apiFormat ?? "openai-responses";
+  const transport = state.kernelTransportConfig();
   const cfg: KernelConfig = {
     model,
     api_base: provider.baseUrl,
@@ -399,12 +413,20 @@ async function suggestNextStep(
     apiKey: provider.apiKey,
     authMode: provider.authMode,
     headers: provider.headers,
+    resolveAuth: provider.oauth
+      ? (forceRefresh = false) =>
+          state.resolveFreshProviderAuth(providerId, provider.oauth, {
+            forceRefresh,
+            transport,
+          })
+      : undefined,
     request_extra: provider.requestExtra,
     stream: true,
     max_output_tokens: 512,
     parallel_tool_calls: false,
     context_window: contextWindowFor(model),
     sessionId: session.id,
+    transport,
   };
   let text: string | null;
   try {
@@ -751,19 +773,57 @@ export async function dispatch(
         const format: ProviderFormat = isProviderFormat(resolved.provider.apiFormat)
           ? resolved.provider.apiFormat
           : "openai-responses";
-        const result: ProviderTestResult = await testProviderConnection(
+        const transport = state.kernelTransportConfig();
+        let apiKey = resolved.apiKey;
+        let headers = resolved.provider.headers ? { ...resolved.provider.headers } : undefined;
+        if (resolved.oauth) {
+          const fresh = await state.resolveFreshProviderAuth(providerId, resolved.oauth, {
+            transport,
+          });
+          if (fresh) {
+            apiKey = fresh.apiKey;
+            if (Object.keys(fresh.headers).length > 0) {
+              headers = { ...(headers ?? {}), ...fresh.headers };
+            }
+          }
+        }
+        let result: ProviderTestResult = await testProviderConnection(
           resolved.provider.baseUrl,
-          resolved.apiKey,
+          apiKey,
           {
             apiFormat: format,
             authMode:
               resolved.provider.authMode ??
               (format === "anthropic" ? "x-api-key" : "bearer"),
-            headers: resolved.provider.headers,
+            headers,
             defaultModel: resolved.provider.defaultModel,
             models: resolved.provider.models,
+            transport,
           },
         );
+        if (!result.ok && result.statusCode === 401 && resolved.oauth) {
+          const refreshed = await state.resolveFreshProviderAuth(providerId, resolved.oauth, {
+            forceRefresh: true,
+            transport,
+          });
+          if (refreshed) {
+            headers = { ...(headers ?? {}), ...refreshed.headers };
+            result = await testProviderConnection(
+              resolved.provider.baseUrl,
+              refreshed.apiKey,
+              {
+                apiFormat: format,
+                authMode:
+                  resolved.provider.authMode ??
+                  (format === "anthropic" ? "x-api-key" : "bearer"),
+                headers,
+                defaultModel: resolved.provider.defaultModel,
+                models: resolved.provider.models,
+                transport,
+              },
+            );
+          }
+        }
         return { ok: true, data: result };
       }
       case "provider_list_models":

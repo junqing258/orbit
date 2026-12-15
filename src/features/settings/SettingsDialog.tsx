@@ -24,7 +24,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import {
@@ -303,13 +303,13 @@ export function SettingsDialog() {
 
             <div className="px-3 pb-3">
               <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-steel" />
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-steel" />
                 <Input
                   value={navQuery}
                   onChange={(e) => setNavQuery(e.target.value)}
                   aria-label="搜索设置"
                   placeholder="搜索"
-                  className="h-9 rounded-[8px] pl-9 pr-3 text-[13px]"
+                  className="pl-9 pr-4"
                 />
               </div>
             </div>
@@ -558,9 +558,9 @@ export function SettingsDialog() {
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="space-y-1.5">
                     <span className="block font-medium text-ink">审批策略</span>
-                    <select
+                    <Select
                       aria-label="默认审批策略"
-                      className="h-9 w-full rounded-[6px] border border-hairline bg-card px-2 text-xs text-ink"
+                      className="text-xs"
                       value={settings?.approvalPolicy ?? "on-request"}
                       onChange={(e) =>
                         settings &&
@@ -570,13 +570,13 @@ export function SettingsDialog() {
                       <option value="on-request">按需审批（越权才询问）</option>
                       <option value="untrusted">严格审批</option>
                       <option value="never">从不审批（仍在沙箱内）</option>
-                    </select>
+                    </Select>
                   </label>
                   <label className="space-y-1.5">
                     <span className="block font-medium text-ink">沙箱模式</span>
-                    <select
+                    <Select
                       aria-label="默认沙箱模式"
-                      className="h-9 w-full rounded-[6px] border border-hairline bg-card px-2 text-xs text-ink"
+                      className="text-xs"
                       value={settings?.sandboxMode ?? "workspace-write"}
                       onChange={(e) =>
                         settings &&
@@ -586,13 +586,14 @@ export function SettingsDialog() {
                       <option value="workspace-write">workspace-write（仅工作区可写）</option>
                       <option value="read-only">read-only（只读）</option>
                       <option value="danger-full-access">danger-full-access（无沙箱，需明确启用）</option>
-                    </select>
+                    </Select>
                   </label>
                   <label className="space-y-1.5">
                     <span className="block font-medium text-ink">压缩阈值（tokens）</span>
                     <Input
                       type="number"
                       min={1}
+                      className="text-xs"
                       value={kernelSettings.compactThresholdTokens ?? ""}
                       placeholder="留空按模型窗口估算"
                       onChange={(e) => {

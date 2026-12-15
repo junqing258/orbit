@@ -11,6 +11,13 @@ import type {
   ProviderFormat,
   ProviderModel,
 } from "../types";
+import {
+  defaultCodexHomeDir,
+  isOfficialOpenAiBaseUrl,
+  resolveCodexOfficialAuth,
+  type CodexAuthBinding,
+  type CodexOAuthState,
+} from "./codex-oauth";
 import { isFileSync, now, parseJson } from "../util";
 
 export type { CcSwitchProviderRecord, CcSwitchStatus } from "../types";
@@ -28,11 +35,6 @@ export interface CcSwitchLoadOptions {
 
 export function defaultCcswitchDir(): string | null {
   return path.join(os.homedir(), ".cc-switch");
-}
-
-function defaultCodexHomeDir(): string {
-  const fromEnv = process.env.CODEX_HOME?.trim();
-  return fromEnv && fromEnv.length > 0 ? fromEnv : path.join(os.homedir(), ".codex");
 }
 
 export function computeConfigVersion(
@@ -261,23 +263,88 @@ function readCodexCliModels(cachePath: string | null): ProviderModel[] {
   return models;
 }
 
-function isOfficialCodexProvider(id: string, metaRaw: unknown): boolean {
+interface OfficialCodexMeta {
+  official: boolean;
+  authBinding: CodexAuthBinding | null;
+}
+
+function parseOfficialCodexMeta(id: string, metaRaw: unknown): OfficialCodexMeta {
   const lower = id.toLowerCase();
-  if (lower === "codex-official" || lower.startsWith("codex-official-")) {
-    return true;
+  let official = lower === "codex-official" || lower.startsWith("codex-official-");
+  let authBinding: CodexAuthBinding | null = null;
+  let meta: Record<string, unknown> | null = null;
+  if (typeof metaRaw === "string" && metaRaw.trim().length > 0) {
+    const parsed = parseJson<Record<string, unknown>>(metaRaw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      meta = parsed;
+    }
+  } else if (metaRaw && typeof metaRaw === "object" && !Array.isArray(metaRaw)) {
+    meta = metaRaw as Record<string, unknown>;
   }
-  if (typeof metaRaw !== "string" || metaRaw.trim().length === 0) return false;
-  const meta = parseJson<Record<string, unknown>>(metaRaw);
-  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return false;
-  if (meta.category === "official") return true;
-  const binding = meta.authBinding;
-  if (binding && typeof binding === "object" && !Array.isArray(binding)) {
-    const authProvider = (binding as Record<string, unknown>).authProvider;
-    if (typeof authProvider === "string" && authProvider.toLowerCase() === "codex_oauth") {
-      return true;
+  if (meta) {
+    if (meta.category === "official") official = true;
+    const binding = meta.authBinding;
+    if (binding && typeof binding === "object" && !Array.isArray(binding)) {
+      const record = binding as Record<string, unknown>;
+      const authProvider =
+        typeof record.authProvider === "string" && record.authProvider.trim().length > 0
+          ? record.authProvider.trim()
+          : null;
+      const accountId =
+        typeof record.accountId === "string" && record.accountId.trim().length > 0
+          ? record.accountId.trim()
+          : null;
+      if (authProvider || accountId) {
+        authBinding = { authProvider, accountId };
+      }
+      if (authProvider?.toLowerCase() === "codex_oauth") {
+        official = true;
+      }
     }
   }
-  return false;
+  return { official, authBinding };
+}
+
+function resolveOfficialProviderAuth(options: {
+  official: boolean;
+  authBinding: CodexAuthBinding | null;
+  fields: ExtractedProviderFields;
+  ccswitchDir: string;
+  codexHomeDir?: string | null;
+}): {
+  baseUrl: string;
+  apiKey: string | null;
+  headers: Record<string, string> | undefined;
+  hasCredential: boolean;
+  oauth: CodexOAuthState | null;
+} {
+  let baseUrl = options.fields.baseUrl;
+  let apiKey = options.fields.apiKey;
+  let headers: Record<string, string> | undefined;
+  let hasCredential = Boolean(apiKey && apiKey.trim().length > 0);
+  let oauth: CodexOAuthState | null = null;
+
+  if (options.official && !hasCredential) {
+    const resolved = resolveCodexOfficialAuth({
+      ccswitchDir: options.ccswitchDir,
+      codexHomeDir: options.codexHomeDir,
+      authBinding: options.authBinding,
+    });
+    if (resolved?.kind === "chatgpt_oauth") {
+      if (!options.fields.explicitBaseUrl || isOfficialOpenAiBaseUrl(baseUrl)) {
+        baseUrl = resolved.baseUrl;
+      }
+      apiKey = resolved.apiKey;
+      headers = Object.keys(resolved.headers).length > 0 ? resolved.headers : undefined;
+      hasCredential = resolved.hasCredential;
+      oauth = resolved.oauth;
+    } else if (resolved?.kind === "api_key") {
+      apiKey = resolved.apiKey;
+      hasCredential = true;
+    }
+  }
+
+  return { baseUrl, apiKey, headers, hasCredential, oauth };
 }
 
 function resolveOfficialModels(
@@ -332,21 +399,39 @@ function readFromSqlite(
       const isClaude = appType === "claude";
       const settings = parseJson(String(row.settings_config)) ?? null;
       const fields = isClaude ? extractClaudeFields(settings) : extractCodexFields(settings);
+      const officialMeta = isClaude
+        ? { official: false, authBinding: null }
+        : parseOfficialCodexMeta(id, row.meta);
       const resolved = isClaude
         ? { models: fields.models, defaultModel: fields.defaultModel }
-        : resolveOfficialModels(isOfficialCodexProvider(id, row.meta), fields, cliModels);
+        : resolveOfficialModels(officialMeta.official, fields, cliModels);
       const { models, defaultModel } = resolved;
+      const resolvedAuth = isClaude
+        ? {
+            baseUrl: fields.baseUrl,
+            apiKey: fields.apiKey,
+            headers: undefined,
+            hasCredential: Boolean(fields.apiKey && fields.apiKey.length > 0),
+            oauth: null,
+          }
+        : resolveOfficialProviderAuth({
+            official: officialMeta.official,
+            authBinding: officialMeta.authBinding,
+            fields,
+            ccswitchDir: path.dirname(dbPath),
+            codexHomeDir: options.codexHomeDir,
+          });
       const apiFormat: ProviderFormat = isClaude
         ? "anthropic"
         : fields.apiFormat ?? "openai-responses";
       const authMode =
         fields.authMode ?? (apiFormat === "anthropic" ? "x-api-key" : "bearer");
       const version = computeConfigVersionWithModels(
-        fields.baseUrl,
+        resolvedAuth.baseUrl,
         defaultModel,
-        fields.apiKey,
+        resolvedAuth.apiKey ?? resolvedAuth.oauth?.refreshToken ?? null,
         models,
-        `${apiFormat}:${authMode}`,
+        `${apiFormat}:${authMode}:${resolvedAuth.oauth?.accountId ?? ""}`,
       );
       records.push({
         provider: {
@@ -354,9 +439,9 @@ function readFromSqlite(
           name: String(row.name),
           source: "ccswitch",
           agentType: isClaude ? "claude_code" : "codex",
-          baseUrl: fields.baseUrl,
+          baseUrl: resolvedAuth.baseUrl,
           credentialRef: `ccswitch:readonly:${id}`,
-          hasCredential: Boolean(fields.apiKey && fields.apiKey.length > 0),
+          hasCredential: resolvedAuth.hasCredential,
           defaultModel,
           models,
           icon: normalizeOptionalStr(row.icon),
@@ -366,9 +451,11 @@ function readFromSqlite(
           updatedAt: timestamp,
           apiFormat,
           authMode,
+          ...(resolvedAuth.headers ? { headers: resolvedAuth.headers } : {}),
         },
-        apiKey: fields.apiKey,
+        apiKey: resolvedAuth.apiKey,
         isCurrent: Number(row.is_current ?? 0) !== 0,
+        ...(resolvedAuth.oauth ? { oauth: resolvedAuth.oauth } : {}),
       });
     }
     return records;
@@ -412,24 +499,42 @@ function readFromJson(
       const icon = normalizeOptionalStr(entry.icon);
       const iconColor = normalizeOptionalStr(entry.iconColor ?? entry.icon_color);
       const fields = isClaude ? extractClaudeFields(settings) : extractCodexFields(settings);
+      const officialMeta = isClaude
+        ? { official: false, authBinding: null }
+        : parseOfficialCodexMeta(id, entry.meta);
       const { models, defaultModel } = isClaude
         ? { models: fields.models, defaultModel: fields.defaultModel }
         : resolveOfficialModels(
-            isOfficialCodexProvider(id, entry.meta),
+            officialMeta.official,
             fields,
             () => readCodexCliModels(cachePath),
           );
+      const resolvedAuth = isClaude
+        ? {
+            baseUrl: fields.baseUrl,
+            apiKey: fields.apiKey,
+            headers: undefined,
+            hasCredential: Boolean(fields.apiKey && fields.apiKey.length > 0),
+            oauth: null,
+          }
+        : resolveOfficialProviderAuth({
+            official: officialMeta.official,
+            authBinding: officialMeta.authBinding,
+            fields,
+            ccswitchDir: path.dirname(jsonPath),
+            codexHomeDir: options.codexHomeDir,
+          });
       const apiFormat: ProviderFormat = isClaude
         ? "anthropic"
         : fields.apiFormat ?? "openai-responses";
       const authMode =
         fields.authMode ?? (apiFormat === "anthropic" ? "x-api-key" : "bearer");
       const version = computeConfigVersionWithModels(
-        fields.baseUrl,
+        resolvedAuth.baseUrl,
         defaultModel,
-        fields.apiKey,
+        resolvedAuth.apiKey ?? resolvedAuth.oauth?.refreshToken ?? null,
         models,
-        `${apiFormat}:${authMode}`,
+        `${apiFormat}:${authMode}:${resolvedAuth.oauth?.accountId ?? ""}`,
       );
       records.push({
         provider: {
@@ -437,9 +542,9 @@ function readFromJson(
           name,
           source: "ccswitch",
           agentType: isClaude ? "claude_code" : "codex",
-          baseUrl: fields.baseUrl,
+          baseUrl: resolvedAuth.baseUrl,
           credentialRef: `ccswitch:readonly:${id}`,
-          hasCredential: Boolean(fields.apiKey && fields.apiKey.length > 0),
+          hasCredential: resolvedAuth.hasCredential,
           defaultModel,
           models,
           icon,
@@ -449,9 +554,11 @@ function readFromJson(
           updatedAt: timestamp,
           apiFormat,
           authMode,
+          ...(resolvedAuth.headers ? { headers: resolvedAuth.headers } : {}),
         },
-        apiKey: fields.apiKey,
+        apiKey: resolvedAuth.apiKey,
         isCurrent: currentId === id,
+        ...(resolvedAuth.oauth ? { oauth: resolvedAuth.oauth } : {}),
       });
     }
   }
@@ -564,6 +671,7 @@ function parseModelEntry(entry: unknown): ProviderModel | null {
  * Codex settingsConfig (auth/config TOML or flat JSON fields). */
 export interface ExtractedProviderFields {
   baseUrl: string;
+  explicitBaseUrl?: boolean;
   defaultModel: string | null;
   apiKey: string | null;
   models: ProviderModel[];
@@ -717,11 +825,13 @@ export function extractCodexFields(settings: unknown): ExtractedProviderFields {
     defaultModel = models[0].id;
   }
 
-  if (baseUrl.length === 0) {
+  const explicitBaseUrl = baseUrl.trim().length > 0;
+  if (!explicitBaseUrl) {
     baseUrl = "https://api.openai.com/v1";
   }
   return {
     baseUrl,
+    explicitBaseUrl,
     defaultModel,
     apiKey,
     models,

@@ -356,7 +356,9 @@ export async function resolveBotRoute(
       availableModels: [],
     };
   }
-  const { provider, apiKey } = resolved;
+  const { provider, oauth } = resolved;
+  let apiKey = resolved.apiKey;
+  let headers = provider.headers ? { ...provider.headers } : undefined;
   const availableModels = [...provider.models];
   const defaultModel = provider.defaultModel?.trim();
   if (defaultModel && !availableModels.some((model) => model.id === defaultModel)) {
@@ -369,13 +371,24 @@ export async function resolveBotRoute(
     });
   }
   if (fetchRemoteCatalog || availableModels.length === 0) {
+    const transport = state.kernelTransportConfig();
+    if (oauth) {
+      const fresh = await state.resolveFreshProviderAuth(provider.id, oauth, { transport });
+      if (fresh) {
+        apiKey = fresh.apiKey;
+        if (Object.keys(fresh.headers).length > 0) {
+          headers = { ...(headers ?? {}), ...fresh.headers };
+        }
+      }
+    }
     const format = provider.apiFormat ?? "openai-responses";
     for (const remote of await fetchProviderModels(provider.baseUrl, apiKey, {
       apiFormat: format,
       authMode: provider.authMode ?? (format === "anthropic" ? "x-api-key" : "bearer"),
-      headers: provider.headers,
+      headers,
       defaultModel: provider.defaultModel,
       models: provider.models,
+      transport,
     })) {
       if (!availableModels.some((model) => model.id === remote.id)) {
         availableModels.push(remote);

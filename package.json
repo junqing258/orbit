@@ -25,7 +25,8 @@
     "test:e2e:electron": "playwright test --config playwright.desktop.config.ts",
     "electron:build": "sh scripts/electron-build.sh",
     "electron:smoke": "node scripts/smoke-electron-package.mjs",
-    "electron:verify-upgrade": "node scripts/verify-electron-upgrade.mjs"
+    "electron:verify-upgrade": "node scripts/verify-electron-upgrade.mjs",
+    "test:e2e:live": "playwright test --config playwright.live.config.ts"
   },
   "dependencies": {
     "@radix-ui/react-collapsible": "^1.1.11",

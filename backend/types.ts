@@ -1,3 +1,5 @@
+import type { CodexOAuthState } from "./providers/codex-oauth";
+
 /** Domain types shared by the TypeScript backend and its contract tests.
  * Field names match the existing Rust serde `camelCase` JSON contract exactly. */
 
@@ -265,6 +267,7 @@ export interface CcSwitchProviderRecord {
   provider: Provider;
   apiKey: string | null;
   isCurrent: boolean;
+  oauth?: CodexOAuthState | null;
 }
 
 export interface ProviderListPayload {
@@ -540,6 +543,7 @@ export interface RuntimeSpawnSpec {
   headers?: Record<string, string>;
   requestExtra?: Record<string, unknown> | null;
   defaultModel?: string | null;
+  oauth?: CodexOAuthState | null;
 }
 
 export interface CreateSessionReq {

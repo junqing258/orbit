@@ -52,6 +52,7 @@ function spawnSpecFor(options: {
     headers: options.provider.headers,
     requestExtra: options.provider.requestExtra,
     defaultModel: options.provider.defaultModel,
+    oauth: options.provider.oauth ?? null,
   };
 }
 

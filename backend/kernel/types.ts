@@ -94,6 +94,10 @@ export interface KernelConfig {
   authMode?: "bearer" | "x-api-key" | "none";
   /** Extra static headers. Sensitive values are resolved from CredentialStore by state. */
   headers?: Record<string, string>;
+  /** Optional dynamic auth resolver (e.g. ChatGPT/Codex OAuth refresh). */
+  resolveAuth?: (
+    forceRefresh?: boolean,
+  ) => Promise<{ apiKey: string; headers?: Record<string, string> } | null>;
   reasoning_effort?: string | null;
   reasoning_summary?: string | null;
   service_tier?: string | null;
