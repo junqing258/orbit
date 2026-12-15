@@ -221,7 +221,17 @@ export class MockLlmServer {
     this.delayMs = options.delayMs ?? 20;
     this.failNext = [...(options.failNext ?? [])];
     this.server = http.createServer((request, response) => {
-      void this.handle(request, response);
+      request.on("error", () => {});
+      response.on("error", () => {});
+      void this.handle(request, response).catch(() => {
+        if (!response.writableEnded) {
+          try {
+            response.destroy();
+          } catch {
+            // Ignore.
+          }
+        }
+      });
     });
     this.server.on("connection", (socket) => {
       this.sockets.add(socket);
