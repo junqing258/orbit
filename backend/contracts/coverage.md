@@ -46,7 +46,10 @@
 | `diff_workspace_status` | `workspace/git.ts` | 模块：`workspace/workspace.test.ts`（状态、任务基线隔离）；E2E：`e2e/orbit.e2e.spec.ts`（结构化 Diff） |
 | `diff_get_file_hunks` | `workspace/git.ts` | 模块：`workspace/workspace.test.ts`（hunk、增删、二进制/空侧） |
 | `settings_get` | `storage/db.ts` | 直接：`backend/commands.test.ts`、`backend/transport.test.ts` |
-| `settings_update` | `storage/db.ts`、`static/manager.ts` | 直接：`backend/commands.test.ts`（设置与静态配置重应用） |
+| `settings_update` | `storage/db.ts`、`static/manager.ts` | 直接：`backend/commands.test.ts`（设置与静态配置重应用、webSearch 归一化） |
+| `web_search_status` | `commands.ts`、`storage/credentials.ts` | 直接：`backend/commands.test.ts` |
+| `web_search_set_key` | `commands.ts`、`storage/credentials.ts` | 直接：`backend/commands.test.ts` |
+| `web_search_test` | `commands.ts`、`kernel/tools/web-search.ts` | 直接：`backend/commands.test.ts`；模块：`backend/kernel/web-search.test.ts` |
 | `kernel_capabilities` | `kernel/tools/bash.ts` | 直接：`backend/kernel/backend-kernel.test.ts` |
 | `static_server_status` | `static/manager.ts` | 模块：`static/manager.test.ts`（端口回退、目录重定向、越界拦截） |
 | `static_server_restart` | `static/manager.ts` | 同上；E2E：静态预览面板用例 |

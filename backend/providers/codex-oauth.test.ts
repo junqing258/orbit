@@ -318,7 +318,7 @@ describe("codex-oauth resolution and refresh", () => {
         sessionId: "sess-1",
         emit() {},
       });
-      const gate = new ApprovalGate();
+      const gate = new ApprovalGate(() => {});
       const result = await loop.runTurn(
         {
           runtimeId: "rt-1",
@@ -345,6 +345,7 @@ describe("codex-oauth resolution and refresh", () => {
             deniedWriteRoots: [],
             networkAccess: false,
             envOverrides: {},
+            shellEnvironmentPolicy: null,
             outputDir: path.join(dir, "out"),
             turn: () => 0,
             signal: () => new AbortController().signal,

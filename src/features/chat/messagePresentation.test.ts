@@ -94,6 +94,23 @@ describe("message presentation", () => {
     ).toBe("failed");
   });
 
+  it("describes web search activity with query and result details", () => {
+    const activity = describeActivity(
+      item("search", "webSearch", {
+        query: "Orbit release",
+        provider: "tavily",
+        status: "completed",
+        text: "1. Orbit\nhttps://example.com/orbit\nAgent workspace",
+      }),
+    );
+    expect(activity).toMatchObject({
+      kind: "search",
+      label: "搜索 Orbit release",
+      status: "completed",
+    });
+    expect(activity.detail).toContain("https://example.com/orbit");
+  });
+
   it("orders a late user RPC response before its streamed assistant messages", () => {
     const user = {
       ...item("u", "text", { text: "review" }, "user"),

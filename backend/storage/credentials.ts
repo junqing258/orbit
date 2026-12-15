@@ -132,6 +132,10 @@ export class CredentialStore {
     return `orbit:bot:${channelId}:token`;
   }
 
+  static makeWebSearchRef(provider = "tavily"): string {
+    return `orbit:websearch:${provider}`;
+  }
+
   private keychainAvailable(): boolean {
     return !this.fallbackOnly && credentialHelperPath() !== null;
   }

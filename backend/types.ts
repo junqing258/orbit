@@ -137,6 +137,16 @@ export interface StaticServerSettings {
   autoInjectPrompt: boolean;
 }
 
+export type WebSearchProvider = "tavily" | "deepseek";
+
+export interface WebSearchSettings {
+  enabled?: boolean;
+  provider?: WebSearchProvider;
+  maxResults?: number;
+  timeoutMs?: number;
+  endpoint?: string | null;
+}
+
 export interface KernelSettings {
   autoCompact?: boolean;
   compactThresholdTokens?: number | null;
@@ -153,6 +163,7 @@ export interface KernelSettings {
   proxyUrl?: string | null;
   noProxy?: string | null;
   caCert?: string | null;
+  webSearch?: WebSearchSettings;
 }
 
 export interface AppSettings {
@@ -194,6 +205,13 @@ export function defaultAppSettings(): AppSettings {
       networkAccess: false,
       progressUpdates: true,
       streamIdleTimeoutMs: 300000,
+      webSearch: {
+        enabled: false,
+        provider: "tavily",
+        maxResults: 5,
+        timeoutMs: 15000,
+        endpoint: null,
+      },
     },
   };
 }

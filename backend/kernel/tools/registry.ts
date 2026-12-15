@@ -1,4 +1,5 @@
 import { visibleToolSpecs, type ToolVisibilityScope } from "../../bot/tools-spec";
+import { CancelledError } from "../errors";
 import type { ToolSpec } from "../types";
 import {
   ApprovalGate,
@@ -12,6 +13,14 @@ import {
   TOOL_OUTPUT_MAX_CHARS,
   runBash,
 } from "./bash";
+import {
+  parseWebSearchArguments,
+  searchWeb,
+  serializeWebSearchPayload,
+  webSearchMaxQueryChars,
+  webSearchToolSpec,
+  type WebSearchToolOptions,
+} from "./web-search";
 
 export interface OrbitToolBinding {
   visibility: ToolVisibilityScope;
@@ -55,6 +64,7 @@ export interface ToolRegistryOptions {
   approvalGate: ApprovalGate;
   toolOutputMaxChars?: number;
   orbit?: OrbitToolBinding;
+  webSearch?: WebSearchToolOptions;
   sandboxExecPath?: string | null;
   processRecordDir?: string | null;
 }
@@ -97,6 +107,9 @@ export class ToolRegistry {
 
   specs(): ToolSpec[] {
     const specs: ToolSpec[] = [bashToolSpec()];
+    if (this.options.webSearch) {
+      specs.push(webSearchToolSpec());
+    }
     if (this.options.orbit) {
       for (const spec of visibleToolSpecs(this.options.orbit.visibility)) {
         specs.push({
@@ -118,6 +131,15 @@ export class ToolRegistry {
     if (name === "bash") {
       return this.executeBash(argsValue, callbacks, callIndex);
     }
+    if (name === "web_search") {
+      if (!this.options.webSearch) {
+        return {
+          output: JSON.stringify({ error: "tool web_search is not available in this session" }),
+          isError: true,
+        };
+      }
+      return this.executeWebSearch(argsValue);
+    }
     if (!this.options.orbit) {
       return { output: JSON.stringify({ error: `unknown tool ${name}` }), isError: true };
     }
@@ -136,6 +158,36 @@ export class ToolRegistry {
         : error instanceof Error
           ? error.message
           : String(error);
+      return { output: JSON.stringify({ error: message }), isError: true };
+    }
+  }
+
+  private async executeWebSearch(argsValue: unknown): Promise<ToolResult> {
+    const options = this.options.webSearch!;
+    const provider = options.provider ?? "tavily";
+    const parsed = parseWebSearchArguments(
+      argsValue,
+      options.maxResults,
+      webSearchMaxQueryChars(provider),
+    );
+    if ("error" in parsed) {
+      return { output: JSON.stringify({ error: parsed.error }), isError: true };
+    }
+    const signal =
+      typeof this.options.signal === "function"
+        ? this.options.signal()
+        : this.options.signal;
+    try {
+      const payload = await searchWeb(
+        parsed.query,
+        parsed.maxResults,
+        options,
+        signal,
+      );
+      return { output: serializeWebSearchPayload(payload), isError: false };
+    } catch (error) {
+      if (error instanceof CancelledError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
       return { output: JSON.stringify({ error: message }), isError: true };
     }
   }

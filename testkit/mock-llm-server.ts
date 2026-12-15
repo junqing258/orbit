@@ -177,7 +177,7 @@ function parseRequest(path: string, body: Record<string, unknown>): ParsedReques
     }
   }
   const markerMatch = userText.match(
-    /\[(REPLY|MARKDOWN|SLOW|DELAY|APPROVAL|TOOL|ENV|REASONING|ONE_MODEL_TURN|RETRY_500|RATE_LIMIT|STREAM_FAIL|CRASH_ONCE|STALL|OVERFLOW_ONCE|EMPTY_ONCE|HALF_UTF8|ORBIT_TOOL)\]/u,
+    /\[(REPLY|MARKDOWN|SLOW|DELAY|APPROVAL|TOOL|ENV|REASONING|ONE_MODEL_TURN|RETRY_500|RATE_LIMIT|STREAM_FAIL|CRASH_ONCE|STALL|OVERFLOW_ONCE|EMPTY_ONCE|HALF_UTF8|ORBIT_TOOL|WEB_SEARCH)\]/u,
   );
   return {
     format,
@@ -427,7 +427,9 @@ export class MockLlmServer {
               ? `done:${parsed.toolResult}`
               : marker === "ORBIT_TOOL"
                 ? `orbit:${parsed.toolResult}`
-                : `tool-result:${parsed.toolResult}`;
+                : marker === "WEB_SEARCH"
+                  ? `websearch:${parsed.toolResult}`
+                  : `tool-result:${parsed.toolResult}`;
     } else if (marker === "TOOL" || marker === "APPROVAL" || marker === "ENV") {
       const command =
         marker === "TOOL"
@@ -452,6 +454,14 @@ export class MockLlmServer {
         call_id: `call_${this.requests.length}`,
         name: "orbit_list_sessions",
         arguments: "{}",
+      };
+      text = "";
+    } else if (marker === "WEB_SEARCH") {
+      const query = markerPayload(parsed.userText, "WEB_SEARCH") || "orbit";
+      tool = {
+        call_id: `call_${this.requests.length}`,
+        name: "web_search",
+        arguments: JSON.stringify({ query, max_results: 2 }),
       };
       text = "";
     }

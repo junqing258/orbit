@@ -8,7 +8,7 @@ import { SettingsDialog } from "./SettingsDialog";
 describe("CC Switch provider management", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useUiStore.setState({ settingsOpen: true });
+    useUiStore.setState({ settingsOpen: true, settingsTab: "providers" });
     useProviderStore.setState({
       providers: [],
       defaultProviderId: null,
@@ -78,6 +78,24 @@ describe("CC Switch provider management", () => {
     fireEvent.click(screen.getByRole("button", { name: "Codex" }));
     expect(screen.getByText("Codex Relay")).toBeVisible();
     expect(screen.queryByText("Claude Gateway")).not.toBeInTheDocument();
+  });
+
+  it("saves the web search API key from kernel settings", async () => {
+    useUiStore.setState({ settingsOpen: true, settingsTab: "engine" });
+    const setKey = vi.spyOn(ipc, "webSearchSetKey").mockResolvedValue({
+      provider: "tavily",
+      hasKey: true,
+      enabled: false,
+      source: "stored",
+    });
+    render(<SettingsDialog />);
+    fireEvent.change(screen.getByLabelText("Tavily API Key"), {
+      target: { value: "tvly-abc" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存 Key" }));
+    await waitFor(() =>
+      expect(setKey).toHaveBeenCalledWith("tvly-abc", "tavily"),
+    );
   });
 
   it("shows launch failures and allows retrying", async () => {

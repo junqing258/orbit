@@ -39,6 +39,8 @@ import type {
   KernelSettings,
   ProviderTestResult,
   StaticServerSettings,
+  WebSearchSettings,
+  WebSearchStatus,
 } from "@/lib/ipc/types";
 import { useProviderStore } from "@/stores/providerStore";
 import { DEFAULT_STATIC_SERVER_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
@@ -146,6 +148,10 @@ export function SettingsDialog() {
   const [ccswitchError, setCcswitchError] = useState<string | null>(null);
   const [savingPreview, setSavingPreview] = useState(false);
   const [previewMessage, setPreviewMessage] = useState<string | null>(null);
+  const [webSearchStatus, setWebSearchStatus] = useState<WebSearchStatus | null>(null);
+  const [webSearchKey, setWebSearchKey] = useState("");
+  const [webSearchMessage, setWebSearchMessage] = useState<string | null>(null);
+  const [webSearchBusy, setWebSearchBusy] = useState(false);
 
   const staticStatus = useStaticServerStore((s) => s.status);
   const staticSites = useStaticServerStore((s) => s.sites);
@@ -196,6 +202,11 @@ export function SettingsDialog() {
       } catch {
         setKernelCaps(null);
       }
+      try {
+        setWebSearchStatus(await ipc.webSearchStatus());
+      } catch {
+        setWebSearchStatus(null);
+      }
       await Promise.all([loadProviders(), refreshStaticPreview()]);
     })();
   }, [settingsOpen, loadProviders, refreshStaticPreview]);
@@ -221,6 +232,95 @@ export function SettingsDialog() {
         kernel: { ...(prev.kernel ?? {}), [key]: value },
       };
     });
+  };
+
+  const webSearchSettings: WebSearchSettings = {
+    enabled: false,
+    provider: "tavily",
+    maxResults: 5,
+    timeoutMs: 15000,
+    endpoint: null,
+    ...(kernelSettings.webSearch ?? {}),
+  };
+  const updateWebSearchField = (patch: Partial<WebSearchSettings>) => {
+    setSettings((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        kernel: {
+          ...(prev.kernel ?? {}),
+          webSearch: {
+            ...webSearchSettings,
+            ...(prev.kernel?.webSearch ?? {}),
+            ...patch,
+          },
+        },
+      };
+    });
+  };
+  const webSearchProvider = webSearchSettings.provider ?? "tavily";
+
+  const handleWebSearchProviderChange = async (
+    next: WebSearchSettings["provider"],
+  ) => {
+    if (!next) return;
+    updateWebSearchField({ provider: next });
+    setWebSearchMessage(null);
+    try {
+      setWebSearchStatus(await ipc.webSearchStatus(next));
+    } catch {
+      setWebSearchStatus(null);
+    }
+  };
+
+  const handleSaveWebSearchKey = async () => {
+    const key = webSearchKey.trim();
+    if (!key) {
+      setWebSearchMessage("请输入搜索 API Key");
+      return;
+    }
+    setWebSearchBusy(true);
+    setWebSearchMessage(null);
+    try {
+      const status = await ipc.webSearchSetKey(key, webSearchProvider);
+      setWebSearchStatus(status);
+      setWebSearchKey("");
+      setWebSearchMessage("API Key 已保存");
+    } catch (error) {
+      setWebSearchMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setWebSearchBusy(false);
+    }
+  };
+
+  const handleClearWebSearchKey = async () => {
+    setWebSearchBusy(true);
+    setWebSearchMessage(null);
+    try {
+      const status = await ipc.webSearchSetKey("", webSearchProvider);
+      setWebSearchStatus(status);
+      setWebSearchMessage("API Key 已清除");
+    } catch (error) {
+      setWebSearchMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setWebSearchBusy(false);
+    }
+  };
+
+  const handleTestWebSearch = async () => {
+    setWebSearchBusy(true);
+    setWebSearchMessage(null);
+    try {
+      const result = await ipc.webSearchTest(
+        webSearchKey.trim() || undefined,
+        webSearchProvider,
+      );
+      setWebSearchMessage(result.message);
+    } catch (error) {
+      setWebSearchMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setWebSearchBusy(false);
+    }
   };
 
   const updateStaticField = <K extends keyof StaticServerSettings>(
@@ -657,6 +757,137 @@ export function SettingsDialog() {
                       className="h-4 w-4 accent-ink"
                     />
                   </label>
+                </div>
+                <div className="space-y-3 rounded-[6px] border border-hairline bg-soft-cloud/60 p-3">
+                  <label className="flex cursor-pointer items-start justify-between gap-3">
+                    <span>
+                      <span className="block font-medium text-ink">网络搜索工具（web_search）</span>
+                      <span className="text-[11px] text-steel">由内核后端调用 Tavily / DeepSeek 搜索 API；仅在模型调用 web_search 时联网，不开放 bash 沙箱网络</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      aria-label="启用网络搜索工具"
+                      checked={webSearchSettings.enabled === true}
+                      onChange={(e) =>
+                        updateWebSearchField({ enabled: e.target.checked })
+                      }
+                      className="mt-0.5 h-4 w-4 accent-ink"
+                    />
+                  </label>
+                  <div className="grid grid-cols-1 gap-3 border-t border-hairline pt-3 sm:grid-cols-2">
+                    <label className="space-y-1.5">
+                      <span className="block font-medium text-ink">搜索服务</span>
+                      <Select
+                        aria-label="网络搜索服务"
+                        className="text-xs"
+                        value={webSearchProvider}
+                        onChange={(e) =>
+                          void handleWebSearchProviderChange(
+                            e.target.value as WebSearchSettings["provider"],
+                          )
+                        }
+                      >
+                        <option value="tavily">Tavily</option>
+                        <option value="deepseek">DeepSeek</option>
+                      </Select>
+                    </label>
+                    <label className="space-y-1.5">
+                      <span className="block font-medium text-ink">每次搜索结果数</span>
+                      <Input
+                        aria-label="每次搜索结果数"
+                        type="number"
+                        min={1}
+                        max={10}
+                        className="text-xs"
+                        value={webSearchSettings.maxResults ?? 5}
+                        onChange={(e) => {
+                          const parsed = Number.parseInt(e.target.value, 10);
+                          if (Number.isFinite(parsed)) {
+                            updateWebSearchField({
+                              maxResults: Math.min(10, Math.max(1, parsed)),
+                            });
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="space-y-1.5 border-t border-hairline pt-3">
+                    <span className="block font-medium text-ink">
+                      {webSearchProvider === "deepseek"
+                        ? "DeepSeek API Key"
+                        : "Tavily API Key"}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      <Input
+                        aria-label={
+                          webSearchProvider === "deepseek"
+                            ? "DeepSeek API Key"
+                            : "Tavily API Key"
+                        }
+                        type="password"
+                        autoComplete="off"
+                        className="min-w-[180px] flex-1 text-xs"
+                        placeholder={
+                          webSearchStatus?.hasKey
+                            ? "已配置（输入新 Key 可覆盖）"
+                            : webSearchProvider === "deepseek"
+                              ? "sk-..."
+                              : "tvly-..."
+                        }
+                        value={webSearchKey}
+                        onChange={(e) => setWebSearchKey(e.target.value)}
+                      />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={webSearchBusy}
+                        onClick={() => void handleSaveWebSearchKey()}
+                      >
+                        保存 Key
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={webSearchBusy}
+                        onClick={() => void handleTestWebSearch()}
+                      >
+                        测试
+                      </Button>
+                      {webSearchStatus?.source === "stored" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={webSearchBusy}
+                          onClick={() => void handleClearWebSearchKey()}
+                        >
+                          清除
+                        </Button>
+                      )}
+                    </div>
+                    <span className="block text-[11px] text-steel">
+                      {webSearchStatus?.hasKey
+                        ? webSearchStatus.source === "provider"
+                          ? "已复用已配置的 DeepSeek 供应商 Key；也可保存专用 Key 覆盖。"
+                          : "API Key 已保存在系统凭据存储中。"
+                        : webSearchProvider === "deepseek"
+                          ? "尚未保存专用 Key；若已配置 api.deepseek.com 供应商则会自动复用其 Key。"
+                          : "尚未保存 API Key。"}
+                      搜索开关与结果数需点击「保存内核设置」生效。
+                    </span>
+                    {webSearchMessage && (
+                      <p
+                        role={
+                          webSearchMessage.includes("失败") ||
+                          webSearchMessage.includes("错误")
+                            ? "alert"
+                            : "status"
+                        }
+                        className="text-[11px] text-graphite"
+                      >
+                        {webSearchMessage}
+                      </p>
+                    )}
+                  </div>
                 </div>
                 <div className="flex justify-end">
                   <Button

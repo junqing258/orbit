@@ -27,6 +27,13 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     networkAccess: false,
     progressUpdates: true,
     streamIdleTimeoutMs: 300000,
+    webSearch: {
+      enabled: false,
+      provider: "tavily",
+      maxResults: 5,
+      timeoutMs: 15000,
+      endpoint: null,
+    },
   },
 };
 

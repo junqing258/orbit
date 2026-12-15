@@ -496,6 +496,7 @@ function performSingleRequest(
         return;
       }
       if (totalTimeoutMs > 0) {
+        if (totalTimer) clearTimeout(totalTimer);
         totalTimer = setTimeout(() => {
           abort();
         }, totalTimeoutMs);

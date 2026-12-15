@@ -58,6 +58,7 @@ import {
   type ForkSource,
 } from "./transcript";
 import { Trace } from "./trace";
+import { summarizeWebSearchOutput } from "./tools/web-search";
 import type {
   KernelConfig,
   ModelProvider,
@@ -1153,7 +1154,8 @@ export class AgentLoop {
     }
     const callIndex = turnToolCount + 1;
     const isBash = call.name === "bash";
-    const itemId = `${runtime.taskId}:${isBash ? "cmd" : "tool"}:${toolSeq}`;
+    const isWebSearch = call.name === "web_search";
+    const itemId = `${runtime.taskId}:${isBash ? "cmd" : isWebSearch ? "search" : "tool"}:${toolSeq}`;
     const startedAt = Date.now();
     const argsRecord = args as Record<string, unknown>;
     const command = isBash ? String(argsRecord.command ?? "") : call.name;
@@ -1168,18 +1170,33 @@ export class AgentLoop {
       if (terminalEmitted) return;
       terminalEmitted = true;
       const now = Date.now();
-      this.upsertAssistantItem(
-        itemId,
-        isBash ? "commandExecution" : "mcpToolCall",
-        isBash
+      const normalizedStatus = isWebSearch && status === "interrupted" ? "failed" : status;
+      const content = isBash
+        ? {
+            command,
+            description,
+            cwd,
+            status,
+            exitCode: extra.exitCode ?? null,
+            aggregatedOutput: extra.aggregatedOutput ?? "",
+            commandActions: [],
+            orbitStatus,
+            orbitStartedAt: startedAt,
+            orbitCompletedAt: orbitStatus === "completed" ? now : undefined,
+          }
+        : isWebSearch
           ? {
-              command,
-              description,
-              cwd,
-              status,
-              exitCode: extra.exitCode ?? null,
-              aggregatedOutput: extra.aggregatedOutput ?? "",
-              commandActions: [],
+              query: typeof argsRecord.query === "string" ? argsRecord.query : "",
+              provider:
+                typeof extra.provider === "string" ? extra.provider : "tavily",
+              status: normalizedStatus,
+              ...(Array.isArray(extra.results) ? { results: extra.results } : {}),
+              ...(typeof extra.text === "string"
+                ? { text: extra.text }
+                : status === "interrupted"
+                  ? { text: "已中断" }
+                  : {}),
+              ...(extra.error !== undefined ? { error: extra.error } : {}),
               orbitStatus,
               orbitStartedAt: startedAt,
               orbitCompletedAt: orbitStatus === "completed" ? now : undefined,
@@ -1193,7 +1210,11 @@ export class AgentLoop {
               orbitStatus,
               orbitStartedAt: startedAt,
               orbitCompletedAt: orbitStatus === "completed" ? now : undefined,
-            },
+            };
+      this.upsertAssistantItem(
+        itemId,
+        isBash ? "commandExecution" : isWebSearch ? "webSearch" : "mcpToolCall",
+        content,
         startedAt,
       );
     };
@@ -1209,6 +1230,20 @@ export class AgentLoop {
           exitCode: null,
           aggregatedOutput: "",
           commandActions: [],
+          orbitStatus: "running",
+          orbitStartedAt: startedAt,
+        },
+        startedAt,
+      );
+    } else if (isWebSearch) {
+      this.upsertAssistantItem(
+        itemId,
+        "webSearch",
+        {
+          query: typeof argsRecord.query === "string" ? argsRecord.query : "",
+          provider: "tavily",
+          status: "running",
+          text: "",
           orbitStatus: "running",
           orbitStartedAt: startedAt,
         },
@@ -1265,13 +1300,19 @@ export class AgentLoop {
             aggregatedOutput: result.isError ? truncateUi(result.output) : "",
             ...(result.isError ? { error: result.output } : {}),
           });
-        } else if (call.name.startsWith("orbit_") || !isBash) {
-          // Emit terminal state for orbit and unknown tools.
-          if (call.name.startsWith("orbit_")) {
-            emitToolSnapshot(result.isError ? "failed" : "completed", {
-              ...(result.isError ? { error: result.output } : { result: result.output }),
-            });
-          }
+        } else if (isWebSearch) {
+          const summary = summarizeWebSearchOutput(result.output, result.isError);
+          emitToolSnapshot(result.isError ? "failed" : "completed", {
+            provider: summary.provider,
+            results: summary.results,
+            text: summary.text,
+            ...(result.isError ? { error: summary.error ?? result.output } : {}),
+          });
+        } else if (call.name.startsWith("orbit_")) {
+          // Emit terminal state for orbit tools.
+          emitToolSnapshot(result.isError ? "failed" : "completed", {
+            ...(result.isError ? { error: result.output } : { result: result.output }),
+          });
         }
       }
       this.store.journal("tool_end", {

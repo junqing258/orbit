@@ -37,6 +37,8 @@ import type {
   StructuredFileDiff,
   TaskStatus,
   TurnAttachment,
+  WebSearchStatus,
+  WebSearchTestResult,
   WorkingTreeEntry,
   Workspace,
   WorkspaceFileEntry,
@@ -480,6 +482,18 @@ export const ipc = {
   settingsUpdate: (settings: AppSettings) =>
     call<AppSettings>("settings_update", { settings }),
   kernelCapabilities: () => call<KernelCapabilities>("kernel_capabilities"),
+  webSearchStatus: (provider?: string) =>
+    call<WebSearchStatus>("web_search_status", provider ? { provider } : {}),
+  webSearchSetKey: (apiKey: string, provider?: string) =>
+    call<WebSearchStatus>("web_search_set_key", {
+      apiKey,
+      ...(provider ? { provider } : {}),
+    }),
+  webSearchTest: (apiKey?: string, provider?: string) =>
+    call<WebSearchTestResult>("web_search_test", {
+      ...(apiKey ? { apiKey } : {}),
+      ...(provider ? { provider } : {}),
+    }),
 
   staticServerStatus: () => call<StaticServerStatus>("static_server_status"),
   staticServerRestart: () => call<StaticServerStatus>("static_server_restart"),

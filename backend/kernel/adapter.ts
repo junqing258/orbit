@@ -29,6 +29,7 @@ import { traceDir } from "./trace";
 import { ApprovalGate, type ApprovalPolicy, type SandboxMode } from "./tools/approval-gate";
 import { kernelCapabilities } from "./tools/bash";
 import { ToolRegistry } from "./tools/registry";
+import { normalizeWebSearchSettings } from "./tools/web-search";
 import type { KernelConfig, ProviderFormat, SessionConfigSnapshot, SessionMeta } from "./types";
 import { sessionToolInstructions } from "../bot/tools-spec";
 import type { ToolScope } from "../bot/session-tool-service";
@@ -615,6 +616,14 @@ export class OrbitKernelAdapter implements AgentKernel {
       sessionId: req.sessionId,
       transport: transportConfig,
     };
+    const webSearchSettings = normalizeWebSearchSettings(kernelSettings.webSearch);
+    const webSearchApiKey =
+      webSearchSettings.enabled && !scope?.reportOnly
+        ? this.state.resolveWebSearchKey(
+            webSearchSettings.provider,
+            webSearchSettings.endpoint,
+          ).apiKey
+        : null;
     const toolRegistry = new ToolRegistry({
       sessionId: req.sessionId,
       runtimeId: runtime.spec.runtimeId,
@@ -633,6 +642,17 @@ export class OrbitKernelAdapter implements AgentKernel {
       approvalGate: runtime.gate,
       toolOutputMaxChars: 40000,
       processRecordDir: path.join(loop.store.stateDir, "children"),
+      webSearch: webSearchApiKey
+        ? {
+            apiKey: webSearchApiKey,
+            provider: webSearchSettings.provider,
+            maxResults: webSearchSettings.maxResults,
+            timeoutMs: webSearchSettings.timeoutMs,
+            endpoint: webSearchSettings.endpoint,
+            transport: transportConfig,
+            connectTimeoutMs: kernelSettings.connectTimeoutMs,
+          }
+        : undefined,
       orbit: scope
         ? {
             visibility: scope,

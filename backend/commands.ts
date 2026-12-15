@@ -11,6 +11,7 @@ import type {
   ProviderTestResult,
   SendTurnInput,
   TurnAttachment,
+  WebSearchProvider,
 } from "./types";
 import { defaultAppSettings } from "./types";
 import { type AppState } from "./state";
@@ -23,6 +24,12 @@ import {
   sendTurn,
 } from "./agent-service";
 import { kernelCapabilities } from "./kernel/tools/bash";
+import {
+  isWebSearchProvider,
+  normalizeWebSearchSettings,
+  probeWebSearch,
+} from "./kernel/tools/web-search";
+import { CredentialStore } from "./storage/credentials";
 import { listRemoteModels, mergeModelCatalog } from "./kernel/catalog";
 import { getProvider, isProviderFormat } from "./kernel/providers";
 import { oneShotCompletion } from "./kernel/oneshot";
@@ -216,8 +223,45 @@ function parseSettings(args: Record<string, unknown>): AppSettings {
         proxyUrl: typeof kernelRaw.proxyUrl === "string" && kernelRaw.proxyUrl.trim() ? kernelRaw.proxyUrl.trim() : null,
         noProxy: typeof kernelRaw.noProxy === "string" && kernelRaw.noProxy.trim() ? kernelRaw.noProxy.trim() : null,
         caCert: typeof kernelRaw.caCert === "string" && kernelRaw.caCert.trim() ? kernelRaw.caCert : null,
+        webSearch: normalizeWebSearchSettings(kernelRaw.webSearch),
       };
     })(),
+  };
+}
+
+function webSearchProviderFor(
+  state: AppState,
+  args: Record<string, unknown>,
+): WebSearchProvider {
+  const raw = optionalString(args, "provider");
+  if (raw) {
+    if (!isWebSearchProvider(raw)) {
+      throw invalid(`不支持的搜索服务: ${raw}`);
+    }
+    return raw;
+  }
+  const settings = state.db.loadSettings();
+  return normalizeWebSearchSettings(settings.kernel?.webSearch).provider;
+}
+
+function webSearchStatusFor(
+  state: AppState,
+  provider: WebSearchProvider,
+): {
+  provider: WebSearchProvider;
+  hasKey: boolean;
+  enabled: boolean;
+  source: "stored" | "provider" | null;
+} {
+  const settings = state.db.loadSettings();
+  const webSearch = normalizeWebSearchSettings(settings.kernel?.webSearch);
+  const endpoint = webSearch.provider === provider ? webSearch.endpoint : null;
+  const key = state.resolveWebSearchKey(provider, endpoint);
+  return {
+    provider,
+    hasKey: Boolean(key.apiKey),
+    enabled: webSearch.enabled,
+    source: key.source,
   };
 }
 
@@ -937,6 +981,53 @@ export async function dispatch(
           state.emit("static_server:status_changed", status);
         }
         return { ok: true, data: settings };
+      }
+      case "web_search_status": {
+        const provider = webSearchProviderFor(state, args);
+        return { ok: true, data: webSearchStatusFor(state, provider) };
+      }
+      case "web_search_set_key": {
+        const provider = webSearchProviderFor(state, args);
+        if (typeof args.apiKey !== "string") {
+          throw invalid("缺少 apiKey");
+        }
+        const key = args.apiKey.trim();
+        const ref = CredentialStore.makeWebSearchRef(provider);
+        if (key) {
+          state.credentials.setSecret(ref, key);
+        } else {
+          state.credentials.deleteSecret(ref);
+        }
+        return { ok: true, data: webSearchStatusFor(state, provider) };
+      }
+      case "web_search_test": {
+        const provider = webSearchProviderFor(state, args);
+        const provided =
+          typeof args.apiKey === "string" ? args.apiKey.trim() : "";
+        const settings = state.db.loadSettings();
+        const webSearch = normalizeWebSearchSettings(settings.kernel?.webSearch);
+        const apiKey =
+          provided ||
+          state.resolveWebSearchKey(
+            provider,
+            webSearch.provider === provider ? webSearch.endpoint : null,
+          ).apiKey ||
+          "";
+        if (!apiKey) {
+          return {
+            ok: true,
+            data: { ok: false, message: "未配置搜索 API Key" },
+          };
+        }
+        const result = await probeWebSearch({
+          apiKey,
+          provider,
+          maxResults: 1,
+          timeoutMs: webSearch.timeoutMs,
+          endpoint: webSearch.endpoint,
+          transport: state.kernelTransportConfig(),
+        });
+        return { ok: true, data: result };
       }
 
       /* ---- static preview ---- */

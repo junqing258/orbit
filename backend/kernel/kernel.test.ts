@@ -1,11 +1,14 @@
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { dispatch } from "../commands";
 import { AppState, NoopEventSink } from "../state";
 import { OrbitDb } from "../storage/db";
+import { CredentialStore } from "../storage/credentials";
 import { BotGateway } from "../bot/gateway";
 import { spawnEventBridge } from "../events";
 import { toServerConfig } from "../static/manager";
@@ -68,6 +71,43 @@ async function setup(apiFormat: "openai-responses" | "openai-chat" | "anthropic"
   const workspace = state.db.addWorkspace("Workspace", workspaceDir);
   spawnEventBridge(state);
   return { root, homeDir, workspaceDir, mock, db, state, workspace, provider };
+}
+
+async function startMockSearchServer(): Promise<{
+  url: string;
+  requests: Array<{ headers: http.IncomingHttpHeaders; body: string }>;
+  close: () => Promise<void>;
+}> {
+  const requests: Array<{ headers: http.IncomingHttpHeaders; body: string }> = [];
+  const server = http.createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      requests.push({
+        headers: { ...request.headers },
+        body: Buffer.concat(chunks).toString("utf8"),
+      });
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(
+        JSON.stringify({
+          results: [
+            {
+              title: "Orbit",
+              url: "https://example.com/orbit",
+              content: "Agent workspace",
+            },
+          ],
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}/search`,
+    requests,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
 }
 
 async function createOrbitSession(
@@ -777,6 +817,76 @@ describe("Orbit kernel integration helpers", () => {
       .at(-1)!;
     expect(String((final.content as Record<string, unknown>).text)).toContain("orbit:{");
     expect(ctx.mock.requests).toHaveLength(2);
+  });
+
+  it("executes web_search when enabled and persists webSearch activity", async () => {
+    const ctx = await setup("openai-responses");
+    const search = await startMockSearchServer();
+    try {
+      const settings = ctx.state.db.loadSettings();
+      ctx.state.db.saveSettings({
+        ...settings,
+        kernel: {
+          ...(settings.kernel ?? {}),
+          webSearch: {
+            enabled: true,
+            provider: "tavily",
+            maxResults: 2,
+            timeoutMs: 5000,
+            endpoint: search.url,
+          },
+        },
+      });
+      ctx.state.credentials.setSecret(
+        CredentialStore.makeWebSearchRef("tavily"),
+        "tvly-kernel-test",
+      );
+      const session = await createOrbitSession(ctx);
+      const sent = await call<{ taskId: string }>(ctx.state, "agent_send_turn", {
+        input: { sessionId: session.id, prompt: "[WEB_SEARCH] orbit agent" },
+      });
+      const result = await waitForTask(ctx.state, session.id, sent.taskId);
+      expect(result).toEqual({ status: "completed", error: null });
+      const tools = ctx.mock.requests[0].body.tools as Array<Record<string, unknown>>;
+      expect(tools.map((tool) => tool.name)).toContain("web_search");
+      const messages = ctx.db.listMessages(session.id, null, 200);
+      const item = messages.find((message) => message.msgType === "webSearch");
+      expect(item).toBeTruthy();
+      const content = item!.content as Record<string, unknown>;
+      expect(content.query).toBe("orbit agent");
+      expect(content.status).toBe("completed");
+      expect(String(content.text)).toContain("https://example.com/orbit");
+      const final = messages
+        .filter(
+          (message) =>
+            message.msgType === "agentMessage" &&
+            (message.content as Record<string, unknown>).phase === "final_answer",
+        )
+        .at(-1)!;
+      const finalText = String((final.content as Record<string, unknown>).text);
+      expect(finalText).toContain("websearch:");
+      expect(finalText).toContain("Orbit");
+      expect(search.requests).toHaveLength(1);
+      expect(search.requests[0].headers.authorization).toBe("Bearer tvly-kernel-test");
+      expect(ctx.mock.requests).toHaveLength(2);
+    } finally {
+      await search.close();
+      ctx.state.credentials.deleteSecret(CredentialStore.makeWebSearchRef("tavily"));
+    }
+  });
+
+  it("does not offer web_search when it is disabled", async () => {
+    const ctx = await setup("openai-responses");
+    const session = await createOrbitSession(ctx);
+    const sent = await call<{ taskId: string }>(ctx.state, "agent_send_turn", {
+      input: { sessionId: session.id, prompt: "[REPLY]hello" },
+    });
+    expect(await waitForTask(ctx.state, session.id, sent.taskId)).toEqual({
+      status: "completed",
+      error: null,
+    });
+    const tools = ctx.mock.requests[0].body.tools as Array<Record<string, unknown>>;
+    expect(tools.map((tool) => tool.name)).not.toContain("web_search");
   });
 
   it("discovers and probes models and generates a suggestion through the kernel provider", async () => {

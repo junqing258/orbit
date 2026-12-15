@@ -238,8 +238,16 @@ traces/<sessionId>/              # 隔离于模型工作区的原始请求/响�
 
 ### 工具执行差异
 
-- 首期内置工具为单一 `bash` 工具（及 `orbit_*` 协同工具），不提供独立 `fileChange`
-  结构化卡片与多 agent / web search 工具；Diff 面板继续基于 Git 工作区状态驱动。
+- 内置工具为 `bash`、可选的 `web_search`（及 `orbit_*` 协同工具），不提供独立
+  `fileChange` 结构化卡片与多 agent 工具；Diff 面板继续基于 Git 工作区状态驱动。
+- `web_search` 默认关闭，在设置中启用并配置搜索 API Key 后才注册给模型；支持 Tavily
+  （`https://api.tavily.com/search`）与 DeepSeek（`https://api.deepseek.com/v1/tools/search`）。
+  Key 保存在系统凭据存储（`orbit:websearch:<provider>`），不写入 settings；DeepSeek 未保存
+  专用 Key 时复用已配置的 `api.deepseek.com` 供应商 Key，但自定义搜索 endpoint 指向其他主机时
+  绝不复用。搜索请求由内核后端复用 `transportRequest` 发出（遵循代理/CA 配置），不依赖也不
+  开放 bash 沙箱网络，仅在 `reportOnly` 汇报轮次隐藏；返回归一化
+  `{ title, url, snippet }` 并限制结果数与输出长度（DeepSeek 的 query 限 128 字符、count 限
+  1–50，本项目统一上限 10），活动记录为 `webSearch` item，结果按不可信数据处理。
 - 模型标题更新暂不发出；`session_title_updated` 类型保持兼容，标题使用 DB 自动生成。
 
 ---

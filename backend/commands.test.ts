@@ -1,11 +1,14 @@
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { dispatch, commandInternals } from "./commands";
 import { AppState, NoopEventSink } from "./state";
 import { OrbitDb } from "./storage/db";
+import { CredentialStore } from "./storage/credentials";
 import { BotGateway } from "./bot/gateway";
 import type { Provider } from "./types";
 
@@ -217,6 +220,197 @@ describe("RPC dispatch", () => {
     })) as import("./types").AppSettings;
     expect(updated.theme).toBe("dark");
     expect(state.db.loadSettings().staticServer.enabled).toBe(false);
+  });
+
+  it("normalizes web search settings and manages its credential", async () => {
+    const state = stateForTest();
+    const ref = CredentialStore.makeWebSearchRef("tavily");
+    try {
+      const settings = (await call(state, "settings_get")) as import("./types").AppSettings;
+      const updated = (await call(state, "settings_update", {
+        settings: {
+          ...settings,
+          kernel: {
+            ...(settings.kernel ?? {}),
+            webSearch: {
+              enabled: true,
+              provider: "tavily",
+              maxResults: 99,
+              timeoutMs: 10,
+              endpoint: "https://search.example/search",
+            },
+          },
+        },
+      })) as import("./types").AppSettings;
+      expect(updated.kernel?.webSearch).toEqual({
+        enabled: true,
+        provider: "tavily",
+        maxResults: 10,
+        timeoutMs: 1000,
+        endpoint: "https://search.example/search",
+      });
+      expect(await call(state, "web_search_status")).toEqual({
+        provider: "tavily",
+        hasKey: false,
+        enabled: true,
+        source: null,
+      });
+      const saved = (await call(state, "web_search_set_key", {
+        apiKey: "  tvly-dispatch  ",
+      })) as {
+        hasKey: boolean;
+        provider: string;
+        enabled: boolean;
+        source: string | null;
+      };
+      expect(saved).toEqual({
+        provider: "tavily",
+        hasKey: true,
+        enabled: true,
+        source: "stored",
+      });
+      expect(state.credentials.getSecret(ref)).toBe("tvly-dispatch");
+      const cleared = (await call(state, "web_search_set_key", {
+        apiKey: "",
+      })) as { hasKey: boolean };
+      expect(cleared.hasKey).toBe(false);
+      await expect(
+        call(state, "web_search_status", { provider: "other" }),
+      ).rejects.toThrow("不支持的搜索服务");
+    } finally {
+      state.credentials.deleteSecret(ref);
+      state.db.close();
+    }
+  });
+
+  it("reuses a configured DeepSeek provider key for web search", async () => {
+    const state = stateForTest();
+    const storedRef = CredentialStore.makeWebSearchRef("deepseek");
+    const providerRef = "deepseek-websearch-test";
+    state.credentials.deleteSecret(storedRef);
+    state.credentials.setSecret(providerRef, "sk-deepseek-provider");
+    state.db.upsertCustomProvider({
+      id: "deepseek-custom",
+      name: "DeepSeek",
+      source: "custom",
+      agentType: "codex",
+      baseUrl: "https://api.deepseek.com",
+      credentialRef: providerRef,
+      hasCredential: true,
+      defaultModel: "deepseek-flash",
+      models: [],
+      icon: null,
+      iconColor: null,
+      configVersion: "v1",
+      enabled: true,
+      updatedAt: 1,
+      apiFormat: "openai-chat",
+      authMode: "bearer",
+    });
+    try {
+      expect(
+        await call(state, "web_search_status", { provider: "deepseek" }),
+      ).toEqual({
+        provider: "deepseek",
+        hasKey: true,
+        enabled: false,
+        source: "provider",
+      });
+      await call(state, "web_search_set_key", {
+        provider: "deepseek",
+        apiKey: "sk-deepseek-search",
+      });
+      expect(
+        await call(state, "web_search_status", { provider: "deepseek" }),
+      ).toMatchObject({ hasKey: true, source: "stored" });
+      await call(state, "web_search_set_key", {
+        provider: "deepseek",
+        apiKey: "",
+      });
+      expect(
+        await call(state, "web_search_status", { provider: "deepseek" }),
+      ).toMatchObject({ hasKey: true, source: "provider" });
+
+      const settings = (await call(state, "settings_get")) as import("./types").AppSettings;
+      await call(state, "settings_update", {
+        settings: {
+          ...settings,
+          kernel: {
+            ...(settings.kernel ?? {}),
+            webSearch: {
+              enabled: false,
+              provider: "deepseek",
+              maxResults: 5,
+              timeoutMs: 2000,
+              endpoint: "https://search.example/v1/tools/search",
+            },
+          },
+        },
+      });
+      // A non-DeepSeek endpoint must not receive the provider's API key.
+      expect(
+        await call(state, "web_search_status", { provider: "deepseek" }),
+      ).toMatchObject({ hasKey: false, source: null });
+    } finally {
+      state.credentials.deleteSecret(storedRef);
+      state.credentials.deleteSecret(providerRef);
+      state.db.close();
+    }
+  });
+
+  it("probes the configured web search endpoint", async () => {
+    const state = stateForTest();
+    const ref = CredentialStore.makeWebSearchRef("tavily");
+    state.credentials.deleteSecret(ref);
+    const server = http.createServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify({
+            results: [
+              { title: "OK", url: "https://example.com/ok", content: "reachable" },
+            ],
+          }),
+        );
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve()),
+    );
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const settings = (await call(state, "settings_get")) as import("./types").AppSettings;
+      await call(state, "settings_update", {
+        settings: {
+          ...settings,
+          kernel: {
+            ...(settings.kernel ?? {}),
+            webSearch: {
+              enabled: false,
+              provider: "tavily",
+              maxResults: 5,
+              timeoutMs: 2000,
+              endpoint: `http://127.0.0.1:${port}/search`,
+            },
+          },
+        },
+      });
+      const result = (await call(state, "web_search_test", {
+        apiKey: "tvly-test",
+      })) as { ok: boolean; resultCount?: number; message: string };
+      expect(result.ok).toBe(true);
+      expect(result.resultCount).toBe(1);
+      const missing = (await call(state, "web_search_test", {})) as {
+        ok: boolean;
+        message: string;
+      };
+      expect(missing.ok).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      state.credentials.deleteSecret(ref);
+      state.db.close();
+    }
   });
 
   it("resolves and reads workspace files", async () => {

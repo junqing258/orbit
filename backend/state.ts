@@ -11,6 +11,7 @@ import type {
   RuntimeStatus,
   SessionStatus,
   TaskStatus,
+  WebSearchProvider,
 } from "./types";
 import {
   type CcSwitchProviderRecord,
@@ -343,6 +344,45 @@ export class AppState {
       secret = this.credentials.getSecret(custom.credentialRef);
     }
     return { provider: custom, apiKey: secret, oauth: null };
+  }
+
+  /**
+   * Effective search API key: explicitly saved web-search secret first; for
+   * DeepSeek, fall back to a configured api.deepseek.com provider key unless
+   * the search endpoint points at a different host.
+   */
+  resolveWebSearchKey(
+    provider: WebSearchProvider,
+    endpoint?: string | null,
+  ): { apiKey: string | null; source: "stored" | "provider" | null } {
+    const stored = this.credentials
+      .getSecret(CredentialStore.makeWebSearchRef(provider))
+      ?.trim();
+    if (stored) return { apiKey: stored, source: "stored" };
+    if (provider !== "deepseek") return { apiKey: null, source: null };
+    if (endpoint && endpoint.trim()) {
+      try {
+        if (new URL(endpoint.trim()).hostname.toLowerCase() !== "api.deepseek.com") {
+          return { apiKey: null, source: null };
+        }
+      } catch {
+        return { apiKey: null, source: null };
+      }
+    }
+    for (const candidate of this.allProviders()) {
+      if (!candidate.enabled) continue;
+      try {
+        if (new URL(candidate.baseUrl ?? "").hostname.toLowerCase() !== "api.deepseek.com") {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      const resolved = this.resolveProviderWithSecret(candidate.id);
+      const key = resolved?.apiKey?.trim();
+      if (key) return { apiKey: key, source: "provider" };
+    }
+    return { apiKey: null, source: null };
   }
 
   kernelTransportConfig(): TransportConfig | undefined {

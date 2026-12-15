@@ -271,6 +271,29 @@ export interface StaticSiteEntry {
   sizeBytes: number;
 }
 
+export type WebSearchProvider = "tavily" | "deepseek";
+
+export interface WebSearchSettings {
+  enabled?: boolean;
+  provider?: WebSearchProvider;
+  maxResults?: number;
+  timeoutMs?: number;
+  endpoint?: string | null;
+}
+
+export interface WebSearchStatus {
+  provider: WebSearchProvider;
+  hasKey: boolean;
+  enabled: boolean;
+  source: "stored" | "provider" | null;
+}
+
+export interface WebSearchTestResult {
+  ok: boolean;
+  message: string;
+  resultCount?: number;
+}
+
 export interface KernelSettings {
   autoCompact?: boolean;
   compactThresholdTokens?: number | null;
@@ -287,6 +310,7 @@ export interface KernelSettings {
   proxyUrl?: string | null;
   noProxy?: string | null;
   caCert?: string | null;
+  webSearch?: WebSearchSettings;
 }
 
 export interface KernelCapabilities {

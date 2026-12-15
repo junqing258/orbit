@@ -1,4 +1,6 @@
 /** Provider model discovery, metadata completion and protocol-specific connection probes. */
+import zlib from "node:zlib";
+
 import type {
   ProviderFormat,
   ProviderModel,
@@ -159,6 +161,20 @@ function parseModelItem(item: unknown): ProviderModel | null {
   });
 }
 
+async function readDecodedBody(
+  body: AsyncIterable<Buffer>,
+  encoding: string | undefined,
+): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of body) chunks.push(Buffer.from(chunk));
+  const raw = Buffer.concat(chunks);
+  const enc = (encoding ?? "").toLowerCase().trim();
+  if (enc === "gzip") return zlib.gunzipSync(raw).toString("utf8");
+  if (enc === "deflate") return zlib.inflateSync(raw).toString("utf8");
+  if (enc === "br") return zlib.brotliDecompressSync(raw).toString("utf8");
+  return raw.toString("utf8");
+}
+
 async function getJson(
   url: string,
   headers: Record<string, string>,
@@ -168,14 +184,17 @@ async function getJson(
   const response = await transportRequest({
     url,
     method: "GET",
-    headers,
+    headers: {
+      "Accept-Encoding": "gzip, deflate, br",
+      ...headers,
+    },
     transport,
     connectTimeoutMs: timeoutMs,
     firstByteTimeoutMs: timeoutMs,
     totalTimeoutMs: timeoutMs,
     maxRedirects: 0,
   });
-  const text = await readResponseText(response.body);
+  const text = await readDecodedBody(response.body, response.headers["content-encoding"]);
   let body: unknown = null;
   try {
     body = JSON.parse(text);
@@ -365,9 +384,22 @@ export async function probeProvider(
         : `${base}/models`;
   let statusCode: number | null = null;
   try {
-    const list = await getJson(listPath, headers, config.transport, 10_000);
-    statusCode = list.status;
-    if (list.status >= 200 && list.status < 300) {
+    const listResponse = await transportRequest({
+      url: listPath,
+      method: "GET",
+      headers: {
+        "Accept-Encoding": "gzip, deflate, br",
+        ...headers,
+      },
+      transport: config.transport,
+      connectTimeoutMs: 10_000,
+      firstByteTimeoutMs: 10_000,
+      totalTimeoutMs: 15_000,
+      maxRedirects: 0,
+    });
+    statusCode = listResponse.status;
+    listResponse.abort();
+    if (statusCode >= 200 && statusCode < 300) {
       return {
         ok: true,
         statusCode,
@@ -375,7 +407,7 @@ export async function probeProvider(
         message: `连接成功 (HTTP ${statusCode})`,
       };
     }
-    if (![404, 405, 501].includes(list.status)) {
+    if (![404, 405, 501].includes(statusCode)) {
       return {
         ok: false,
         statusCode,

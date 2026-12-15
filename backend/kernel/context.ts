@@ -172,7 +172,7 @@ export function buildSystemPrompt(options: {
     `You are a coding agent working inside Orbit. You run in a single loop: the framework sends this ` +
     `conversation to the model, executes the tools you call, and appends their results. Your goal is to ` +
     `complete the user's task as accurately and efficiently as possible.\n\n` +
-    `Tools: bash, plus any Orbit session tools listed in your tool definitions. Use bash to inspect and modify ` +
+    `Tools: bash, plus any additional tools listed in your tool definitions. Use bash to inspect and modify ` +
     `files and to run commands. Commands run in bash -lc in the session working directory` +
     `${options.platform === "darwin" ? " inside a macOS sandbox unless explicitly escalated" : ""}. ` +
     `Describe each command briefly in its description field so the person can follow what you are doing.\n\n` +
