@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   computeConfigVersion,
   computeConfigVersionWithModels,
-  extractClaudeFields,
   extractCodexFields,
   loadCcswitchFromDir,
 } from "./ccswitch";
@@ -157,6 +156,21 @@ describe("CC Switch provider discovery", () => {
               settingsConfig: {
                 baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
                 model: "doubao-seed",
+                apiFormat: "openai-chat",
+              },
+            },
+          },
+        },
+        claude: {
+          current: "claude-only",
+          providers: {
+            "claude-only": {
+              name: "Claude Only",
+              settingsConfig: {
+                env: {
+                  ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+                  ANTHROPIC_API_KEY: "sk-ant",
+                },
               },
             },
           },
@@ -169,6 +183,7 @@ describe("CC Switch provider discovery", () => {
     expect(loaded.records).toHaveLength(1);
     expect(loaded.records[0].provider.name).toBe("火山 Coding Plan");
     expect(loaded.records[0].provider.icon).toBe("huoshan");
+    expect(loaded.records[0].provider.apiFormat).toBe("openai-chat");
     expect(loaded.records[0].isCurrent).toBe(true);
   });
 
@@ -180,66 +195,9 @@ describe("CC Switch provider discovery", () => {
 
 });
 
-describe("CC Switch protocol extensions", () => {
-  it("reads Claude providers with explicit auth mode and Anthropic format", () => {
-    const directory = tempDir("orbit-ccswitch-claude-");
-    fs.writeFileSync(
-      path.join(directory, "config.json"),
-      JSON.stringify({
-        claude: {
-          current: "c1",
-          providers: {
-            c1: {
-              name: "Claude Gateway",
-              settingsConfig: {
-                env: {
-                  ANTHROPIC_BASE_URL: "https://gateway.example.com/api",
-                  ANTHROPIC_AUTH_TOKEN: "token-123",
-                },
-                model: "claude-sonnet-5-5",
-              },
-            },
-            c2: {
-              name: "Claude Key",
-              settingsConfig: {
-                env: {
-                  ANTHROPIC_BASE_URL: "https://api.anthropic.com",
-                  ANTHROPIC_API_KEY: "sk-ant",
-                  ANTHROPIC_MODEL: "claude-opus-5-5",
-                },
-                authMode: "x-api-key",
-              },
-            },
-          },
-        },
-      }),
-    );
-    const loaded = loadCcswitchFromDir(directory);
-    expect(loaded.records).toHaveLength(2);
-    const gateway = loaded.records.find((record) => record.provider.name === "Claude Gateway")!;
-    expect(gateway.provider).toMatchObject({
-      apiFormat: "anthropic",
-      authMode: "bearer",
-      agentType: "claude_code",
-      baseUrl: "https://gateway.example.com/api",
-      defaultModel: "claude-sonnet-5-5",
-    });
-    expect(gateway.apiKey).toBe("token-123");
-    expect(gateway.isCurrent).toBe(true);
-    const keyed = loaded.records.find((record) => record.provider.name === "Claude Key")!;
-    expect(keyed.provider.authMode).toBe("x-api-key");
-    expect(keyed.apiKey).toBe("sk-ant");
-  });
-
-  it("detects wire_api chat from Codex TOML and openai-compatible app types", () => {
-    const fields = extractCodexFields({
-      auth: { OPENAI_API_KEY: "sk-test" },
-      config:
-        'model = "qwen-max"\nmodel_provider = "compat"\n[model_providers.compat]\nbase_url = "https://compat.example/v1"\nwire_api = "chat"\n',
-    });
-    expect(fields.apiFormat).toBe("openai-chat");
-    expect(fields.authMode).toBe("bearer");
-    const directory = tempDir("orbit-ccswitch-sqlite-claude-");
+describe("CC Switch Codex protocol and app-type filtering", () => {
+  it("reads only codex providers and maps wire_api to the response format", () => {
+    const directory = tempDir("orbit-ccswitch-codex-only-");
     const db = new DatabaseSync(path.join(directory, "cc-switch.db"));
     db.exec(`
       CREATE TABLE providers (
@@ -250,30 +208,93 @@ describe("CC Switch protocol extensions", () => {
         is_current INTEGER NOT NULL DEFAULT 0,
         sort_index INTEGER DEFAULT 0
       );
-      INSERT INTO providers(id, app_type, name, settings_config, is_current) VALUES ('cl', 'claude', 'Claude', '{"env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com","ANTHROPIC_API_KEY":"sk"}}', 1);
-      INSERT INTO providers(id, app_type, name, settings_config, is_current) VALUES ('oa', 'openai', 'Compat', '{"baseUrl":"https://compat.example/v1","model":"m"}', 0);
     `);
+    const insert = db.prepare(
+      `INSERT INTO providers(id, app_type, name, settings_config, is_current, sort_index)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    const rows: Array<[string, string, string, Record<string, unknown>, number]> = [
+      [
+        "resp",
+        "codex",
+        "DeepSeek Responses",
+        {
+          auth: { OPENAI_API_KEY: "sk-resp" },
+          config:
+            'model = "deepseek-flash"\nmodel_provider = "custom"\n[model_providers.custom]\nbase_url = "https://api.deepseek.com"\nwire_api = "responses"\n',
+        },
+        1,
+      ],
+      [
+        "chat",
+        "codex",
+        "DeepSeek Chat",
+        {
+          auth: { OPENAI_API_KEY: "sk-chat" },
+          config:
+            'model = "deepseek-chat"\nmodel_provider = "custom"\n[model_providers.custom]\nbase_url = "https://compat.example/v1"\nwire_api = "chat"\n',
+        },
+        0,
+      ],
+      ["claude", "claude", "Claude", { env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_API_KEY: "sk-ant" } }, 1],
+      ["pi", "pi", "Pi DeepSeek", { baseUrl: "https://api.deepseek.com/v1", apiKey: "sk-old", model: "deepseek-v4-flash" }, 0],
+      ["opencode", "opencode", "OpenCode", { baseUrl: "https://api.deepseek.com/v1", apiKey: "sk-old" }, 0],
+      ["desktop", "claude-desktop", "Claude Desktop", { env: { ANTHROPIC_AUTH_TOKEN: "sk-old" } }, 0],
+    ];
+    rows.forEach(([id, appType, name, settings, current], index) => {
+      insert.run(id, appType, name, JSON.stringify(settings), current, index);
+    });
     db.close();
     const loaded = loadCcswitchFromDir(directory);
+    expect(loaded.status.providerCount).toBe(2);
+    expect(loaded.records.map((record) => record.provider.id)).toEqual([
+      "ccswitch:resp",
+      "ccswitch:chat",
+    ]);
+    expect(loaded.records.map((record) => record.provider.agentType)).toEqual([
+      "codex",
+      "codex",
+    ]);
     expect(loaded.records.map((record) => record.provider.apiFormat)).toEqual([
-      "anthropic",
+      "openai-responses",
       "openai-chat",
     ]);
+    expect(loaded.records.map((record) => record.provider.authMode)).toEqual([
+      "bearer",
+      "bearer",
+    ]);
+    expect(loaded.records.map((record) => record.apiKey)).toEqual([
+      "sk-resp",
+      "sk-chat",
+    ]);
+    expect(loaded.records.map((record) => record.isCurrent)).toEqual([true, false]);
   });
-});
 
-describe("Claude field extraction", () => {
-  it("uses x-api-key for ANTHROPIC_API_KEY and bearer for AUTH_TOKEN unless overridden", () => {
-    expect(
-      extractClaudeFields({
-        env: { ANTHROPIC_BASE_URL: "https://x.example", ANTHROPIC_API_KEY: "k" },
-      }),
-    ).toMatchObject({ apiKey: "k", authMode: "x-api-key", apiFormat: "anthropic" });
-    expect(
-      extractClaudeFields({
-        env: { ANTHROPIC_AUTH_TOKEN: "t" },
-        authMode: "x-api-key",
-      }),
-    ).toMatchObject({ apiKey: "t", authMode: "x-api-key" });
+  it("adapts Codex wire_api even when baseUrl is supplied at the top level", () => {
+    const chat = extractCodexFields({
+      baseUrl: "https://compat.example/v1",
+      auth: { OPENAI_API_KEY: "sk-test" },
+      config:
+        'model = "qwen-max"\nmodel_provider = "compat"\n[model_providers.compat]\nbase_url = "https://ignored.example/v1"\nwire_api = "chat"\n',
+    });
+    expect(chat.baseUrl).toBe("https://compat.example/v1");
+    expect(chat.apiFormat).toBe("openai-chat");
+    expect(chat.authMode).toBe("bearer");
+
+    const responses = extractCodexFields({
+      baseUrl: "https://api.deepseek.com",
+      auth: { OPENAI_API_KEY: "sk-test" },
+      config:
+        'model = "deepseek-flash"\nmodel_provider = "custom"\n[model_providers.custom]\nwire_api = "responses"\n',
+    });
+    expect(responses.baseUrl).toBe("https://api.deepseek.com");
+    expect(responses.apiFormat).toBe("openai-responses");
+
+    const rootWireApi = extractCodexFields({
+      auth: { OPENAI_API_KEY: "sk-test" },
+      config:
+        'model = "qwen-max"\nwire_api = "chat"\nmodel_provider = "compat"\n[model_providers.compat]\nbase_url = "https://compat.example/v1"\n',
+    });
+    expect(rootWireApi.apiFormat).toBe("openai-chat");
   });
 });

@@ -200,6 +200,7 @@ function readFromSqlite(dbPath: string): CcSwitchProviderRecord[] {
       .prepare(
         `SELECT id, app_type, name, settings_config, is_current, ${iconExpr} AS icon, ${iconColorExpr} AS icon_color
          FROM providers
+         WHERE lower(COALESCE(app_type, 'codex')) = 'codex'
          ORDER BY ${orderBy}`,
       )
       .all();
@@ -207,18 +208,11 @@ function readFromSqlite(dbPath: string): CcSwitchProviderRecord[] {
     const records: CcSwitchProviderRecord[] = [];
     for (const row of rows) {
       const id = String(row.id);
-      const appType = String(row.app_type ?? "codex").toLowerCase();
-      const isClaude = appType.includes("claude");
       const settings = parseJson(String(row.settings_config)) ?? null;
-      const fields = isClaude ? extractClaudeFields(settings) : extractCodexFields(settings);
-      const apiFormat = isClaude
-        ? "anthropic"
-        : appType === "codex"
-          ? fields.apiFormat ?? "openai-responses"
-          : fields.apiFormat && fields.apiFormat !== "openai-responses"
-            ? fields.apiFormat
-            : "openai-chat";
-      const authMode = fields.authMode ?? (apiFormat === "anthropic" ? "x-api-key" : "bearer");
+      const fields = extractCodexFields(settings);
+      const apiFormat: ProviderFormat = fields.apiFormat ?? "openai-responses";
+      const authMode =
+        fields.authMode ?? (apiFormat === "anthropic" ? "x-api-key" : "bearer");
       const version = computeConfigVersionWithModels(
         fields.baseUrl,
         fields.defaultModel,
@@ -231,7 +225,7 @@ function readFromSqlite(dbPath: string): CcSwitchProviderRecord[] {
           id: `ccswitch:${id}`,
           name: String(row.name),
           source: "ccswitch",
-          agentType: isClaude ? "claude_code" : "codex",
+          agentType: "codex",
           baseUrl: fields.baseUrl,
           credentialRef: `ccswitch:readonly:${id}`,
           hasCredential: Boolean(fields.apiKey && fields.apiKey.length > 0),
@@ -242,7 +236,7 @@ function readFromSqlite(dbPath: string): CcSwitchProviderRecord[] {
           configVersion: version,
           enabled: true,
           updatedAt: timestamp,
-          apiFormat: apiFormat as ProviderFormat,
+          apiFormat,
           authMode,
         },
         apiKey: fields.apiKey,
@@ -263,62 +257,59 @@ function readFromJson(jsonPath: string): CcSwitchProviderRecord[] {
   }
   const timestamp = now();
   const records: CcSwitchProviderRecord[] = [];
-  const sections: Array<{ kind: "codex" | "claude"; section: Record<string, unknown> }> = [];
-  for (const kind of ["codex", "claude"] as const) {
-    const direct = root[kind];
-    const nested = (root.apps as Record<string, unknown> | undefined)?.[kind];
-    const section = (direct ?? nested) as Record<string, unknown> | undefined;
-    if (section && typeof section === "object") sections.push({ kind, section });
+  const direct = root.codex;
+  const nested = (root.apps as Record<string, unknown> | undefined)?.codex;
+  const section = (direct ?? nested) as Record<string, unknown> | undefined;
+  if (!section || typeof section !== "object" || Array.isArray(section)) {
+    return records;
   }
-  for (const { kind, section } of sections) {
-    const currentId = typeof section.current === "string" ? section.current : "";
-    const providers = section.providers;
-    if (!providers || typeof providers !== "object" || Array.isArray(providers)) continue;
-    for (const [id, entryRaw] of Object.entries(providers as Record<string, unknown>)) {
-      const entry =
-        entryRaw && typeof entryRaw === "object"
-          ? (entryRaw as Record<string, unknown>)
-          : {};
-      const name = typeof entry.name === "string" ? entry.name : id;
-      const settings = entry.settingsConfig ?? entry;
-      const icon = normalizeOptionalStr(entry.icon);
-      const iconColor = normalizeOptionalStr(entry.iconColor ?? entry.icon_color);
-      const fields = kind === "claude" ? extractClaudeFields(settings) : extractCodexFields(settings);
-      const apiFormat =
-        kind === "claude"
-          ? "anthropic"
-          : fields.apiFormat ?? "openai-responses";
-      const authMode = fields.authMode ?? (apiFormat === "anthropic" ? "x-api-key" : "bearer");
-      const version = computeConfigVersionWithModels(
-        fields.baseUrl,
-        fields.defaultModel,
-        fields.apiKey,
-        fields.models,
-        `${apiFormat}:${authMode}`,
-      );
-      records.push({
-        provider: {
-          id: `ccswitch:${id}`,
-          name,
-          source: "ccswitch",
-          agentType: kind === "claude" ? "claude_code" : "codex",
-          baseUrl: fields.baseUrl,
-          credentialRef: `ccswitch:readonly:${id}`,
-          hasCredential: Boolean(fields.apiKey && fields.apiKey.length > 0),
-          defaultModel: fields.defaultModel,
-          models: fields.models,
-          icon,
-          iconColor,
-          configVersion: version,
-          enabled: true,
-          updatedAt: timestamp,
-          apiFormat: apiFormat as ProviderFormat,
-          authMode,
-        },
-        apiKey: fields.apiKey,
-        isCurrent: currentId === id,
-      });
-    }
+  const currentId = typeof section.current === "string" ? section.current : "";
+  const providers = section.providers;
+  if (!providers || typeof providers !== "object" || Array.isArray(providers)) {
+    return records;
+  }
+  for (const [id, entryRaw] of Object.entries(providers as Record<string, unknown>)) {
+    const entry =
+      entryRaw && typeof entryRaw === "object"
+        ? (entryRaw as Record<string, unknown>)
+        : {};
+    const name = typeof entry.name === "string" ? entry.name : id;
+    const settings = entry.settingsConfig ?? entry;
+    const icon = normalizeOptionalStr(entry.icon);
+    const iconColor = normalizeOptionalStr(entry.iconColor ?? entry.icon_color);
+    const fields = extractCodexFields(settings);
+    const apiFormat: ProviderFormat = fields.apiFormat ?? "openai-responses";
+    const authMode =
+      fields.authMode ?? (apiFormat === "anthropic" ? "x-api-key" : "bearer");
+    const version = computeConfigVersionWithModels(
+      fields.baseUrl,
+      fields.defaultModel,
+      fields.apiKey,
+      fields.models,
+      `${apiFormat}:${authMode}`,
+    );
+    records.push({
+      provider: {
+        id: `ccswitch:${id}`,
+        name,
+        source: "ccswitch",
+        agentType: "codex",
+        baseUrl: fields.baseUrl,
+        credentialRef: `ccswitch:readonly:${id}`,
+        hasCredential: Boolean(fields.apiKey && fields.apiKey.length > 0),
+        defaultModel: fields.defaultModel,
+        models: fields.models,
+        icon,
+        iconColor,
+        configVersion: version,
+        enabled: true,
+        updatedAt: timestamp,
+        apiFormat,
+        authMode,
+      },
+      apiKey: fields.apiKey,
+      isCurrent: currentId === id,
+    });
   }
   return records;
 }
@@ -513,23 +504,26 @@ export function extractCodexFields(settings: unknown): ExtractedProviderFields {
           defaultModel = model.trim();
         }
       }
-      if (baseUrl.length === 0) {
-        const providerKey = document.model_provider;
-        const providers = document.model_providers;
-        if (
-          typeof providerKey === "string" &&
-          providers &&
-          typeof providers === "object"
-        ) {
-          const provider = (providers as Record<string, unknown>)[providerKey];
-          if (provider && typeof provider === "object") {
-            const url = (provider as Record<string, unknown>).base_url;
-            if (typeof url === "string") baseUrl = url;
-            if (!apiFormat) {
-              apiFormat = normalizeFormat((provider as Record<string, unknown>).wire_api);
-            }
+      const providerKey = document.model_provider;
+      const providers = document.model_providers;
+      if (
+        typeof providerKey === "string" &&
+        providers &&
+        typeof providers === "object"
+      ) {
+        const provider = (providers as Record<string, unknown>)[providerKey];
+        if (provider && typeof provider === "object") {
+          const providerObject = provider as Record<string, unknown>;
+          if (baseUrl.length === 0 && typeof providerObject.base_url === "string") {
+            baseUrl = providerObject.base_url;
+          }
+          if (!apiFormat) {
+            apiFormat = normalizeFormat(providerObject.wire_api);
           }
         }
+      }
+      if (!apiFormat) {
+        apiFormat = normalizeFormat(document.wire_api);
       }
       if (apiKey === null) {
         const key = document.api_key;
@@ -585,71 +579,6 @@ export function extractCodexFields(settings: unknown): ExtractedProviderFields {
     models,
     apiFormat: apiFormat ?? "openai-responses",
     authMode: authMode ?? "bearer",
-  };
-}
-
-/** Extracts Claude (Anthropic Messages) provider fields from CC Switch settings. */
-export function extractClaudeFields(settings: unknown): ExtractedProviderFields {
-  const object =
-    settings && typeof settings === "object"
-      ? (settings as Record<string, unknown>)
-      : {};
-  const env =
-    object.env && typeof object.env === "object" && !Array.isArray(object.env)
-      ? (object.env as Record<string, unknown>)
-      : {};
-  const rawUrl =
-    object.baseUrl ??
-    object.base_url ??
-    env.ANTHROPIC_BASE_URL ??
-    env.ANTHROPIC_BASEURL;
-  let baseUrl = typeof rawUrl === "string" ? rawUrl.trim() : "";
-  let apiKey: string | null = null;
-  let authMode = normalizeAuthMode(object.authMode ?? object.authScheme);
-  const apiKeyValue = env.ANTHROPIC_API_KEY ?? env.apiKey;
-  const authTokenValue = env.ANTHROPIC_AUTH_TOKEN ?? object.apiKey ?? object.api_key;
-  if (!authMode && typeof apiKeyValue === "string" && apiKeyValue.trim()) {
-    apiKey = apiKeyValue.trim();
-    authMode = "x-api-key";
-  } else if (typeof authTokenValue === "string" && authTokenValue.trim()) {
-    apiKey = authTokenValue.trim();
-    if (!authMode) authMode = "bearer";
-  } else if (typeof apiKeyValue === "string" && apiKeyValue.trim()) {
-    apiKey = apiKeyValue.trim();
-  }
-  const rawModel =
-    object.defaultModel ??
-    object.model ??
-    env.ANTHROPIC_MODEL ??
-    env.ANTHROPIC_DEFAULT_SONNET_MODEL;
-  let defaultModel =
-    typeof rawModel === "string" && rawModel.trim() ? rawModel.trim() : null;
-  let models = collectModels(object);
-  if (defaultModel) {
-    const index = models.findIndex((model) => model.id === defaultModel);
-    if (index > 0) {
-      const [item] = models.splice(index, 1);
-      models.unshift(item);
-    } else if (index === -1) {
-      models.unshift({
-        id: defaultModel,
-        displayName: null,
-        reasoningLevels: [],
-        contextWindow: null,
-        autoCompactTokenLimit: null,
-      });
-    }
-  } else if (models.length > 0) {
-    defaultModel = models[0].id;
-  }
-  if (!baseUrl) baseUrl = "https://api.anthropic.com";
-  return {
-    baseUrl,
-    defaultModel,
-    apiKey,
-    models,
-    apiFormat: "anthropic",
-    authMode,
   };
 }
 
