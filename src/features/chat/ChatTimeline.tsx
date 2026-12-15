@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  AlertTriangle,
   ArrowDown,
   Folder,
   Image as ImageIcon,
@@ -197,6 +198,7 @@ interface ChatTimelineProps {
   timings: Record<string, TurnTiming | undefined>;
   activeDispatch?: PendingDispatchMessage;
   composerHeight: number;
+  errorBanner?: string | null;
   onPickPrompt?: (prompt: string) => void;
 }
 
@@ -209,6 +211,7 @@ export const ChatTimeline = memo(
       timings,
       activeDispatch,
       composerHeight,
+      errorBanner,
       onPickPrompt,
     },
     ref,
@@ -334,7 +337,7 @@ export const ChatTimeline = memo(
 
     // Stick to bottom when streaming, new rows arrive, virtual height grows, or composer grows
     useEffect(() => {
-      if (!pinnedToBottom || timeline.length === 0) return;
+      if (!pinnedToBottom || (timeline.length === 0 && !errorBanner)) return;
       if (autoScrollRafRef.current != null) return;
       autoScrollRafRef.current = window.requestAnimationFrame(() => {
         autoScrollRafRef.current = null;
@@ -344,7 +347,7 @@ export const ChatTimeline = memo(
           el.scrollTop = el.scrollHeight;
         }
       });
-    }, [timeline, totalSize, pinnedToBottom, composerHeight]);
+    }, [timeline, totalSize, pinnedToBottom, composerHeight, errorBanner]);
 
     const handleScroll = useCallback(() => {
       const el = scrollRef.current;
@@ -400,7 +403,7 @@ export const ChatTimeline = memo(
           style={{ paddingBottom: composerHeight + 28 }}
         >
           {timeline.length === 0 ? (
-            <ChatEmptyState onPickPrompt={onPickPrompt} />
+            !errorBanner && <ChatEmptyState onPickPrompt={onPickPrompt} />
           ) : (
             <div
               className="chat-content relative"
@@ -444,6 +447,17 @@ export const ChatTimeline = memo(
                   </div>
                 );
               })}
+            </div>
+          )}
+          {errorBanner && (
+            <div className="chat-content pb-10" role="alert">
+              <div className="flex items-center gap-2 text-[12px] font-medium text-destructive">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>执行异常</span>
+              </div>
+              <p className="mt-2 whitespace-pre-wrap text-[13px] leading-relaxed text-graphite [overflow-wrap:anywhere]">
+                {errorBanner}
+              </p>
             </div>
           )}
         </div>

@@ -165,6 +165,40 @@ export function readOnlyTool(name: string): boolean {
   ].includes(name);
 }
 
+export interface ToolVisibilityScope {
+  reportOnly: boolean;
+  botCoordinator: boolean;
+  taskSession: boolean;
+}
+
+export function visibleToolSpecs(
+  scope: ToolVisibilityScope,
+): Array<{ name: string; description: string; parameters: Record<string, unknown> }> {
+  let tools = toolSpecs().map((entry) => ({ ...entry }));
+  if (scope.reportOnly) {
+    tools = tools.filter((entry) => readOnlyTool(entry.name as string));
+  }
+  tools = tools.filter(
+    (entry) =>
+      entry.name !== "orbit_delegate_task" ||
+      (scope.botCoordinator && !scope.taskSession),
+  );
+  tools = tools.filter(
+    (entry) =>
+      !String(entry.name).startsWith("orbit_project_") || scope.botCoordinator,
+  );
+  tools = tools.filter(
+    (entry) =>
+      !["orbit_approve", "orbit_deny"].includes(String(entry.name)) ||
+      (scope.botCoordinator && !scope.taskSession),
+  );
+  return tools.map((entry) => ({
+    name: entry.name as string,
+    description: entry.description as string,
+    parameters: entry.inputSchema as Record<string, unknown>,
+  }));
+}
+
 export function mcpTools(scope: {
   reportOnly: boolean;
   botCoordinator: boolean;

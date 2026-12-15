@@ -7,9 +7,10 @@ import type { RequestRouteDiagnostic } from "@/lib/ipc/types";
 import { useProviderStore } from "@/stores/providerStore";
 import { useSessionStore } from "@/stores/sessionStore";
 
-const sources = {
+const sources: Record<RequestRouteDiagnostic["configSource"], string> = {
   codex_config: "Codex 进程配置",
   thread_override: "Codex 会话覆盖配置",
+  kernel_config: "独立内核配置",
   unavailable: "无法读取 Codex 配置",
 };
 const statuses: Record<string, string> = {
@@ -37,8 +38,8 @@ function RouteDetails({ route }: { route: RequestRouteDiagnostic }) {
         ) : (
           <div className="text-steel">尚未观测到网络地址；CLI 未回传 HTTP 请求 URL。</div>
         )}
-        <div><dt className="text-steel">模型</dt><dd className="break-all font-mono text-ink">{route.model ?? "CLI 默认"}</dd></div>
-        <div><dt className="text-steel">Codex 供应商标识</dt><dd className="break-all font-mono text-ink">{route.modelProvider ?? "未知"}</dd></div>
+        <div><dt className="text-steel">模型</dt><dd className="break-all font-mono text-ink">{route.model ?? "默认模型"}</dd></div>
+        <div><dt className="text-steel">内核 / 协议标识</dt><dd className="break-all font-mono text-ink">{route.modelProvider ?? "未知"}</dd></div>
         <div><dt className="text-steel">供应商 ID / 配置版本</dt><dd className="break-all font-mono text-ink">{route.providerId} / {route.configVersion}</dd></div>
         <div><dt className="text-steel">Runtime / 任务 ID</dt><dd className="break-all font-mono text-ink">{route.runtimeId}<br />{route.taskId}</dd></div>
       </dl>

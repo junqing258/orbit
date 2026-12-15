@@ -2,6 +2,8 @@
  * Field names match the existing Rust serde `camelCase` JSON contract exactly. */
 
 export type AgentType = "codex" | "claude_code" | "gemini_cli" | "open_code";
+export type EngineKind = "codex" | "orbit";
+export type ProviderFormat = "openai-responses" | "openai-chat" | "anthropic";
 export type ProviderSource = "ccswitch" | "custom";
 export type RuntimeStatus =
   | "created"
@@ -35,6 +37,7 @@ export interface ProviderModel {
   reasoningLevels: string[];
   contextWindow?: number | null;
   autoCompactTokenLimit?: number | null;
+  source?: "configured" | "remote" | "builtin";
 }
 
 export interface Provider {
@@ -52,6 +55,11 @@ export interface Provider {
   configVersion: string;
   enabled: boolean;
   updatedAt: number;
+  /** Protocol used by the built-in kernel; legacy providers default to openai-responses. */
+  apiFormat?: ProviderFormat;
+  authMode?: "bearer" | "x-api-key" | "none";
+  headers?: Record<string, string>;
+  requestExtra?: Record<string, unknown> | null;
 }
 
 export interface Session {
@@ -60,6 +68,8 @@ export interface Session {
   ownerKind: "project" | "bot";
   nativeSessionId: string | null;
   agentType: AgentType;
+  /** Kernel that owns this session; legacy rows are "codex". */
+  engine?: EngineKind;
   providerId: string | null;
   model: string | null;
   reasoningEffort: string | null;
@@ -73,6 +83,7 @@ export interface Session {
 export interface RuntimeInfo {
   id: string;
   agentType: AgentType;
+  engine?: EngineKind;
   providerId: string;
   configVersion: string;
   processId: number | null;
@@ -128,6 +139,24 @@ export interface StaticServerSettings {
   autoInjectPrompt: boolean;
 }
 
+export interface KernelSettings {
+  autoCompact?: boolean;
+  compactThresholdTokens?: number | null;
+  keepRecentTokens?: number;
+  shellEnvironmentPolicy?: Record<string, unknown> | null;
+  networkAccess?: boolean;
+  progressUpdates?: boolean;
+  streamIdleTimeoutMs?: number;
+  connectTimeoutMs?: number;
+  firstByteTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  requestMaxRetries?: number;
+  streamMaxRetries?: number;
+  proxyUrl?: string | null;
+  noProxy?: string | null;
+  caCert?: string | null;
+}
+
 export interface AppSettings {
   codexPath: string | null;
   defaultProviderId: string | null;
@@ -137,6 +166,9 @@ export interface AppSettings {
   sandboxMode: string;
   theme: string;
   staticServer: StaticServerSettings;
+  /** Engine used for newly created sessions. Existing sessions keep their own engine. */
+  defaultEngine?: EngineKind;
+  kernel?: KernelSettings;
 }
 
 export function defaultStaticServerSettings(): StaticServerSettings {
@@ -160,6 +192,16 @@ export function defaultAppSettings(): AppSettings {
     sandboxMode: "workspace-write",
     theme: "system",
     staticServer: defaultStaticServerSettings(),
+    defaultEngine: "codex",
+    kernel: {
+      autoCompact: false,
+      compactThresholdTokens: null,
+      keepRecentTokens: 20000,
+      shellEnvironmentPolicy: null,
+      networkAccess: false,
+      progressUpdates: true,
+      streamIdleTimeoutMs: 300000,
+    },
   };
 }
 
@@ -509,6 +551,11 @@ export interface RuntimeSpawnSpec {
   apiKey: string | null;
   envOverrides: Record<string, string>;
   models: ProviderModel[];
+  apiFormat?: ProviderFormat;
+  authMode?: "bearer" | "x-api-key" | "none";
+  headers?: Record<string, string>;
+  requestExtra?: Record<string, unknown> | null;
+  defaultModel?: string | null;
 }
 
 export interface CreateSessionReq {

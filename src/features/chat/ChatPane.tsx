@@ -1597,25 +1597,6 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           <p className="mt-1 text-xs text-graphite">正在处理…</p>
         </div>
       )}
-      {/* Ember Guardrail / Error Strip */}
-      {errorBanner && (
-        <div className="px-6 pt-3">
-          <div className="mx-auto flex max-w-[704px] items-center justify-between gap-3 rounded-[6px] border border-danger-border bg-danger-soft px-4 py-2.5 text-xs font-medium text-destructive">
-            <div className="flex min-w-0 items-center gap-2">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span className="break-words">{errorBanner}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setError(null)}
-              className="shrink-0 cursor-pointer rounded-full bg-destructive/10 px-2.5 py-1 text-[11px] font-medium text-destructive transition-colors hover:bg-destructive/15"
-            >
-              关闭
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Timeline + Floating Composer Area */}
       <div className="relative flex min-h-0 flex-1 flex-col">
         <ChatTimeline
@@ -1626,6 +1607,7 @@ export function ChatPane({ headerActions }: ChatPaneProps) {
           timings={timings}
           activeDispatch={timelineDispatch}
           composerHeight={composerHeight}
+          errorBanner={errorBanner}
           onPickPrompt={handlePickStarterPrompt}
         />
 

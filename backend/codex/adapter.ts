@@ -4,19 +4,14 @@ import { EventEmitter } from "node:events";
 
 import type {
   ApprovalDecision,
-  ApprovalRequestPayload,
   CreateSessionReq,
-  MessageItem,
   NativeSessionInfo,
   NativeSessionSnapshot,
   ProviderModel,
   RequestRouteDiagnostic,
   RuntimeSpawnSpec,
-  RuntimeStatus,
   SendTurnReq,
-  StreamDelta,
   TaskStatus,
-  TokenUsagePayload,
   TurnStarted,
 } from "../types";
 import { redactSecrets, uuid } from "../util";
@@ -33,6 +28,7 @@ import {
   type RuntimeModelCatalog,
 } from "./model-catalog";
 import { codexPathEnvironment } from "./detect";
+import type { AgentEvent, AgentKernel } from "../kernel/interface";
 
 const ORBIT_MODEL_PROVIDER = "orbit_session";
 const ORBIT_API_KEY_ENV = "ORBIT_PROVIDER_API_KEY";
@@ -47,33 +43,7 @@ export class OrbitProtocolError extends Error {
   }
 }
 
-export type AgentEvent =
-  | { kind: "session_title_updated"; sessionId: string; title: string }
-  | { kind: "stream_delta"; delta: StreamDelta }
-  | { kind: "item_upsert"; item: MessageItem }
-  | { kind: "approval_requested"; request: ApprovalRequestPayload }
-  | { kind: "token_usage_updated"; usage: TokenUsagePayload }
-  | {
-      kind: "task_status_changed";
-      sessionId: string;
-      taskId: string;
-      status: TaskStatus;
-      errorMessage: string | null;
-    }
-  | {
-      kind: "runtime_status_changed";
-      runtimeId: string;
-      providerId: string;
-      configVersion: string;
-      status: RuntimeStatus;
-      message: string | null;
-    }
-  | {
-      kind: "task_files_updated";
-      sessionId: string;
-      taskId: string;
-      files: unknown[];
-    };
+export type { AgentEvent };
 
 interface PendingRequest {
   resolve(value: unknown): void;
@@ -180,13 +150,7 @@ function isActiveWriterError(error: unknown): boolean {
   }
 }
 
-export function isMissingThreadError(error: unknown): boolean {
-  const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
-  return (
-    message.includes("thread not found") ||
-    message.includes("no rollout found for thread id")
-  );
-}
+export { isMissingThreadError } from "./errors";
 
 function tomlValue(value: unknown): string {
   if (typeof value === "string") return JSON.stringify(value);
@@ -228,7 +192,7 @@ function validateForkBoundary(response: unknown, expectedTurn: string): void {
   }
 }
 
-export class CodexAppServerAdapter {
+export class CodexAppServerAdapter implements AgentKernel {
   private readonly runtimes = new Map<string, RuntimeProcess>();
   private readonly emitter = new EventEmitter();
   private readonly requestHistory: RequestRouteDiagnostic[] = [];
@@ -826,7 +790,7 @@ export class CodexAppServerAdapter {
     await this.rpcCall(runtime, "turn/interrupt", params);
   }
 
-  async respondApproval(runtimeId: string, req: ApprovalDecision): Promise<void> {
+  async respondApproval(runtimeId: string, req: ApprovalDecision): Promise<boolean> {
     const runtime = this.getRuntime(runtimeId);
     if (!runtime.pendingApprovals.has(req.approvalId)) {
       throw new Error(`not found: approval ${req.approvalId}`);
@@ -840,6 +804,7 @@ export class CodexAppServerAdapter {
           ? "acceptForSession"
           : "decline";
     this.sendRaw(runtime, { jsonrpc: "2.0", id: rpcId, result: { decision } });
+    return true;
   }
 
   async listModels(runtimeId: string): Promise<ProviderModel[]> {

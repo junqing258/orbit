@@ -17,6 +17,8 @@ import type {
   BotMessageLogRecord,
   BotSessionBinding,
   CodexBinaryInfo,
+  EngineKind,
+  KernelCapabilities,
   CustomSlashCommand,
   MessageItem,
   InterruptTurnResult,
@@ -427,6 +429,7 @@ export const ipc = {
     providerId?: string | null;
     model?: string | null;
     reasoningEffort?: string | null;
+    engine?: EngineKind;
   }) => call<Session>("session_create", params).then((session) => params.workspaceId === "__bot__" ? { ...session, workspaceId: "__bot__" } : session),
   sessionRename: (sessionId: string, title: string) =>
     call<Session>("session_rename", { sessionId, title }),
@@ -435,6 +438,11 @@ export const ipc = {
   sessionDelete: (sessionId: string) => call<void>("session_delete", { sessionId }),
   sessionGetMessages: (sessionId: string, afterSeq?: number, limit = 200) =>
     call<MessageItem[]>("session_get_messages", { sessionId, afterSeq, limit }),
+  sessionMigrateToKernel: (sessionId: string, providerId?: string | null, model?: string | null) =>
+    call<{ session: Session; lossy: boolean; message: string }>(
+      "session_migrate_to_kernel",
+      { sessionId, providerId: providerId ?? null, model: model ?? null },
+    ),
 
   ccswitchOpen: () => call<void>("ccswitch_open"),
   providerList: () => call<ProviderListPayload>("provider_list"),
@@ -482,6 +490,7 @@ export const ipc = {
     call<AppSettings>("settings_update", { settings }),
   codexDetect: (customPath?: string | null) =>
     call<CodexBinaryInfo>("codex_detect", { customPath }),
+  kernelCapabilities: () => call<KernelCapabilities>("kernel_capabilities"),
 
   staticServerStatus: () => call<StaticServerStatus>("static_server_status"),
   staticServerRestart: () => call<StaticServerStatus>("static_server_restart"),

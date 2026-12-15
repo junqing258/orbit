@@ -227,6 +227,21 @@ CREATE TABLE IF NOT EXISTS bot_legacy_session_routes (
 );
 `;
 
+export const MIGRATION_009_KERNEL_ENGINE = `
+ALTER TABLE sessions ADD COLUMN engine TEXT NOT NULL DEFAULT 'codex';
+CREATE TABLE IF NOT EXISTS session_operations (
+    op_id       TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    session_id  TEXT,
+    status      TEXT NOT NULL DEFAULT 'pending',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_operations_status
+    ON session_operations(status, created_at);
+`;
+
 export const MIGRATIONS: Array<{ version: number; sql: string }> = [
   { version: 1, sql: MIGRATION_001_INIT },
   { version: 2, sql: MIGRATION_002_SESSION_TITLES },
@@ -236,4 +251,5 @@ export const MIGRATIONS: Array<{ version: number; sql: string }> = [
   { version: 6, sql: MIGRATION_006_BOT_OWNERSHIP },
   { version: 7, sql: MIGRATION_007_BOT_SESSION_ACCESS },
   { version: 8, sql: MIGRATION_008_BOT_LEGACY_ROUTES },
+  { version: 9, sql: MIGRATION_009_KERNEL_ENGINE },
 ];

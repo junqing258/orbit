@@ -9,6 +9,7 @@ import type {
 import { redactSecrets, now, KeyedMutex } from "../util";
 import { WeChatILinkClient } from "./wechat";
 import type { SessionToolServer } from "./tools-server";
+import { SessionToolService } from "./session-tool-service";
 
 export interface ActiveBotTask {
   channelId: string;
@@ -60,6 +61,7 @@ export class BotGateway {
   readonly queuedPrompts = new Map<string, QueuedBotPrompt[]>();
   readonly nextProjectByPeer = new Map<string, string>();
   toolServer: SessionToolServer | null = null;
+  toolService = new SessionToolService();
   private readonly sendLocks = new KeyedMutex();
   private readonly instructionRoles = new Map<string, string>();
   readonly reportClaims = new Map<string, number | null>();
@@ -73,7 +75,7 @@ export class BotGateway {
   }
 
   async deletionPending(sessionId: string): Promise<boolean> {
-    return this.toolServer?.deletionPending(sessionId) ?? false;
+    return this.toolService.deletionPending(sessionId);
   }
 
   instructionRoleChanged(
@@ -140,6 +142,10 @@ export class BotGateway {
     this.pollTasks.clear();
     this.toolServer?.shutdown();
     this.toolServer = null;
+    this.toolService.clearSessionState("*");
+    this.toolService.scopes.clear();
+    this.toolService.messages.clear();
+    this.toolService.deletions.clear();
   }
 }
 

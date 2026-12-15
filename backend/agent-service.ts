@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import type {
   ApprovalDecisionKind,
+  EngineKind,
   MessageItem,
   RuntimeInfo,
   RuntimeSpawnSpec,
@@ -10,8 +11,10 @@ import type {
   TurnAttachment,
 } from "./types";
 import { detectCodexBinary } from "./codex/detect";
-import { isMissingThreadError } from "./codex/adapter";
+import { isMissingThreadError } from "./codex/errors";
+import { isMissingSessionError } from "./kernel/errors";
 import { configureSessionTools, sessionToolInstructions } from "./bot/coop";
+import { serviceOf } from "./bot/session-tool-service";
 import { type AppState } from "./state";
 import { errorMessage, now, uuid } from "./util";
 
@@ -31,7 +34,95 @@ export interface SendTurnOptions {
   taskReportId?: string | null;
 }
 
-/** Creates a native Codex fork and atomically caches the selected turn history. */
+function sessionEngine(session: Session): EngineKind {
+  return session.engine ?? "codex";
+}
+
+function spawnSpecFor(
+  engine: EngineKind,
+  options: {
+    runtimeId: string;
+    providerId: string;
+    provider: ReturnType<AppState["resolveRuntimeProvider"]>;
+    executablePath: string;
+    envOverrides: Record<string, string>;
+  },
+): RuntimeSpawnSpec {
+  const spec: RuntimeSpawnSpec = {
+    runtimeId: options.runtimeId,
+    agentType: "codex",
+    providerId: options.providerId,
+    configVersion: options.provider.configVersion,
+    executablePath: options.executablePath,
+    baseUrl: options.provider.baseUrl,
+    apiKey: options.provider.apiKey,
+    envOverrides: options.envOverrides,
+    models: options.provider.models,
+  };
+  if (engine === "orbit") {
+    spec.apiFormat = options.provider.apiFormat ?? "openai-responses";
+    spec.authMode = options.provider.authMode;
+    spec.headers = options.provider.headers;
+    spec.requestExtra = options.provider.requestExtra;
+    spec.defaultModel = options.provider.defaultModel;
+  }
+  return spec;
+}
+
+async function ensureRuntime(
+  state: AppState,
+  engine: EngineKind,
+  options: {
+    providerId: string;
+    provider: ReturnType<AppState["resolveRuntimeProvider"]>;
+    settings: ReturnType<AppState["db"]["loadSettings"]>;
+    envOverrides: Record<string, string>;
+  },
+): Promise<{ runtimeId: string; kernel: ReturnType<AppState["resolveKernel"]> }> {
+  const kernel = state.resolveKernel(engine);
+  const poolKey = {
+    agentType: "codex" as const,
+    engine,
+    providerId: options.providerId,
+    configVersion: options.provider.configVersion,
+  };
+  const reusable = state.runtimePool.findReusable(poolKey);
+  if (reusable) {
+    return { runtimeId: reusable.id, kernel };
+  }
+  let executablePath = "";
+  if (engine === "codex") {
+    const binary = await detectCodexBinary(options.settings.codexPath);
+    if (!binary.found || !binary.path) throw new Error(binary.message);
+    executablePath = binary.path;
+  }
+  const runtimeId = `rt-${uuid()}`;
+  const spec = spawnSpecFor(engine, {
+    runtimeId,
+    providerId: options.providerId,
+    provider: options.provider,
+    executablePath,
+    envOverrides: options.envOverrides,
+  });
+  const handle = await kernel.start(spec);
+  const timestamp = now();
+  const info: RuntimeInfo = {
+    id: handle.runtimeId,
+    agentType: "codex",
+    engine,
+    providerId: options.providerId,
+    configVersion: options.provider.configVersion,
+    processId: handle.processId,
+    status: "ready",
+    activeTasks: 0,
+    createdAt: timestamp,
+    lastActiveAt: timestamp,
+  };
+  state.registerRuntime(info);
+  return { runtimeId: handle.runtimeId, kernel };
+}
+
+/** Creates a native fork and atomically caches the selected turn history. */
 export async function forkSession(
   state: AppState,
   sessionId: string,
@@ -46,64 +137,69 @@ export async function forkSession(
   ) {
     throw new Error("请等待当前任务结束后再创建分支");
   }
+  const engine = sessionEngine(source);
   const nativeId = source.nativeSessionId;
-  if (!nativeId) throw new Error("此会话还没有 Codex 上下文");
+  if (!nativeId) {
+    throw new Error(
+      engine === "orbit" ? "此会话还没有可分支的上下文" : "此会话还没有 Codex 上下文",
+    );
+  }
   const forkPoint = state.db.messageForkPoint(sessionId, messageId);
   if (!source.workspaceId) throw new Error("Bot 会话暂不支持创建分支");
   const workspace = state.db.getWorkspace(source.workspaceId);
   if (!workspace) throw new Error("未找到项目");
   const settings = state.db.loadSettings();
   const providerId = source.providerId ?? "default";
-  const provider = state.resolveRuntimeProvider(providerId);
-  const key = {
-    agentType: "codex" as const,
-    providerId,
-    configVersion: provider.configVersion,
-  };
-  let runtimeId: string;
-  const reusable = state.runtimePool.findReusable(key);
-  if (reusable) {
-    runtimeId = reusable.id;
-  } else {
-    const binary = await detectCodexBinary(settings.codexPath);
-    if (!binary.found || !binary.path) throw new Error(binary.message);
-    const staticContext = await state.staticServer.agentContext();
-    const spec: RuntimeSpawnSpec = {
-      runtimeId: `rt-${uuid()}`,
-      agentType: "codex",
-      providerId,
-      configVersion: provider.configVersion,
-      executablePath: binary.path,
-      baseUrl: provider.baseUrl,
-      apiKey: provider.apiKey,
-      envOverrides: staticContext?.envOverrides ?? {},
-      models: provider.models,
-    };
-    const handle = await state.codexAdapter.start(spec);
-    const timestamp = now();
-    state.runtimePool.register({
-      id: handle.runtimeId,
-      agentType: "codex",
-      providerId,
-      configVersion: provider.configVersion,
-      processId: handle.processId,
-      status: "ready",
-      activeTasks: 0,
-      createdAt: timestamp,
-      lastActiveAt: timestamp,
-    });
-    runtimeId = handle.runtimeId;
+  if (engine === "orbit" && providerId === "default") {
+    throw new Error(
+      "provider error: 独立内核需要已配置 API 的供应商，请选择供应商后再创建分支",
+    );
   }
-  const forkId = await state.codexAdapter.forkAtTurn(
+  const provider = state.resolveRuntimeProvider(providerId, engine);
+  if (engine === "orbit" && !provider.baseUrl) {
+    throw new Error(
+      "provider error: 独立内核需要已配置 API 的供应商（Base URL 与凭据）",
+    );
+  }
+  const staticContext = await state.staticServer.agentContext();
+  const staticEnv = staticContext?.envOverrides ?? {};
+  const { runtimeId, kernel } = await ensureRuntime(state, engine, {
+    providerId,
+    provider,
+    settings,
+    envOverrides: staticEnv,
+  });
+  const forkId = await kernel.forkAtTurn(
     runtimeId,
     nativeId,
     forkPoint.turnId,
     workspace.rootPath,
     source.model,
   );
-  const fork = state.db.forkSessionHistory(source, forkId, forkPoint.endSeq);
-  state.nativeToOrbitSession.set(forkId, fork.id);
-  return fork;
+  try {
+    const fork = state.db.forkSessionHistory(source, forkId, forkPoint.endSeq, {
+      sessionId: engine === "orbit" ? forkId : undefined,
+      engine,
+    });
+    if (engine === "orbit") {
+      state.db.completeSessionOperation(`fork:${forkId}`);
+    }
+    state.nativeToOrbitSession.set(forkId, fork.id);
+    return fork;
+  } catch (error) {
+    if (engine === "orbit") {
+      state.db.deleteSessionOperation(`fork:${forkId}`);
+      try {
+        fs.rmSync(
+          state.orbitAdapter.sessionDir(forkId),
+          { recursive: true, force: true },
+        );
+      } catch {
+        // Best effort cleanup.
+      }
+    }
+    throw error;
+  }
 }
 
 /** Core turn orchestration shared by UI commands and the bot gateway. */
@@ -124,6 +220,7 @@ export async function sendTurn(
     const session = state.db.getSession(input.sessionId);
     if (!session) throw new Error(`未找到会话: ${input.sessionId}`);
     if (session.isArchived) throw new Error("请先恢复已归档的会话再发送消息");
+    const engine = sessionEngine(session);
     const workspace = session.workspaceId ? state.db.getWorkspace(session.workspaceId) : null;
     if (session.ownerKind === "project" && !workspace) {
       throw new Error(`未找到项目工作空间: ${session.workspaceId}`);
@@ -132,13 +229,26 @@ export async function sendTurn(
     if (session.ownerKind === "bot") fs.mkdirSync(workspaceRoot, { recursive: true });
     const settings = state.db.loadSettings();
 
-    const binary = await detectCodexBinary(settings.codexPath);
-    if (!binary.found || !binary.path) throw new Error(binary.message);
-    const executablePath = binary.path;
+    let executablePath = "";
+    if (engine === "codex") {
+      const binary = await detectCodexBinary(settings.codexPath);
+      if (!binary.found || !binary.path) throw new Error(binary.message);
+      executablePath = binary.path;
+    }
 
     const chosenProviderId =
       input.providerId ?? session.providerId ?? state.effectiveDefaultProviderId() ?? "default";
-    const provider = state.resolveRuntimeProvider(chosenProviderId);
+    if (engine === "orbit" && chosenProviderId === "default") {
+      throw new Error(
+        "provider error: 独立内核需要选择已配置 API 的供应商（请在设置中选择供应商与模型）",
+      );
+    }
+    const provider = state.resolveRuntimeProvider(chosenProviderId, engine);
+    if (engine === "orbit" && !provider.baseUrl) {
+      throw new Error(
+        "provider error: 独立内核需要已配置 API 的供应商（Base URL 与凭据）",
+      );
+    }
     let providerOrigin: string | null = null;
     if (provider.baseUrl) {
       try {
@@ -177,8 +287,10 @@ export async function sendTurn(
     const chosenApprovalPolicy =
       input.approvalPolicy ?? settings.approvalPolicy;
 
+    const kernel = state.resolveKernel(engine);
     const poolKey = {
       agentType: "codex" as const,
+      engine,
       providerId: chosenProviderId,
       configVersion: provider.configVersion,
     };
@@ -187,21 +299,20 @@ export async function sendTurn(
     if (reusable) {
       runtimeId = reusable.id;
     } else {
-      const handle = await state.codexAdapter.start({
-        runtimeId: `rt-${uuid()}`,
-        agentType: "codex",
-        providerId: chosenProviderId,
-        configVersion: provider.configVersion,
-        executablePath,
-        baseUrl: provider.baseUrl,
-        apiKey: provider.apiKey,
-        envOverrides: staticEnv,
-        models: provider.models,
-      });
+      const handle = await kernel.start(
+        spawnSpecFor(engine, {
+          runtimeId: `rt-${uuid()}`,
+          providerId: chosenProviderId,
+          provider,
+          executablePath,
+          envOverrides: staticEnv,
+        }),
+      );
       const timestamp = now();
-      state.runtimePool.register({
+      const info: RuntimeInfo = {
         id: handle.runtimeId,
         agentType: "codex",
+        engine,
         providerId: chosenProviderId,
         configVersion: provider.configVersion,
         processId: handle.processId,
@@ -209,32 +320,53 @@ export async function sendTurn(
         activeTasks: 0,
         createdAt: timestamp,
         lastActiveAt: timestamp,
-      });
+      };
+      state.registerRuntime(info);
       runtimeId = handle.runtimeId;
     }
 
     console.info(
-      `resolved turn route session=${session.id} runtime=${runtimeId} provider=${chosenProviderId} ` +
+      `resolved turn route session=${session.id} engine=${engine} runtime=${runtimeId} provider=${chosenProviderId} ` +
         `config_version=${provider.configVersion} provider_origin=${providerOrigin ?? "codex-default"} ` +
         `model=${chosenModel ?? "codex-default"}`,
     );
 
-    const toolConfig = await configureSessionTools(
-      state,
-      session.id,
-      fromBot,
-      chosenProviderId,
-      chosenModel,
-      input.attachments,
-      Boolean(input.taskReportId),
-    );
-    state.codexAdapter.configureSessionTools(runtimeId, session.id, toolConfig);
-    if (session.nativeSessionId) {
-      state.codexAdapter.configureSessionTools(
-        runtimeId,
-        session.nativeSessionId,
-        toolConfig,
+    if (engine === "orbit") {
+      let bot: { channelId: string; peerId: string } | null = null;
+      if (fromBot) {
+        const active = gateway.activeBotTasks.get(session.id);
+        if (!active) throw new Error("未找到 Bot 消息来源");
+        bot = { channelId: active.channelId, peerId: active.peerId };
+      }
+      const scope = {
+        sessionId: session.id,
+        providerId: chosenProviderId,
+        model: chosenModel,
+        bot,
+        botCoordinator,
+        taskSession,
+        reportOnly: Boolean(input.taskReportId),
+        attachments: input.attachments,
+      };
+      serviceOf(state).configureScope(session.id, scope);
+      kernel.configureSessionTools(runtimeId, session.id, {
+        scope,
+        instructions: staticInstructions,
+      });
+    } else {
+      const toolConfig = await configureSessionTools(
+        state,
+        session.id,
+        fromBot,
+        chosenProviderId,
+        chosenModel,
+        input.attachments,
+        Boolean(input.taskReportId),
       );
+      kernel.configureSessionTools(runtimeId, session.id, toolConfig);
+      if (session.nativeSessionId) {
+        kernel.configureSessionTools(runtimeId, session.nativeSessionId, toolConfig);
+      }
     }
 
     const role: [boolean, boolean, boolean] = [
@@ -252,7 +384,7 @@ export async function sendTurn(
         nativeSessionId = session.nativeSessionId;
       } else {
         try {
-          const snapshot = await state.codexAdapter.resumeSessionWithOptions(
+          const snapshot = await kernel.resumeSessionWithOptions(
             runtimeId,
             session.nativeSessionId,
             staticInstructions,
@@ -263,12 +395,20 @@ export async function sendTurn(
           }
           nativeSessionId = snapshot.nativeSessionId;
         } catch (error) {
+          if (engine === "orbit") {
+            if (isMissingSessionError(error)) {
+              throw new Error(
+                "此独立内核会话的本地上下文缺失，无法继续；请新建会话或从旧会话显式迁移",
+              );
+            }
+            throw error;
+          }
           if (!isMissingThreadError(error)) throw error;
           console.warn(
             `resume_session failed for session ${session.id} (thread ${session.nativeSessionId}): ` +
               `${errorMessage(error)}; creating fresh Codex thread`,
           );
-          const created = await state.codexAdapter.createSession(runtimeId, {
+          const created = await kernel.createSession(runtimeId, {
             sessionId: session.id,
             cwd: workspaceRoot,
             model: chosenModel,
@@ -282,7 +422,7 @@ export async function sendTurn(
         }
       }
     } else {
-      const created = await state.codexAdapter.createSession(runtimeId, {
+      const created = await kernel.createSession(runtimeId, {
         sessionId: session.id,
         cwd: workspaceRoot,
         model: chosenModel,
@@ -298,6 +438,18 @@ export async function sendTurn(
     state.nativeToOrbitSession.set(nativeSessionId, session.id);
     state.sessionRuntimeMap.set(session.id, runtimeId);
     await gateway.rememberInstructionRole(session.id, role);
+
+    if (engine === "orbit" && (input.providerId !== undefined || input.model !== undefined || input.reasoningEffort !== undefined)) {
+      state.db.updateSessionTurnSettings(session.id, {
+        ...(input.providerId !== undefined
+          ? { providerId: chosenProviderId === "default" ? null : chosenProviderId }
+          : {}),
+        ...(input.model !== undefined ? { model: chosenModel } : {}),
+        ...(input.reasoningEffort !== undefined
+          ? { reasoningEffort: chosenEffort }
+          : {}),
+      });
+    }
 
     const taskId = uuid();
     state.db.insertTask({
@@ -363,11 +515,12 @@ export async function sendTurn(
       taskId,
       runtimeId,
       nativeTurnId: "",
+      engine,
     });
     state.runtimePool.incrementActiveTasks(runtimeId);
 
     const sendRequest = (nativeId: string, prompt: string) =>
-      state.codexAdapter.sendTurn(runtimeId, {
+      kernel.sendTurn(runtimeId, {
         sessionId: session.id,
         nativeSessionId: nativeId,
         taskId,
@@ -385,12 +538,12 @@ export async function sendTurn(
       try {
         turn = await sendRequest(nativeSessionId, input.prompt);
       } catch (error) {
-        if (!isMissingThreadError(error)) throw error;
+        if (engine !== "codex" || !isMissingThreadError(error)) throw error;
         console.warn(
           `send_turn failed with stale thread ${nativeSessionId} for session ${session.id}; ` +
             "recreating thread and retrying once",
         );
-        const created = await state.codexAdapter.createSession(runtimeId, {
+        const created = await kernel.createSession(runtimeId, {
           sessionId: session.id,
           cwd: workspaceRoot,
           model: chosenModel,
@@ -453,10 +606,10 @@ export async function interruptTurn(
     state.db.recoverInactiveSessions(sessionId);
     return { outcome: "already_stopped", taskId: null };
   }
-  await state.codexAdapter.interruptTurn(
-    active.runtimeId,
-    active.nativeTurnId,
-  );
+  const engine = active.engine ?? state.db.getSession(sessionId)?.engine ?? "codex";
+  const kernel = state.resolveKernel(engine);
+  const target = engine === "orbit" ? active.nativeTurnId || active.taskId : active.nativeTurnId;
+  await kernel.interruptTurn(active.runtimeId, target);
   return { outcome: "requested", taskId: active.taskId };
 }
 
@@ -466,10 +619,12 @@ export async function respondApproval(
   approvalId: string,
   decision: ApprovalDecisionKind,
 ): Promise<void> {
-  await state.codexAdapter.respondApproval(runtimeId, {
+  const kernel = state.resolveKernel(state.runtimeEngineFor(runtimeId));
+  const handled = await kernel.respondApproval(runtimeId, {
     approvalId,
     decision,
   });
+  if (handled === false) return;
 
   let resolvedSessionId: string | null = null;
   for (const [sessionId, list] of state.pendingApprovalsBySession) {

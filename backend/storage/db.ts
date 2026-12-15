@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   type AgentType,
   type AppSettings,
+  type EngineKind,
   type BotChannelRecord,
   type BotMessageLogRecord,
   type BotSessionBinding,
@@ -94,6 +95,7 @@ function mapSessionRow(row: SqlRow): Session {
     ownerKind: str(row.owner_kind) === "bot" ? "bot" : "project",
     nativeSessionId: optStr(row.native_session_id),
     agentType: agentTypeFromLossy(optStr(row.agent_type)),
+    engine: optStr(row.engine) === "orbit" ? "orbit" : "codex",
     providerId: optStr(row.provider_id),
     model: optStr(row.model),
     reasoningEffort: optStr(row.reasoning_effort),
@@ -157,7 +159,7 @@ const CHANNEL_COLUMNS =
 const BINDING_COLUMNS =
   "id, channel_id, peer_id, workspace_id, session_id, context_token, context_updated_at, last_reply_cache, updated_at";
 const SESSION_COLUMNS =
-  "id, workspace_id, owner_kind, native_session_id, agent_type, provider_id, model, reasoning_effort, title, status, is_archived, created_at, updated_at";
+  "id, workspace_id, owner_kind, native_session_id, agent_type, engine, provider_id, model, reasoning_effort, title, status, is_archived, created_at, updated_at";
 const MESSAGE_COLUMNS =
   "id, session_id, task_id, native_item_id, seq, role, msg_type, content_json, created_at";
 
@@ -210,9 +212,13 @@ export class OrbitDb {
 
   private migrate(): void {
     for (const migration of MIGRATIONS) {
-      if (migration.version === 6) {
-        const applied = this.db.prepare("SELECT 1 FROM schema_migrations WHERE version = ?").get(migration.version);
+      if (migration.version !== 1) {
+        const applied = this.db
+          .prepare("SELECT 1 FROM schema_migrations WHERE version = ?")
+          .get(migration.version);
         if (applied) continue;
+      }
+      if (migration.version === 6) {
         this.db.exec("PRAGMA foreign_keys = OFF");
         try {
           this.transaction(() => {
@@ -380,43 +386,43 @@ export class OrbitDb {
       ORDER BY updated_at DESC`).all().map(mapSessionRow);
   }
 
-  createBotSession(title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
-    return this.transaction(() => this.insertBotSession(title, providerId, model, reasoningEffort));
+  createBotSession(title: string, providerId: string | null, model: string | null, reasoningEffort: string | null, engine: EngineKind = "codex"): Session {
+    return this.transaction(() => this.insertBotSession(title, providerId, model, reasoningEffort, engine));
   }
 
-  private insertBotSession(title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
+  private insertBotSession(title: string, providerId: string | null, model: string | null, reasoningEffort: string | null, engine: EngineKind = "codex"): Session {
       const id = uuid();
       const timestamp = now();
       this.db.prepare(`INSERT INTO sessions
-        (id, owner_kind, workspace_id, agent_type, provider_id, model, reasoning_effort, title, status, created_at, updated_at)
-        VALUES (?, 'bot', NULL, 'codex', ?, ?, ?, ?, 'idle', ?, ?)`)
-        .run(id, providerId, model, reasoningEffort, title, timestamp, timestamp);
+        (id, owner_kind, workspace_id, agent_type, engine, provider_id, model, reasoning_effort, title, status, created_at, updated_at)
+        VALUES (?, 'bot', NULL, 'codex', ?, ?, ?, ?, ?, 'idle', ?, ?)`)
+        .run(id, engine, providerId, model, reasoningEffort, title, timestamp, timestamp);
       this.db.prepare("INSERT INTO session_title_sources(session_id, source) VALUES (?, ?)")
         .run(id, title === "新会话" ? "pending" : "manual");
       return this.getSession(id)!;
   }
 
   /** Upgrade a legacy peer on first use. Retrying returns the already-bound Bot session. */
-  ensurePeerBotSession(channelId: string, peerId: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
+  ensurePeerBotSession(channelId: string, peerId: string, providerId: string | null, model: string | null, reasoningEffort: string | null, engine: EngineKind = "codex"): Session {
     return this.transaction(() => {
       const binding = this.getBotBinding(channelId, peerId);
       const existing = binding ? this.getSession(binding.sessionId) : null;
       if (existing?.ownerKind === "bot" && this.peerCanAccessBotSession(channelId, peerId, existing.id)) return existing;
-      return this.insertAndBindPeerBotSession(channelId, peerId, "微信会话", providerId, model, reasoningEffort);
+      return this.insertAndBindPeerBotSession(channelId, peerId, "微信会话", providerId, model, reasoningEffort, engine);
     });
   }
 
-  createPeerBotSession(channelId: string, peerId: string, title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
-    return this.transaction(() => this.insertAndBindPeerBotSession(channelId, peerId, title, providerId, model, reasoningEffort));
+  createPeerBotSession(channelId: string, peerId: string, title: string, providerId: string | null, model: string | null, reasoningEffort: string | null, engine: EngineKind = "codex"): Session {
+    return this.transaction(() => this.insertAndBindPeerBotSession(channelId, peerId, title, providerId, model, reasoningEffort, engine));
   }
 
-  private insertAndBindPeerBotSession(channelId: string, peerId: string, title: string, providerId: string | null, model: string | null, reasoningEffort: string | null): Session {
+  private insertAndBindPeerBotSession(channelId: string, peerId: string, title: string, providerId: string | null, model: string | null, reasoningEffort: string | null, engine: EngineKind = "codex"): Session {
     const previous = this.getBotBinding(channelId, peerId);
     if (previous && this.getSession(previous.sessionId)?.ownerKind === "project") {
       this.db.prepare("INSERT OR IGNORE INTO bot_legacy_session_routes(session_id, channel_id, peer_id) VALUES (?, ?, ?)")
         .run(previous.sessionId, channelId, peerId);
     }
-    const session = this.insertBotSession(title, providerId, model, reasoningEffort);
+    const session = this.insertBotSession(title, providerId, model, reasoningEffort, engine);
     this.db.prepare("INSERT INTO bot_session_access(channel_id, peer_id, session_id) VALUES (?, ?, ?)").run(channelId, peerId, session.id);
     this.db.prepare(`INSERT INTO bot_session_bindings
       (id, channel_id, peer_id, workspace_id, session_id, updated_at) VALUES (?, ?, ?, NULL, ?, ?)
@@ -462,6 +468,7 @@ export class OrbitDb {
     providerId: string | null,
     model: string | null,
     reasoningEffort: string | null,
+    engine: EngineKind = "codex",
   ): Session {
     const timestamp = now();
     const session: Session = {
@@ -470,6 +477,7 @@ export class OrbitDb {
       ownerKind: "project",
       nativeSessionId: null,
       agentType,
+      engine,
       providerId,
       model,
       reasoningEffort,
@@ -482,15 +490,16 @@ export class OrbitDb {
     this.db
       .prepare(
         `INSERT INTO sessions (
-            id, workspace_id, native_session_id, agent_type, provider_id, model,
+            id, workspace_id, native_session_id, agent_type, engine, provider_id, model,
             reasoning_effort, title, status, is_archived, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       )
       .run(
         session.id,
         session.workspaceId,
         session.nativeSessionId,
         session.agentType,
+        session.engine ?? "codex",
         session.providerId,
         session.model,
         session.reasoningEffort,
@@ -532,22 +541,28 @@ export class OrbitDb {
   }
 
   /** Commit the new session and its history together; keep native turn IDs for future forks. */
-  forkSessionHistory(source: Session, nativeId: string, endSeq: number): Session {
+  forkSessionHistory(
+    source: Session,
+    nativeId: string,
+    endSeq: number,
+    options: { sessionId?: string; engine?: EngineKind } = {},
+  ): Session {
     return this.transaction(() => {
-      const id = uuid();
+      const id = options.sessionId ?? uuid();
       const timestamp = now();
       const title = `${source.title} · 分支`;
       this.db
         .prepare(
-          `INSERT INTO sessions (id, workspace_id, native_session_id, agent_type, provider_id,
+          `INSERT INTO sessions (id, workspace_id, native_session_id, agent_type, engine, provider_id,
              model, reasoning_effort, title, status, is_archived, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?)`,
         )
         .run(
           id,
           source.workspaceId,
           nativeId,
           source.agentType,
+          options.engine ?? source.engine ?? "codex",
           source.providerId,
           source.model,
           source.reasoningEffort,
@@ -574,6 +589,7 @@ export class OrbitDb {
         ...source,
         id,
         nativeSessionId: nativeId,
+        engine: options.engine ?? source.engine ?? "codex",
         title,
         status: "idle",
         isArchived: false,
@@ -654,6 +670,31 @@ export class OrbitDb {
     if (Number(changed.changes) === 0) {
       throw new Error("任务会话不能继续派发子任务");
     }
+  }
+
+  updateSessionTurnSettings(
+    sessionId: string,
+    settings: { providerId?: string | null; model?: string | null; reasoningEffort?: string | null },
+  ): void {
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    if (settings.providerId !== undefined) {
+      sets.push("provider_id = ?");
+      values.push(settings.providerId);
+    }
+    if (settings.model !== undefined) {
+      sets.push("model = ?");
+      values.push(settings.model);
+    }
+    if (settings.reasoningEffort !== undefined) {
+      sets.push("reasoning_effort = ?");
+      values.push(settings.reasoningEffort);
+    }
+    if (sets.length === 0) return;
+    values.push(now(), sessionId);
+    this.db
+      .prepare(`UPDATE sessions SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`)
+      .run(...(values as never[]));
   }
 
   setSessionModel(sessionId: string, model: string | null): void {
@@ -750,7 +791,23 @@ export class OrbitDb {
   deleteSession(sessionId: string): void {
     this.ensureSessionInactive(sessionId);
     // Foreign keys cascade to messages, tasks, file changes and title metadata.
-    this.db.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId);
+    this.transaction(() => {
+      this.db.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId);
+      const timestamp = now();
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO session_operations
+           (op_id, kind, session_id, status, payload_json, created_at, updated_at)
+           VALUES (?, 'delete', ?, 'pending', ?, ?, ?)`,
+        )
+        .run(
+          `delete:${sessionId}`,
+          sessionId,
+          JSON.stringify({ sessionId }),
+          timestamp,
+          timestamp,
+        );
+    });
   }
 
   private ensureSessionInactive(sessionId: string): void {
@@ -894,24 +951,38 @@ export class OrbitDb {
     return this.db
       .prepare(
         `SELECT id, name, source, agent_type, base_url, credential_ref, default_model,
-                config_version, enabled, updated_at
+                config_version, enabled, extra_json, updated_at
          FROM providers WHERE source = 'custom' ORDER BY updated_at DESC`,
       )
       .all()
       .map((row) => {
         const credentialRef = optStr(row.credential_ref);
         const defaultModel = optStr(row.default_model);
-        const models: ProviderModel[] = defaultModel
-          ? [
-              {
-                id: defaultModel,
-                displayName: null,
-                reasoningLevels: [],
-                contextWindow: null,
-                autoCompactTokenLimit: null,
-              },
-            ]
-          : [];
+        const extra = parseJson<Record<string, unknown>>(str(row.extra_json ?? "")) ?? {};
+        const storedModels = Array.isArray(extra.models)
+          ? (extra.models as ProviderModel[])
+          : null;
+        const models: ProviderModel[] = storedModels
+          ? storedModels
+          : defaultModel
+            ? [
+                {
+                  id: defaultModel,
+                  displayName: null,
+                  reasoningLevels: [],
+                  contextWindow: null,
+                  autoCompactTokenLimit: null,
+                },
+              ]
+            : [];
+        const apiFormat =
+          extra.apiFormat === "openai-chat" || extra.apiFormat === "anthropic" || extra.apiFormat === "openai-responses"
+            ? extra.apiFormat
+            : undefined;
+        const authMode =
+          extra.authMode === "bearer" || extra.authMode === "x-api-key" || extra.authMode === "none"
+            ? extra.authMode
+            : undefined;
         return {
           id: str(row.id),
           name: str(row.name),
@@ -927,24 +998,41 @@ export class OrbitDb {
           configVersion: str(row.config_version),
           enabled: int(row.enabled) !== 0,
           updatedAt: int(row.updated_at),
+          ...(apiFormat ? { apiFormat } : {}),
+          ...(authMode ? { authMode } : {}),
+          ...(extra.headers && typeof extra.headers === "object" && !Array.isArray(extra.headers)
+            ? { headers: extra.headers as Record<string, string> }
+            : {}),
+          ...(extra.requestExtra && typeof extra.requestExtra === "object" && !Array.isArray(extra.requestExtra)
+            ? { requestExtra: extra.requestExtra as Record<string, unknown> }
+            : {}),
         };
       });
   }
 
   upsertCustomProvider(provider: Provider): void {
+    const extra: Record<string, unknown> = {};
+    if (provider.apiFormat) extra.apiFormat = provider.apiFormat;
+    if (provider.authMode) extra.authMode = provider.authMode;
+    if (provider.headers) extra.headers = provider.headers;
+    if (provider.requestExtra) extra.requestExtra = provider.requestExtra;
+    extra.models = provider.models ?? [];
+    const extraJson = JSON.stringify(extra);
     this.db
       .prepare(
         `INSERT INTO providers (
             id, name, source, agent_type, base_url, credential_ref,
-            default_model, config_version, enabled, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            default_model, config_version, enabled, extra_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
+            agent_type = excluded.agent_type,
             base_url = excluded.base_url,
             credential_ref = excluded.credential_ref,
             default_model = excluded.default_model,
             config_version = excluded.config_version,
             enabled = excluded.enabled,
+            extra_json = excluded.extra_json,
             updated_at = excluded.updated_at`,
       )
       .run(
@@ -957,6 +1045,7 @@ export class OrbitDb {
         provider.defaultModel,
         provider.configVersion,
         provider.enabled ? 1 : 0,
+        extraJson,
         provider.updatedAt,
       );
   }
@@ -989,6 +1078,29 @@ export class OrbitDb {
         task.startedAt,
         task.completedAt,
       );
+  }
+
+  getTask(taskId: string): Task | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, session_id, native_turn_id, runtime_id, provider_id, config_version,
+                status, error_message, started_at, completed_at
+         FROM tasks WHERE id = ?`,
+      )
+      .get(taskId);
+    if (!row) return null;
+    return {
+      id: str(row.id),
+      sessionId: str(row.session_id),
+      nativeTurnId: optStr(row.native_turn_id),
+      runtimeId: optStr(row.runtime_id),
+      providerId: optStr(row.provider_id),
+      configVersion: optStr(row.config_version),
+      status: taskStatusFromLossy(optStr(row.status)),
+      errorMessage: optStr(row.error_message),
+      startedAt: int(row.started_at),
+      completedAt: optInt(row.completed_at),
+    };
   }
 
   updateTaskNativeTurnId(taskId: string, nativeTurnId: string): void {
@@ -1262,6 +1374,69 @@ export class OrbitDb {
       )
       .run(channelId, channelId);
     return Number(inserted.changes) > 0;
+  }
+
+  // ---- Session operation journal ----
+
+  listSessionOperations(status: string | null = "pending"): Array<{
+    opId: string;
+    kind: string;
+    sessionId: string | null;
+    status: string;
+    payload: Record<string, unknown>;
+    createdAt: number;
+    updatedAt: number;
+  }> {
+    const rows = status
+      ? this.db
+          .prepare(
+            `SELECT op_id, kind, session_id, status, payload_json, created_at, updated_at
+             FROM session_operations WHERE status = ? ORDER BY created_at ASC`,
+          )
+          .all(status)
+      : this.db
+          .prepare(
+            `SELECT op_id, kind, session_id, status, payload_json, created_at, updated_at
+             FROM session_operations ORDER BY created_at ASC`,
+          )
+          .all();
+    return rows.map((row) => ({
+      opId: str(row.op_id),
+      kind: str(row.kind),
+      sessionId: optStr(row.session_id),
+      status: str(row.status),
+      payload: parseJson<Record<string, unknown>>(str(row.payload_json)) ?? {},
+      createdAt: int(row.created_at),
+      updatedAt: int(row.updated_at),
+    }));
+  }
+
+  insertSessionOperation(
+    opId: string,
+    kind: string,
+    sessionId: string | null,
+    payload: Record<string, unknown>,
+    status = "pending",
+  ): void {
+    const timestamp = now();
+    this.db
+      .prepare(
+        `INSERT INTO session_operations (op_id, kind, session_id, status, payload_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(op_id) DO UPDATE SET status = excluded.status, payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
+      )
+      .run(opId, kind, sessionId, status, JSON.stringify(payload), timestamp, timestamp);
+  }
+
+  deleteSessionOperation(opId: string): void {
+    this.db.prepare("DELETE FROM session_operations WHERE op_id = ?").run(opId);
+  }
+
+  completeSessionOperation(opId: string): void {
+    this.db
+      .prepare("UPDATE session_operations SET status = 'ready', updated_at = ? WHERE op_id = ?")
+      .run(now(), opId);
+    this.db.prepare("DELETE FROM session_operations WHERE op_id = ?").run(opId);
   }
 
   listBotMessageLogs(channelId: string, limit: number): BotMessageLogRecord[] {

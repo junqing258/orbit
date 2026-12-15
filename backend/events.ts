@@ -1,7 +1,7 @@
 import type { ApprovalRequestPayload, StreamDelta } from "./types";
-import type { AgentEvent } from "./codex/adapter";
+import type { AgentEvent } from "./kernel/interface";
 import { type ActiveTaskRef, AppState, sessionStatusForTask } from "./state";
-import { finishToolDeletion } from "./bot/coop";
+import { finishDeletion } from "./bot/session-tool-service";
 
 function takeTerminalTask(
   tasks: Map<string, ActiveTaskRef>,
@@ -23,9 +23,11 @@ function takeTerminalTask(
 
 export const eventBridgeInternals = { takeTerminalTask };
 
-/** Subscribes to the Codex adapter and translates native IDs into Orbit IDs,
- * batches stream deltas into ~24ms windows, and emits UI events. */
+/** Subscribes to every registered engine once and translates native IDs into
+ * Orbit IDs, batches stream deltas into ~24ms windows, and emits UI events. */
 export function spawnEventBridge(state: AppState): void {
+  if (state.eventBridgeInstalled) return;
+  state.eventBridgeInstalled = true;
   const deltaBuffer: StreamDelta[] = [];
   let flushTimer: ReturnType<typeof setInterval> | null = setInterval(() => {
     if (deltaBuffer.length === 0) return;
@@ -51,21 +53,29 @@ export function spawnEventBridge(state: AppState): void {
     deltaBuffer.push(delta);
   };
 
-  void (async () => {
-    const completedTurns = new Set<string>();
+  const completedTurns = new Set<string>();
+  let activePumps = 0;
+  const closeFlush = () => {
+    activePumps -= 1;
+    if (activePumps <= 0 && flushTimer) {
+      clearInterval(flushTimer);
+      flushTimer = null;
+    }
+  };
+  const pump = async (engine: "codex" | "orbit", kernel: ReturnType<AppState["resolveKernel"]>) => {
+    activePumps += 1;
     try {
-      for await (const event of state.codexAdapter.subscribeEvents()) {
+      for await (const event of kernel.subscribeEvents()) {
         await handleEvent(state, event, completedTurns, pushDelta);
       }
     } catch (error) {
-      console.warn(`codex event bridge stopped: ${String(error)}`);
+      console.warn(`${engine} event bridge stopped: ${String(error)}`);
     } finally {
-      if (flushTimer) {
-        clearInterval(flushTimer);
-        flushTimer = null;
-      }
+      closeFlush();
     }
-  })();
+  };
+  void pump("codex", state.resolveKernel("codex"));
+  void pump("orbit", state.resolveKernel("orbit"));
 }
 
 async function handleEvent(
@@ -174,7 +184,7 @@ async function handleEvent(
         // Session may be gone.
       }
       state.pendingApprovalsBySession.delete(sessionId);
-      await finishToolDeletion(state, sessionId, taskId, event.status);
+      await finishDeletion(state, sessionId, taskId, event.status);
       state.emit("task:status_changed", {
         sessionId,
         taskId,
@@ -193,6 +203,7 @@ async function handleEvent(
     case "runtime_status_changed": {
       state.runtimePool.updateStatus(event.runtimeId, event.status);
       if (event.status === "failed" || event.status === "stopped") {
+        state.runtimeEngines.delete(event.runtimeId);
         for (const [sessionId, runtimeId] of state.sessionRuntimeMap) {
           if (runtimeId === event.runtimeId) {
             state.sessionRuntimeMap.delete(sessionId);
@@ -212,7 +223,7 @@ async function handleEvent(
           } catch {
             // Rows may already be gone.
           }
-          await finishToolDeletion(state, sessionId, task.taskId, "failed");
+          await finishDeletion(state, sessionId, task.taskId, "failed");
           state.emit("task:status_changed", {
             sessionId,
             taskId: task.taskId,

@@ -60,6 +60,20 @@ describe("request routing diagnostics", () => {
     expect(screen.queryByText("https://api.deepseek.com/responses")).not.toBeInTheDocument();
   });
 
+  it("maps kernel_config routes from the built-in kernel", async () => {
+    vi.spyOn(ipc, "requestRouteList").mockResolvedValue([
+      {
+        ...route,
+        configSource: "kernel_config",
+        modelProvider: "openai-responses",
+        endpoint: "https://api.deepseek.com/responses",
+      },
+    ]);
+    render(<RequestDiagnostics />);
+    expect(await screen.findByText("独立内核配置")).toBeVisible();
+    expect(screen.getByText("openai-responses")).toBeVisible();
+  });
+
   it("copies the diagnostic snapshot for troubleshooting", async () => {
     vi.spyOn(ipc, "requestRouteList").mockResolvedValue([route]);
     const writeText = vi.fn().mockResolvedValue(undefined);

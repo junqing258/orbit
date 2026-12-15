@@ -7,7 +7,7 @@ import {
   formatForWechat,
   splitForWechat,
 } from "./formatter";
-import { toolSpecs, validateArguments, mcpTools } from "./tools-spec";
+import { toolSpecs, validateArguments, mcpTools, visibleToolSpecs } from "./tools-spec";
 import { handleRemoteApproval, resolveWorkspaceTarget } from "./runtime";
 import type { AppState } from "../state";
 import type { BotSessionBinding } from "../types";
@@ -191,6 +191,28 @@ describe("Orbit MCP tool schemas", () => {
     });
     expect(task.some((tool) => tool.name === "orbit_delegate_task")).toBe(false);
     expect(task.every((tool) => tool.annotations !== undefined)).toBe(true);
+    const reportSpecs = visibleToolSpecs({
+      reportOnly: true,
+      botCoordinator: true,
+      taskSession: false,
+    });
+    expect(reportSpecs.map((tool) => tool.name)).not.toContain("orbit_delegate_task");
+    expect(reportSpecs.every((tool) => tool.parameters.type === "object")).toBe(true);
+    const normalSpecs = visibleToolSpecs({
+      reportOnly: false,
+      botCoordinator: false,
+      taskSession: false,
+    });
+    expect(normalSpecs.some((tool) => tool.name === "orbit_approve")).toBe(false);
+    expect(normalSpecs.some((tool) => tool.name === "orbit_delegate_task")).toBe(false);
+    expect(normalSpecs.some((tool) => tool.name === "orbit_project_git_status")).toBe(false);
+    const taskSpecs = visibleToolSpecs({
+      reportOnly: false,
+      botCoordinator: true,
+      taskSession: true,
+    });
+    expect(taskSpecs.some((tool) => tool.name === "orbit_delegate_task")).toBe(false);
+    expect(taskSpecs.some((tool) => tool.name === "orbit_approve")).toBe(false);
   });
 });
 

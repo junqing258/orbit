@@ -33,6 +33,8 @@ import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
 import type {
   AppSettings,
   CodexBinaryInfo,
+  KernelCapabilities,
+  KernelSettings,
   ProviderTestResult,
   StaticServerSettings,
 } from "@/lib/ipc/types";
@@ -126,6 +128,7 @@ export function SettingsDialog() {
 
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [codexInfo, setCodexInfo] = useState<CodexBinaryInfo | null>(null);
+  const [kernelCaps, setKernelCaps] = useState<KernelCapabilities | null>(null);
   const [testResults, setTestResults] = useState<
     Record<string, ProviderTestResult>
   >({});
@@ -172,6 +175,11 @@ export function SettingsDialog() {
       setSettings(s);
       const bin = await ipc.codexDetect(s.codexPath);
       setCodexInfo(bin);
+      try {
+        setKernelCaps(await ipc.kernelCapabilities());
+      } catch {
+        setKernelCaps(null);
+      }
       await Promise.all([loadProviders(), refreshStaticPreview()]);
     })();
   }, [settingsOpen, loadProviders, refreshStaticPreview]);
@@ -185,6 +193,20 @@ export function SettingsDialog() {
     setStoreSettings(saved);
     const bin = await ipc.codexDetect(saved.codexPath);
     setCodexInfo(bin);
+  };
+
+  const kernelSettings: KernelSettings = settings?.kernel ?? {};
+  const updateKernelField = <K extends keyof KernelSettings>(
+    key: K,
+    value: KernelSettings[K],
+  ) => {
+    setSettings((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        kernel: { ...(prev.kernel ?? {}), [key]: value },
+      };
+    });
   };
 
   const updateStaticField = <K extends keyof StaticServerSettings>(
@@ -414,6 +436,13 @@ export function SettingsDialog() {
                                     ? "CC Switch"
                                     : "自定义"}
                                 </Badge>
+                                <Badge variant="outline" className="text-[10px]">
+                                  {p.apiFormat === "anthropic"
+                                    ? "Anthropic Messages"
+                                    : p.apiFormat === "openai-chat"
+                                      ? "OpenAI Chat"
+                                      : "OpenAI Responses"}
+                                </Badge>
                               </div>
                               <div className="mt-0.5 truncate font-mono text-[11px] text-steel">
                                 {p.baseUrl} · v{p.configVersion}
@@ -459,8 +488,169 @@ export function SettingsDialog() {
               <CardHeader className="pb-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <CardTitle className="flex items-center gap-1.5 text-[13px]">
+                    <Layers className="h-4 w-4 text-ink" />
+                    独立 Agent 内核（Orbit）
+                  </CardTitle>
+                  <Badge variant={kernelCaps?.supported === false ? "destructive" : "default"}>
+                    {kernelCaps
+                      ? kernelCaps.supported
+                        ? "当前平台可用"
+                        : "当前平台不可用"
+                      : "macOS 内置"}
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <p className="leading-relaxed text-graphite">
+                  独立内核内置 Responses / Chat Completions / Anthropic 多协议执行、沙箱与上下文压缩，不依赖外部 codex CLI。仅新建会话使用默认引擎；已有会话保留各自引擎。
+                </p>
+                {kernelCaps && !kernelCaps.supported && (
+                  <p role="alert" className="rounded-[6px] bg-danger-soft px-3 py-2 text-destructive">
+                    当前平台暂不支持独立内核：{kernelCaps.reason ?? "平台限制"}
+                  </p>
+                )}
+                {kernelCaps?.supported && (
+                  <p className="text-[11px] text-steel">
+                    沙箱：{kernelCaps.sandbox.detail}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1.5">
+                    <span className="block font-medium text-ink">新会话默认引擎</span>
+                    <select
+                      aria-label="新会话默认引擎"
+                      className="h-9 w-full rounded-[6px] border border-hairline bg-card px-2 text-xs text-ink"
+                      value={settings?.defaultEngine ?? "codex"}
+                      onChange={(e) =>
+                        settings &&
+                        setSettings({
+                          ...settings,
+                          defaultEngine: e.target.value === "orbit" ? "orbit" : "codex",
+                        })
+                      }
+                    >
+                      <option value="codex">Codex（旧引擎）</option>
+                      <option value="orbit">Orbit 独立内核</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="block font-medium text-ink">审批策略</span>
+                    <select
+                      aria-label="默认审批策略"
+                      className="h-9 w-full rounded-[6px] border border-hairline bg-card px-2 text-xs text-ink"
+                      value={settings?.approvalPolicy ?? "on-request"}
+                      onChange={(e) =>
+                        settings &&
+                        setSettings({ ...settings, approvalPolicy: e.target.value })
+                      }
+                    >
+                      <option value="on-request">按需审批（越权才询问）</option>
+                      <option value="untrusted">严格审批</option>
+                      <option value="never">从不审批（仍在沙箱内）</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="block font-medium text-ink">沙箱模式</span>
+                    <select
+                      aria-label="默认沙箱模式"
+                      className="h-9 w-full rounded-[6px] border border-hairline bg-card px-2 text-xs text-ink"
+                      value={settings?.sandboxMode ?? "workspace-write"}
+                      onChange={(e) =>
+                        settings &&
+                        setSettings({ ...settings, sandboxMode: e.target.value })
+                      }
+                    >
+                      <option value="workspace-write">workspace-write（仅工作区可写）</option>
+                      <option value="read-only">read-only（只读）</option>
+                      <option value="danger-full-access">danger-full-access（无沙箱，需明确启用）</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="block font-medium text-ink">压缩阈值（tokens）</span>
+                    <Input
+                      type="number"
+                      min={1}
+                      value={kernelSettings.compactThresholdTokens ?? ""}
+                      placeholder="留空按模型窗口估算"
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const parsed = raw ? Number.parseInt(raw, 10) : null;
+                        updateKernelField(
+                          "compactThresholdTokens",
+                          parsed !== null && Number.isFinite(parsed) && parsed > 0
+                            ? parsed
+                            : null,
+                        );
+                      }}
+                    />
+                  </label>
+                </div>
+                <div className="space-y-2 rounded-[6px] border border-hairline bg-soft-cloud/60 p-3">
+                  <label className="flex cursor-pointer items-center justify-between gap-3">
+                    <span>
+                      <span className="block font-medium text-ink">自动上下文压缩</span>
+                      <span className="text-[11px] text-steel">超过阈值时将较早历史压缩为摘要，近期消息保持原生格式</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={kernelSettings.autoCompact === true}
+                      onChange={(e) => updateKernelField("autoCompact", e.target.checked)}
+                      className="h-4 w-4 accent-ink"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-hairline pt-2">
+                    <span>
+                      <span className="block font-medium text-ink">过滤 shell 敏感环境变量</span>
+                      <span className="text-[11px] text-steel">默认不向 bash 子进程传递含 KEY / SECRET / TOKEN 的变量</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={
+                        !(
+                          kernelSettings.shellEnvironmentPolicy &&
+                          (kernelSettings.shellEnvironmentPolicy as Record<string, unknown>)
+                            .ignore_default_excludes === true
+                        )
+                      }
+                      onChange={(e) =>
+                        updateKernelField("shellEnvironmentPolicy", {
+                          inherit: "all",
+                          ignore_default_excludes: !e.target.checked,
+                        })
+                      }
+                      className="h-4 w-4 accent-ink"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-hairline pt-2">
+                    <span>
+                      <span className="block font-medium text-ink">允许沙箱内网络访问</span>
+                      <span className="text-[11px] text-steel">默认禁止网络；开启后仍受审批策略约束</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={kernelSettings.networkAccess === true}
+                      onChange={(e) => updateKernelField("networkAccess", e.target.checked)}
+                      className="h-4 w-4 accent-ink"
+                    />
+                  </label>
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    onClick={() => settings && void handleSaveSettings(settings)}
+                  >
+                    保存内核设置
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-1.5 text-[13px]">
                     <Terminal className="h-4 w-4 text-ink" />
-                    Codex CLI 路径检测
+                    Codex CLI（旧引擎，可选）
                   </CardTitle>
                   {codexInfo && (
                     <Badge
@@ -473,7 +663,7 @@ export function SettingsDialog() {
               </CardHeader>
               <CardContent className="space-y-3 text-xs">
                 <p className="leading-relaxed text-graphite">
-                  留空将自动探测系统 PATH 中的{" "}
+                  仅使用旧 Codex 引擎的会话需要本机 codex CLI。留空将自动探测系统 PATH 中的{" "}
                   <code className="rounded-[4px] bg-soft-cloud px-1.5 py-0.5 font-mono text-ink">
                     codex
                   </code>{" "}

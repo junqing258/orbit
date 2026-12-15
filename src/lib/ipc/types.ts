@@ -1,4 +1,6 @@
 export type AgentType = "codex" | "claude_code" | "gemini_cli" | "open_code";
+export type EngineKind = "codex" | "orbit";
+export type ProviderFormat = "openai-responses" | "openai-chat" | "anthropic";
 export type ProviderSource = "ccswitch" | "custom";
 export type SessionStatus =
   | "idle"
@@ -76,6 +78,7 @@ export interface ProviderModel {
   reasoningLevels?: string[];
   contextWindow?: number | null;
   autoCompactTokenLimit?: number | null;
+  source?: "configured" | "remote" | "builtin";
 }
 
 export interface Provider {
@@ -93,6 +96,10 @@ export interface Provider {
   configVersion: string;
   enabled: boolean;
   updatedAt: number;
+  apiFormat?: ProviderFormat;
+  authMode?: "bearer" | "x-api-key" | "none";
+  headers?: Record<string, string>;
+  requestExtra?: Record<string, unknown> | null;
 }
 
 export interface CcSwitchStatus {
@@ -121,6 +128,7 @@ export interface Session {
   workspaceId: string;
   nativeSessionId: string | null;
   agentType: AgentType;
+  engine?: EngineKind;
   providerId: string | null;
   model: string | null;
   reasoningEffort: string | null;
@@ -170,6 +178,7 @@ export interface ApprovalRequestPayload {
 export interface RuntimeInfo {
   id: string;
   agentType: AgentType;
+  engine?: EngineKind;
   providerId: string;
   configVersion: string;
   processId: number | null;
@@ -192,7 +201,7 @@ export interface RequestRouteDiagnostic {
   modelProvider: string | null;
   effectiveBaseUrl: string | null;
   endpoint: string | null;
-  configSource: "codex_config" | "thread_override" | "unavailable";
+  configSource: "codex_config" | "thread_override" | "kernel_config" | "unavailable";
   observedEndpoint: string | null;
   status: string;
   startedAt: number;
@@ -265,6 +274,38 @@ export interface StaticSiteEntry {
   sizeBytes: number;
 }
 
+export interface KernelSettings {
+  autoCompact?: boolean;
+  compactThresholdTokens?: number | null;
+  keepRecentTokens?: number;
+  shellEnvironmentPolicy?: Record<string, unknown> | null;
+  networkAccess?: boolean;
+  progressUpdates?: boolean;
+  streamIdleTimeoutMs?: number;
+  connectTimeoutMs?: number;
+  firstByteTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  requestMaxRetries?: number;
+  streamMaxRetries?: number;
+  proxyUrl?: string | null;
+  noProxy?: string | null;
+  caCert?: string | null;
+}
+
+export interface KernelCapabilities {
+  engine: EngineKind;
+  supported: boolean;
+  platform: string;
+  reason: string | null;
+  sandbox: {
+    osIsolation: boolean;
+    networkIsolation: boolean;
+    detail: string;
+  };
+  bash: boolean;
+  toolEngine: boolean;
+}
+
 export interface AppSettings {
   codexPath: string | null;
   defaultProviderId: string | null;
@@ -274,6 +315,8 @@ export interface AppSettings {
   sandboxMode: string;
   theme: string;
   staticServer?: StaticServerSettings;
+  defaultEngine?: EngineKind;
+  kernel?: KernelSettings;
 }
 
 export interface CodexBinaryInfo {

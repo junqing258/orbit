@@ -40,7 +40,7 @@ import { CredentialStore } from "../storage/credentials";
 import { DEFAULT_WECHAT_ILINK_BASE_URL } from "./wechat";
 import { BotError } from "./errors";
 import { spawnTaskReportDispatcher } from "./reports";
-import { drainMessages } from "./tools-server";
+import { drainMessages } from "./session-tool-service";
 import {
   errorMessage,
   now,
@@ -586,7 +586,8 @@ export async function handleInboundMessage(
       let reply: string;
       try {
         const route = await resolveBotRoute(state, channel, false);
-        const session = state.db.createPeerBotSession(channel.id, message.peerId, command.title?.trim() || "微信会话", route.providerId === "default" ? null : route.providerId, route.model, state.db.loadSettings().defaultReasoningEffort);
+        const newSessionSettings = state.db.loadSettings();
+        const session = state.db.createPeerBotSession(channel.id, message.peerId, command.title?.trim() || "微信会话", route.providerId === "default" ? null : route.providerId, route.model, newSessionSettings.defaultReasoningEffort, newSessionSettings.defaultEngine ?? "codex");
         if (message.contextToken) state.db.updateBotBindingContext(channel.id, message.peerId, message.contextToken);
         state.emit("session:created", session);
         state.emit("bot:bindings_changed", {});

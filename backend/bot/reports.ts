@@ -2,7 +2,7 @@ import type { BotTaskResult, TaskStatus } from "../types";
 import { type AppState } from "../state";
 import type { BotGateway } from "./gateway";
 import { extractTaskReplyText } from "./formatter";
-import { submitTaskReport } from "./tools-server";
+import { submitTaskReport } from "./session-tool-service";
 import { redactSecrets, truncateChars, now } from "../util";
 import type { SendTurnNormalizedInput } from "../agent-service";
 
@@ -126,7 +126,7 @@ export function spawnTaskReportDispatcher(state: AppState): void {
           now(),
         );
         if (!claimed) {
-          const { drainMessages } = await import("./tools-server");
+          const { drainMessages } = await import("./session-tool-service");
           await drainMessages(state, parentId, "completed");
           continue;
         }
