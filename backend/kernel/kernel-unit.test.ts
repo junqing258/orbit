@@ -28,6 +28,7 @@ import {
   toResponses,
 } from "./providers/convert";
 import { StreamFailure, checkJsonReply, imageMime } from "./providers/base";
+import { parseAnthropicModel } from "./providers/anthropic";
 import {
   ModelError,
   errorDetail,
@@ -250,6 +251,40 @@ describe("provider conversion and recovery", () => {
     ).toThrow(StreamFailure);
     expect(() => checkJsonReply({ status: "incomplete" }, () => false)).toThrow(
       "unfinished",
+    );
+  });
+
+  it("normalizes Claude Code model suffixes and maps 1M context to a beta header", () => {
+    expect(parseAnthropicModel("deepseek-flash[1M]")).toEqual({
+      model: "deepseek-flash",
+      contextWindow: 1_048_576,
+    });
+    expect(parseAnthropicModel("k3.1-pro[1m]")).toEqual({
+      model: "k3.1-pro",
+      contextWindow: 1_048_576,
+    });
+    const provider = new AnthropicProvider();
+    const makeHost = (model: string) =>
+      ({
+        cfg: {
+          model,
+          api_base: "https://api.deepseek.com/anthropic",
+          provider: "anthropic",
+          workdir: process.cwd(),
+          reasoning_effort: "medium",
+        },
+        items: [],
+        prompt: "system",
+        tools: [],
+        request_ends: [],
+      }) as unknown as ProviderHost;
+    const thirdParty = makeHost("deepseek-flash[1M]");
+    expect(provider.params(thirdParty).model).toBe("deepseek-flash");
+    expect(provider.headers(thirdParty)["anthropic-beta"]).toBeUndefined();
+    const claude = makeHost("claude-sonnet-4-5[1m]");
+    expect(provider.params(claude).model).toBe("claude-sonnet-4-5");
+    expect(provider.headers(claude)["anthropic-beta"]).toBe(
+      "context-1m-2025-08-07",
     );
   });
 

@@ -27,6 +27,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ipc, hasDaemonRuntime } from "@/lib/ipc/client";
+import {
+  PROVIDER_FORMAT_FILTERS,
+  formatForProvider,
+  providerMatchesFormat,
+  type ProviderFormatFilter,
+} from "@/lib/providerFormat";
 import type {
   AppSettings,
   KernelCapabilities,
@@ -116,6 +122,7 @@ export function SettingsDialog() {
   } = useUiStore();
   const {
     providers,
+    defaultProviderId,
     ccswitchStatus,
     refreshProviders,
     loadProviders,
@@ -127,6 +134,13 @@ export function SettingsDialog() {
   const [testResults, setTestResults] = useState<
     Record<string, ProviderTestResult>
   >({});
+  const [providerFormatFilter, setProviderFormatFilter] =
+    useState<ProviderFormatFilter>(() =>
+      formatForProvider(providers.find((provider) => provider.id === defaultProviderId)),
+    );
+  const filteredProviders = providers.filter((provider) =>
+    providerMatchesFormat(provider, providerFormatFilter),
+  );
 
   const [openingCcSwitch, setOpeningCcSwitch] = useState(false);
   const [ccswitchError, setCcswitchError] = useState<string | null>(null);
@@ -161,6 +175,15 @@ export function SettingsDialog() {
 
   useEffect(() => {
     if (!settingsOpen) setNavQuery("");
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    setProviderFormatFilter(
+      formatForProvider(
+        providers.find((provider) => provider.id === defaultProviderId),
+      ),
+    );
   }, [settingsOpen]);
 
   useEffect(() => {
@@ -406,9 +429,34 @@ export function SettingsDialog() {
                   </p>
                 )}
 
-                {providers.length > 0 ? (
+                <div
+                  role="group"
+                  aria-label="按格式筛选供应商"
+                  className="flex items-center gap-1.5"
+                >
+                  {PROVIDER_FORMAT_FILTERS.map((option) => {
+                    const selected = providerFormatFilter === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setProviderFormatFilter(option.value)}
+                        className={
+                          selected
+                            ? "h-7 cursor-pointer rounded-full bg-ink px-3 text-[11px] font-medium text-canvas transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                            : "h-7 cursor-pointer rounded-full px-3 text-[11px] font-medium text-steel transition-colors hover:bg-soft-cloud hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                        }
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {filteredProviders.length > 0 ? (
                   <div className="max-h-52 divide-y divide-hairline overflow-y-auto rounded-[6px] border border-hairline bg-card">
-                    {providers.map((p) => {
+                    {filteredProviders.map((p) => {
                       const test = testResults[p.id];
                       return (
                         <div
@@ -465,7 +513,9 @@ export function SettingsDialog() {
                   </div>
                 ) : (
                   <div className="rounded-[6px] border border-hairline bg-soft-cloud px-4 py-6 text-center text-xs text-steel">
-                    暂无可用供应商，请在 CC Switch 中添加供应商后刷新
+                    {providers.length === 0
+                      ? "暂无可用供应商，请在 CC Switch 中添加供应商后刷新"
+                      : "该格式暂无供应商，请在 CC Switch 中添加供应商后刷新"}
                   </div>
                 )}
               </CardContent>

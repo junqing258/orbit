@@ -15,6 +15,12 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import type { Provider, ProviderModel } from "@/lib/ipc/types";
+import {
+  PROVIDER_FORMAT_FILTERS,
+  formatForProvider,
+  providerMatchesFormat,
+  type ProviderFormatFilter,
+} from "@/lib/providerFormat";
 import { cn } from "@/lib/utils";
 import { getProviderModelsKey } from "@/stores/providerStore";
 
@@ -89,13 +95,38 @@ export function ProviderModelPicker({
 }: ProviderModelPickerProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [formatFilter, setFormatFilter] = useState<ProviderFormatFilter>(() =>
+    formatForProvider(providers.find((provider) => provider.id === defaultProviderId)),
+  );
   const trackRef = useRef<HTMLDivElement | null>(null);
+
+  const filteredProviders = useMemo(
+    () => providers.filter((provider) => providerMatchesFormat(provider, formatFilter)),
+    [providers, formatFilter],
+  );
 
   const activeProvider = providers.find((p) => p.id === defaultProviderId);
   const isProviderUnavailable = Boolean(defaultProviderId && !activeProvider);
   const providerLabel =
     activeProvider?.name ??
     (defaultProviderId ? "供应商不可用" : "未选择供应商");
+
+  const activeMatchesFilter = Boolean(
+    activeProvider && providerMatchesFormat(activeProvider, formatFilter),
+  );
+  const panelProvider = activeMatchesFilter
+    ? activeProvider
+    : filteredProviders.find((provider) =>
+        providerMatchesFormat(provider, formatFilter),
+      );
+  const panelProviderId = panelProvider?.id ?? null;
+  const panelProviderLabel =
+    panelProvider?.name ??
+    (activeProvider && activeMatchesFilter
+      ? activeProvider.name
+      : activeProvider
+        ? activeProvider.name
+        : providerLabel);
 
   const activeProviderModels = useMemo(
     () =>
@@ -106,6 +137,17 @@ export function ProviderModelPicker({
         defaultModelPresets,
       ),
     [defaultProviderId, providers, modelsByProvider, defaultModelPresets],
+  );
+
+  const panelProviderModels = useMemo(
+    () =>
+      resolveModelsForProvider(
+        panelProviderId,
+        providers,
+        modelsByProvider,
+        defaultModelPresets,
+      ),
+    [panelProviderId, providers, modelsByProvider, defaultModelPresets],
   );
 
   const selectedModelMeta = useMemo(
@@ -151,11 +193,17 @@ export function ProviderModelPicker({
       }
     };
 
-    for (const p of providers) {
+    for (const p of filteredProviders) {
       addBucket(p.id, p);
     }
     return items;
-  }, [normalizedQuery, providers, modelsByProvider, defaultModelPresets]);
+  }, [
+    normalizedQuery,
+    filteredProviders,
+    providers,
+    modelsByProvider,
+    defaultModelPresets,
+  ]);
 
   const activeEffortIndex = Math.max(
     0,
@@ -185,7 +233,15 @@ export function ProviderModelPicker({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (!next) setSearch("");
+        if (next) {
+          setFormatFilter(
+            formatForProvider(
+              providers.find((provider) => provider.id === defaultProviderId),
+            ),
+          );
+        } else {
+          setSearch("");
+        }
       }}
     >
       <PopoverTrigger asChild>
@@ -253,6 +309,35 @@ export function ProviderModelPicker({
           </button>
         </div>
 
+        {/* Format filter: Codex / Claude Code */}
+        <div
+          role="group"
+          aria-label="按格式筛选供应商"
+          className="flex items-center gap-1 border-b border-hairline px-2.5 py-1.5"
+        >
+          {PROVIDER_FORMAT_FILTERS.map((option) => {
+            const selected = formatFilter === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => {
+                  setFormatFilter(option.value);
+                }}
+                className={cn(
+                  "h-6 cursor-pointer rounded-full px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+                  selected
+                    ? "bg-ink text-canvas"
+                    : "text-steel hover:bg-soft-cloud hover:text-ink",
+                )}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Two-column Provider Rail + Model List (matching reference screenshot 2) */}
         <div className="flex h-[224px] min-h-0">
           {/* Left Provider Rail */}
@@ -262,8 +347,10 @@ export function ProviderModelPicker({
             aria-orientation="vertical"
             className="flex w-[46px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-hairline px-1 py-1.5"
           >
-            {providers.map((p) => {
+            {filteredProviders.map((p) => {
               const selected = p.id === defaultProviderId;
+              const formatLabel =
+                p.agentType === "claude_code" ? "Claude Code" : "Codex";
               return (
                 <button
                   key={p.id}
@@ -271,7 +358,7 @@ export function ProviderModelPicker({
                   role="tab"
                   aria-selected={selected}
                   aria-label={p.name}
-                  title={`${p.name} (${p.source === "ccswitch" ? "CC Switch" : "自定义"})`}
+                  title={`${p.name} · ${formatLabel} (${p.source === "ccswitch" ? "CC Switch" : "自定义"})`}
                   onClick={() => {
                     setSearch("");
                     void onSelectProvider(p.id);
@@ -358,32 +445,43 @@ export function ProviderModelPicker({
                   </div>
                 )}
               </div>
+            ) : filteredProviders.length === 0 ? (
+              <div className="px-3 py-8 text-center text-xs text-steel">
+                该格式暂无供应商
+              </div>
             ) : (
               <div>
                 <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-hairline/70 bg-popover/95 px-3 py-1.5 backdrop-blur-xs">
                   <span className="truncate text-[11px] font-medium text-steel">
-                    {providerLabel}
+                    {panelProvider?.name ?? panelProviderLabel}
                   </span>
-                  {activeProvider && (
+                  {panelProvider && (
                     <Badge
                       variant="code"
                       className="shrink-0 px-1.5 py-0 text-[9.5px]"
                     >
-                      {activeProvider.source === "ccswitch" ? "CC" : "自定义"}
+                      {panelProvider.source === "ccswitch" ? "CC" : "自定义"}
                     </Badge>
                   )}
                 </div>
 
                 <div className="py-1">
-                  {activeProviderModels.map((item) => {
-                    const selected = model === item.id;
+                  {panelProviderModels.map((item) => {
+                    const panelActive = panelProviderId === defaultProviderId;
+                    const selected = panelActive && model === item.id;
                     const hasDistinctDisplay =
                       item.displayName && item.displayName !== item.id;
                     return (
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => onSelectModel(item.id)}
+                        onClick={() => {
+                          if (panelProviderId && panelProviderId !== defaultProviderId) {
+                            void onSelectProvider(panelProviderId, item.id);
+                          } else {
+                            onSelectModel(item.id);
+                          }
+                        }}
                         className={cn(
                           "flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-soft-cloud/75",
                           selected

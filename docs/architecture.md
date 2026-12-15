@@ -85,7 +85,7 @@ backend/                  # TypeScript 业务后端
 ├── events.ts             # 内核事件桥、24ms 流式合帧
 ├── agent-service.ts      # 轮次编排、分支、审批
 ├── kernel/               # 独立内核：接口、Provider、Loop、Transcript、工具/沙箱、压缩、Trace
-├── providers/            # CC Switch 只读读取（Codex）、连接测试、监听
+├── providers/            # CC Switch 只读读取（Codex / Claude Code）、连接测试、监听
 ├── storage/              # SQLite、迁移、锁、凭据
 ├── workspace/            # Git、结构化 diff、文件动作、搜索
 ├── static/               # 静态预览服务与站点目录
@@ -168,10 +168,17 @@ assets/icons/             # 应用与 DMG 图标
 
 - Provider 显式配置 `apiFormat`：`openai-responses`（旧记录默认）、`openai-chat`、`anthropic`；
   独立于供应商配置。`authMode` 区分 `bearer` 与 `x-api-key`（Anthropic 默认 `x-api-key`）。
-- CC Switch 当前只同步 `app_type = codex` 的供应商配置，其它应用类型（Claude、Pi、
-  OpenCode、Claude Desktop 等）默认忽略；Codex TOML 的 `wire_api = "responses"` 映射为
-  `openai-responses`，`wire_api = "chat"` 映射为 `openai-chat`，缺失时按
-  `openai-responses` 处理。
+- CC Switch 同步 `app_type = codex` 与 `app_type = claude`（Claude Code）的供应商配置，
+  其它应用类型（Pi、OpenCode、Claude Desktop 等）默认忽略。Codex TOML 的
+  `wire_api = "responses"` 映射为 `openai-responses`，`wire_api = "chat"` 映射为
+  `openai-chat`，缺失时按 `openai-responses` 处理；OpenAI 官方 Codex 供应商没有
+  `modelCatalog` 时，从 `$CODEX_HOME/models_cache.json`（默认 `~/.codex/models_cache.json`）
+  读取可见模型，按 `priority` 排序并映射显示名、推理档位与上下文窗口。Claude Code
+  供应商映射为 `anthropic` 协议，认证方式区分 `ANTHROPIC_API_KEY`（`x-api-key`）与
+  `ANTHROPIC_AUTH_TOKEN`（`bearer`），并从 `ANTHROPIC_MODEL`、`ANTHROPIC_DEFAULT_*_MODEL`
+  与 `CLAUDE_CODE_SUBAGENT_MODEL` 汇总去重模型列表及其显示名；模型名中的 `[1M]`/`[1m]`
+  上下文后缀会解析为 1M 上下文窗口并在请求时剥离（官方 `claude-*` 模型附加
+  `context-1m-2025-08-07` beta 头）。
 - 会话中途切换协议（如 GPT → Claude → DeepSeek）时，`switchApi` 把当前 transcript 归档为
   旧 generation 并转换为目标协议原生格式，丢弃不可迁移的加密推理块。
 - 请求实现基于 Node 原生 HTTP(S)，不依赖 LLM SDK；Anthropic 的 SSE 状态机、thinking
@@ -263,8 +270,9 @@ traces/<sessionId>/              # 隔离于模型工作区的原始请求/响�
 - **审批**：`ApprovalGate` 挂起 Promise，通过 `agent_respond_approval` RPC 恢复，晚到审批
   安全忽略。断线可通过 `approval_list_pending` 恢复。
 - **Provider**：CC Switch 只读读取 `~/.cc-switch/cc-switch.db` 或 `config.json` 中的
-  Codex 供应商配置，并按 `wire_api` 映射 Responses / Chat Completions 协议；配置版本由
-  base URL、模型、Key、模型窗口元数据与协议/认证方式哈希得出，用于 runtime 隔离。
+  Codex 与 Claude Code 供应商配置，并按 `wire_api` / 应用类型映射 Responses、Chat
+  Completions 或 Anthropic Messages 协议；配置版本由 base URL、模型、Key、模型窗口
+  元数据与协议/认证方式哈希得出，用于 runtime 隔离。
 - **工作区**：Git status、HEAD 内容对比、结构化 hunk、路径解析、另存为、文件搜索、
   `.codex/prompts` 与 skills 发现（兼容既有自定义提示词目录）。
 - **静态预览**：内置 HTTP 服务支持目录索引、307 重定向、隐藏/穿越/symlink 拦截、

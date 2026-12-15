@@ -61,6 +61,29 @@ const PROTECTED = new Set([
   "metadata",
 ]);
 
+export function parseAnthropicModel(model: unknown): {
+  model: string;
+  contextWindow: number | null;
+} {
+  const raw = String(model ?? "").trim();
+  const match = /^(.*?)\s*\[([^\]]+)\]\s*$/u.exec(raw);
+  if (!match) return { model: raw, contextWindow: null };
+  const name = match[1].trim() || raw;
+  const tag = match[2].trim().toLowerCase();
+  let contextWindow: number | null = null;
+  if (tag === "1m") {
+    contextWindow = 1_048_576;
+  } else {
+    const size = /^(\d+(?:\.\d+)?)\s*([km])$/u.exec(tag);
+    if (size) {
+      contextWindow = Math.round(
+        Number(size[1]) * (size[2] === "m" ? 1_048_576 : 1024),
+      );
+    }
+  }
+  return { model: name, contextWindow };
+}
+
 export function claudeName(model: unknown): string {
   const name = String(model ?? "");
   const index = name.indexOf("claude-");
@@ -493,7 +516,8 @@ export class AnthropicProvider implements ModelProvider {
 
   params(host: ProviderHost): Record<string, unknown> {
     const cfg: KernelConfig = host.cfg;
-    const model = cfg.model;
+    const parsed = parseAnthropicModel(cfg.model);
+    const model = parsed.model;
     const old = NO_ADAPTIVE_THINKING.some((prefix) => claudeName(model).startsWith(prefix));
     const maxTokens = Number(cfg.max_output_tokens || (old ? 64_000 : MAX_TOKENS));
     const workdir = cfg.workdir || process.cwd();
@@ -543,8 +567,19 @@ export class AnthropicProvider implements ModelProvider {
     const headers: Record<string, string> = {
       "anthropic-version": cfg.anthropicVersion ?? "2023-06-01",
     };
-    if (Array.isArray(cfg.anthropicBeta) && cfg.anthropicBeta.length > 0) {
-      headers["anthropic-beta"] = cfg.anthropicBeta.join(",");
+    const betas = new Set<string>(
+      Array.isArray(cfg.anthropicBeta) ? cfg.anthropicBeta : [],
+    );
+    const parsed = parseAnthropicModel(cfg.model);
+    if (
+      parsed.contextWindow != null &&
+      parsed.contextWindow >= 1_000_000 &&
+      parsed.model.toLowerCase().startsWith("claude-")
+    ) {
+      betas.add("context-1m-2025-08-07");
+    }
+    if (betas.size > 0) {
+      headers["anthropic-beta"] = [...betas].join(",");
     }
     return headers;
   }
@@ -780,6 +815,7 @@ export class AnthropicProvider implements ModelProvider {
 }
 
 export const anthropicInternals = {
+  parseAnthropicModel,
   claudeName,
   takesSystem,
   materializeImages,

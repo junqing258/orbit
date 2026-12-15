@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   computeConfigVersion,
   computeConfigVersionWithModels,
+  extractClaudeFields,
   extractCodexFields,
   loadCcswitchFromDir,
 } from "./ccswitch";
@@ -180,11 +181,17 @@ describe("CC Switch provider discovery", () => {
     const loaded = loadCcswitchFromDir(directory);
     expect(loaded.status.installed).toBe(true);
     expect(loaded.status.sourceFormat).toBe("json");
-    expect(loaded.records).toHaveLength(1);
+    expect(loaded.records).toHaveLength(2);
     expect(loaded.records[0].provider.name).toBe("火山 Coding Plan");
     expect(loaded.records[0].provider.icon).toBe("huoshan");
     expect(loaded.records[0].provider.apiFormat).toBe("openai-chat");
     expect(loaded.records[0].isCurrent).toBe(true);
+    expect(loaded.records[1].provider.name).toBe("Claude Only");
+    expect(loaded.records[1].provider.agentType).toBe("claude_code");
+    expect(loaded.records[1].provider.apiFormat).toBe("anthropic");
+    expect(loaded.records[1].provider.authMode).toBe("x-api-key");
+    expect(loaded.records[1].apiKey).toBe("sk-ant");
+    expect(loaded.records[1].isCurrent).toBe(true);
   });
 
   it("reports a missing directory as not installed", () => {
@@ -195,8 +202,8 @@ describe("CC Switch provider discovery", () => {
 
 });
 
-describe("CC Switch Codex protocol and app-type filtering", () => {
-  it("reads only codex providers and maps wire_api to the response format", () => {
+describe("CC Switch Codex and Claude Code protocol mapping", () => {
+  it("reads codex and Claude Code providers, ignoring other app types", () => {
     const directory = tempDir("orbit-ccswitch-codex-only-");
     const db = new DatabaseSync(path.join(directory, "cc-switch.db"));
     db.exec(`
@@ -246,28 +253,273 @@ describe("CC Switch Codex protocol and app-type filtering", () => {
     });
     db.close();
     const loaded = loadCcswitchFromDir(directory);
-    expect(loaded.status.providerCount).toBe(2);
+    expect(loaded.status.providerCount).toBe(3);
     expect(loaded.records.map((record) => record.provider.id)).toEqual([
       "ccswitch:resp",
       "ccswitch:chat",
+      "ccswitch:claude",
     ]);
     expect(loaded.records.map((record) => record.provider.agentType)).toEqual([
       "codex",
       "codex",
+      "claude_code",
     ]);
     expect(loaded.records.map((record) => record.provider.apiFormat)).toEqual([
       "openai-responses",
       "openai-chat",
+      "anthropic",
     ]);
     expect(loaded.records.map((record) => record.provider.authMode)).toEqual([
       "bearer",
       "bearer",
+      "x-api-key",
     ]);
     expect(loaded.records.map((record) => record.apiKey)).toEqual([
       "sk-resp",
       "sk-chat",
+      "sk-ant",
     ]);
-    expect(loaded.records.map((record) => record.isCurrent)).toEqual([true, false]);
+    expect(loaded.records.map((record) => record.isCurrent)).toEqual([
+      true,
+      false,
+      true,
+    ]);
+  });
+
+  it("reads Claude Code model configuration from CC Switch env fields", () => {
+    const directory = tempDir("orbit-ccswitch-claude-models-");
+    const db = new DatabaseSync(path.join(directory, "cc-switch.db"));
+    db.exec(`
+      CREATE TABLE providers (
+        id TEXT PRIMARY KEY,
+        app_type TEXT NOT NULL,
+        name TEXT NOT NULL,
+        settings_config TEXT NOT NULL,
+        is_current INTEGER NOT NULL DEFAULT 0,
+        sort_index INTEGER DEFAULT 0
+      );
+    `);
+    const insert = db.prepare(
+      `INSERT INTO providers(id, app_type, name, settings_config, is_current, sort_index)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    const deepseek = {
+      env: {
+        ANTHROPIC_AUTH_TOKEN: "sk-claude-token",
+        ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",
+        ANTHROPIC_MODEL: "deepseek-flash[1M]",
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "deepseek-pro[1M]",
+        ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: "deepseek-pro",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "deepseek-flash[1M]",
+        ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: "deepseek-flash",
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: "deepseek-flash[1M]",
+        ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME: "deepseek-flash",
+        ANTHROPIC_DEFAULT_FABLE_MODEL: "deepseek-pro[1M]",
+        ANTHROPIC_DEFAULT_FABLE_MODEL_NAME: "deepseek-pro",
+        CLAUDE_CODE_SUBAGENT_MODEL: "deepseek-flash[1M]",
+      },
+    };
+    insert.run("claude-ds", "claude", "DeepSeek", JSON.stringify(deepseek), 1, 0);
+    insert.run(
+      "pi-decoy",
+      "pi",
+      "Pi Decoy",
+      JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "sk-decoy" } }),
+      0,
+      1,
+    );
+    db.close();
+    const loaded = loadCcswitchFromDir(directory);
+    expect(loaded.records).toHaveLength(1);
+    const record = loaded.records[0];
+    expect(record.provider).toMatchObject({
+      id: "ccswitch:claude-ds",
+      name: "DeepSeek",
+      agentType: "claude_code",
+      baseUrl: "https://api.deepseek.com/anthropic",
+      apiFormat: "anthropic",
+      authMode: "bearer",
+      defaultModel: "deepseek-flash",
+      hasCredential: true,
+    });
+    expect(record.isCurrent).toBe(true);
+    expect(record.apiKey).toBe("sk-claude-token");
+    expect(record.provider.models.map((model) => model.id)).toEqual([
+      "deepseek-flash",
+      "deepseek-pro",
+    ]);
+    expect(record.provider.models.map((model) => model.displayName)).toEqual([
+      "deepseek-flash",
+      "deepseek-pro",
+    ]);
+    expect(record.provider.models.map((model) => model.contextWindow)).toEqual([
+      1_048_576,
+      1_048_576,
+    ]);
+  });
+
+  it("adapts Claude Code auth mode and model list from env", () => {
+    expect(
+      extractClaudeFields({
+        env: {
+          ANTHROPIC_BASE_URL: "https://x.example",
+          ANTHROPIC_API_KEY: "k",
+        },
+      }),
+    ).toMatchObject({
+      apiKey: "k",
+      authMode: "x-api-key",
+      apiFormat: "anthropic",
+    });
+    const token = extractClaudeFields({
+      env: {
+        ANTHROPIC_BASE_URL: "https://gateway.example.com/api",
+        ANTHROPIC_AUTH_TOKEN: "token-123",
+        ANTHROPIC_MODEL: "k3.1-pro[1m]",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "k3[1M]",
+        ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: "k3",
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "k3.1-pro[1M]",
+        ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: "k3.1-pro",
+        CLAUDE_CODE_SUBAGENT_MODEL: "kimi-for-coding[1M]",
+      },
+    });
+    expect(token).toMatchObject({
+      baseUrl: "https://gateway.example.com/api",
+      apiKey: "token-123",
+      authMode: "bearer",
+      apiFormat: "anthropic",
+      defaultModel: "k3.1-pro",
+    });
+    expect(token.models.map((model) => model.id)).toEqual([
+      "k3.1-pro",
+      "k3",
+      "kimi-for-coding",
+    ]);
+    expect(token.models.map((model) => model.displayName)).toEqual([
+      "k3.1-pro",
+      "k3",
+      null,
+    ]);
+    expect(
+      extractClaudeFields({
+        env: { ANTHROPIC_AUTH_TOKEN: "t" },
+        authMode: "x-api-key",
+      }),
+    ).toMatchObject({ apiKey: "t", authMode: "x-api-key" });
+  });
+
+  it("fills official OpenAI Codex models from the Codex CLI model cache", () => {
+    const directory = tempDir("orbit-ccswitch-official-");
+    const codexHome = tempDir("orbit-codex-home-");
+    fs.writeFileSync(
+      path.join(codexHome, "models_cache.json"),
+      JSON.stringify({
+        models: [
+          {
+            slug: "gpt-6.2-sol",
+            display_name: "GPT-6.2-Sol",
+            visibility: "list",
+            supported_in_api: true,
+            priority: 2,
+            context_window: 500000,
+            supported_reasoning_levels: [{ effort: "high" }, { effort: "low" }],
+          },
+          {
+            slug: "gpt-6.3-astra",
+            display_name: "GPT-6.3-Astra",
+            visibility: "list",
+            supported_in_api: true,
+            priority: 1,
+            context_window: 272000,
+            supported_reasoning_levels: ["low", "medium"],
+          },
+          {
+            slug: "gpt-hidden",
+            display_name: "Hidden Model",
+            visibility: "hide",
+            supported_in_api: true,
+            priority: 0,
+            context_window: 272000,
+            supported_reasoning_levels: ["low"],
+          },
+        ],
+      }),
+    );
+    const db = new DatabaseSync(path.join(directory, "cc-switch.db"));
+    db.exec(`
+      CREATE TABLE providers (
+        id TEXT PRIMARY KEY,
+        app_type TEXT NOT NULL,
+        name TEXT NOT NULL,
+        settings_config TEXT NOT NULL,
+        meta TEXT,
+        is_current INTEGER NOT NULL DEFAULT 0,
+        sort_index INTEGER DEFAULT 0
+      );
+    `);
+    const insert = db.prepare(
+      `INSERT INTO providers(id, app_type, name, settings_config, meta, is_current, sort_index)
+       VALUES (?, 'codex', ?, ?, ?, ?, ?)`,
+    );
+    insert.run(
+      "codex-official-acct-123",
+      "OpenAI Official (test@example.com)",
+      JSON.stringify({ auth: {}, config: "" }),
+      JSON.stringify({
+        category: "official",
+        authBinding: { authProvider: "codex_oauth" },
+      }),
+      1,
+      0,
+    );
+    insert.run(
+      "managed-openai",
+      "Managed OpenAI",
+      JSON.stringify({ auth: {}, config: "" }),
+      JSON.stringify({ authBinding: { authProvider: "codex_oauth" } }),
+      0,
+      1,
+    );
+    insert.run(
+      "custom-empty",
+      "Custom Empty",
+      JSON.stringify({ auth: { OPENAI_API_KEY: "sk-test" }, config: "" }),
+      null,
+      0,
+      2,
+    );
+    db.close();
+
+    const loaded = loadCcswitchFromDir(directory, { codexHomeDir: codexHome });
+    const official = loaded.records.find(
+      (record) => record.provider.id === "ccswitch:codex-official-acct-123",
+    )!;
+    expect(official.provider.defaultModel).toBe("gpt-6.3-astra");
+    expect(official.provider.models.map((model) => model.id)).toEqual([
+      "gpt-6.3-astra",
+      "gpt-6.2-sol",
+    ]);
+    expect(official.provider.models[0]).toMatchObject({
+      displayName: "GPT-6.3-Astra",
+      reasoningLevels: ["low", "medium"],
+      contextWindow: 272000,
+      source: "builtin",
+    });
+    expect(official.provider.models[1]).toMatchObject({
+      displayName: "GPT-6.2-Sol",
+      reasoningLevels: ["high", "low"],
+      contextWindow: 500000,
+    });
+    const managed = loaded.records.find(
+      (record) => record.provider.id === "ccswitch:managed-openai",
+    )!;
+    expect(managed.provider.defaultModel).toBe("gpt-6.3-astra");
+    expect(managed.provider.models).toHaveLength(2);
+    const custom = loaded.records.find(
+      (record) => record.provider.id === "ccswitch:custom-empty",
+    )!;
+    expect(custom.provider.models).toEqual([]);
+    expect(custom.provider.defaultModel).toBeNull();
   });
 
   it("adapts Codex wire_api even when baseUrl is supplied at the top level", () => {

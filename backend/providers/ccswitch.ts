@@ -21,8 +21,18 @@ export interface CcSwitchLoadResult {
   records: CcSwitchProviderRecord[];
 }
 
+export interface CcSwitchLoadOptions {
+  /** Codex CLI home containing models_cache.json; null disables reading it. */
+  codexHomeDir?: string | null;
+}
+
 export function defaultCcswitchDir(): string | null {
   return path.join(os.homedir(), ".cc-switch");
+}
+
+function defaultCodexHomeDir(): string {
+  const fromEnv = process.env.CODEX_HOME?.trim();
+  return fromEnv && fromEnv.length > 0 ? fromEnv : path.join(os.homedir(), ".codex");
 }
 
 export function computeConfigVersion(
@@ -74,7 +84,9 @@ export function detectCcswitchStatus(): CcSwitchStatus {
   return loadCcswitchCodexProviders().status;
 }
 
-export function loadCcswitchCodexProviders(): CcSwitchLoadResult {
+export function loadCcswitchCodexProviders(
+  options: CcSwitchLoadOptions = {},
+): CcSwitchLoadResult {
   const dir = defaultCcswitchDir();
   if (!dir) {
     return {
@@ -88,7 +100,7 @@ export function loadCcswitchCodexProviders(): CcSwitchLoadResult {
       records: [],
     };
   }
-  return loadCcswitchFromDir(dir);
+  return loadCcswitchFromDir(dir, options);
 }
 
 function emptyStatus(dir?: string, error?: string): CcSwitchStatus {
@@ -101,14 +113,17 @@ function emptyStatus(dir?: string, error?: string): CcSwitchStatus {
   };
 }
 
-export function loadCcswitchFromDir(dir: string): CcSwitchLoadResult {
+export function loadCcswitchFromDir(
+  dir: string,
+  options: CcSwitchLoadOptions = {},
+): CcSwitchLoadResult {
   if (!fs.existsSync(dir)) {
     return { status: emptyStatus(dir), records: [] };
   }
   const dbPath = path.join(dir, "cc-switch.db");
   if (isFileSync(dbPath)) {
     try {
-      const records = readFromSqlite(dbPath);
+      const records = readFromSqlite(dbPath, options);
       return {
         status: {
           installed: true,
@@ -135,7 +150,7 @@ export function loadCcswitchFromDir(dir: string): CcSwitchLoadResult {
   const jsonPath = path.join(dir, "config.json");
   if (isFileSync(jsonPath)) {
     try {
-      const records = readFromJson(jsonPath);
+      const records = readFromJson(jsonPath, options);
       return {
         status: {
           installed: true,
@@ -187,37 +202,150 @@ function tableColumns(db: DatabaseSync, table: string): Set<string> {
   }
 }
 
-function readFromSqlite(dbPath: string): CcSwitchProviderRecord[] {
+function codexModelsCachePath(options: CcSwitchLoadOptions): string | null {
+  if (options.codexHomeDir === null) return null;
+  const dir = options.codexHomeDir ?? defaultCodexHomeDir();
+  return dir ? path.join(dir, "models_cache.json") : null;
+}
+
+function readCodexCliModels(cachePath: string | null): ProviderModel[] {
+  if (!cachePath || !isFileSync(cachePath)) return [];
+  const parsed = parseJson<Record<string, unknown>>(fs.readFileSync(cachePath, "utf8"));
+  const entries = Array.isArray(parsed?.models) ? parsed.models : [];
+  const ranked: Array<{ priority: number; order: number; model: ProviderModel }> = [];
+  entries.forEach((entry, order) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+    const record = entry as Record<string, unknown>;
+    const slug = typeof record.slug === "string" ? record.slug.trim() : "";
+    if (!slug) return;
+    if (record.visibility === "hide" || record.supported_in_api === false) return;
+    const displayName =
+      typeof record.display_name === "string" && record.display_name.trim().length > 0
+        ? record.display_name.trim()
+        : null;
+    const reasoningLevels = Array.isArray(record.supported_reasoning_levels)
+      ? record.supported_reasoning_levels
+          .map((item) => {
+            if (typeof item === "string") return item.trim().toLowerCase();
+            if (item && typeof item === "object" && !Array.isArray(item)) {
+              const effort = (item as Record<string, unknown>).effort;
+              return typeof effort === "string" ? effort.trim().toLowerCase() : "";
+            }
+            return "";
+          })
+          .filter((item) => item.length > 0)
+      : [];
+    const contextValue = record.context_window ?? record.max_context_window;
+    const contextWindow =
+      typeof contextValue === "number" && contextValue > 0 ? contextValue : null;
+    const priority =
+      typeof record.priority === "number" && Number.isFinite(record.priority)
+        ? record.priority
+        : Number.MAX_SAFE_INTEGER;
+    ranked.push({
+      priority,
+      order,
+      model: {
+        id: slug,
+        displayName,
+        reasoningLevels,
+        contextWindow,
+        autoCompactTokenLimit: null,
+        source: "builtin",
+      },
+    });
+  });
+  ranked.sort((left, right) => left.priority - right.priority || left.order - right.order);
+  const models: ProviderModel[] = [];
+  for (const item of ranked) pushUniqueModel(models, item.model);
+  return models;
+}
+
+function isOfficialCodexProvider(id: string, metaRaw: unknown): boolean {
+  const lower = id.toLowerCase();
+  if (lower === "codex-official" || lower.startsWith("codex-official-")) {
+    return true;
+  }
+  if (typeof metaRaw !== "string" || metaRaw.trim().length === 0) return false;
+  const meta = parseJson<Record<string, unknown>>(metaRaw);
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return false;
+  if (meta.category === "official") return true;
+  const binding = meta.authBinding;
+  if (binding && typeof binding === "object" && !Array.isArray(binding)) {
+    const authProvider = (binding as Record<string, unknown>).authProvider;
+    if (typeof authProvider === "string" && authProvider.toLowerCase() === "codex_oauth") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveOfficialModels(
+  official: boolean,
+  fields: ReturnType<typeof extractCodexFields>,
+  cliModels: () => ProviderModel[],
+): { models: ProviderModel[]; defaultModel: string | null } {
+  let models = fields.models;
+  let defaultModel = fields.defaultModel;
+  if (official) {
+    const preferred = cliModels();
+    if (preferred.length > 0) {
+      models = preferred;
+      if (!defaultModel) defaultModel = preferred[0].id;
+    }
+  }
+  return { models, defaultModel };
+}
+
+function readFromSqlite(
+  dbPath: string,
+  options: CcSwitchLoadOptions = {},
+): CcSwitchProviderRecord[] {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const columns = tableColumns(db, "providers");
     const iconExpr = columns.has("icon") ? "icon" : "NULL";
     const iconColorExpr = columns.has("icon_color") ? "icon_color" : "NULL";
+    const metaExpr = columns.has("meta") ? "meta" : "NULL";
     const orderBy = columns.has("sort_index")
       ? "COALESCE(sort_index, 0) ASC, name ASC"
       : "name ASC";
     const rows = db
       .prepare(
-        `SELECT id, app_type, name, settings_config, is_current, ${iconExpr} AS icon, ${iconColorExpr} AS icon_color
+        `SELECT id, app_type, name, settings_config, is_current, ${iconExpr} AS icon, ${iconColorExpr} AS icon_color, ${metaExpr} AS meta
          FROM providers
-         WHERE lower(COALESCE(app_type, 'codex')) = 'codex'
-         ORDER BY ${orderBy}`,
+         WHERE lower(COALESCE(app_type, 'codex')) IN ('codex', 'claude')
+         ORDER BY CASE lower(COALESCE(app_type, 'codex')) WHEN 'codex' THEN 0 ELSE 1 END, ${orderBy}`,
       )
       .all();
     const timestamp = now();
+    const cachePath = codexModelsCachePath(options);
+    let cachedCliModels: ProviderModel[] | null = null;
+    const cliModels = () => {
+      cachedCliModels ??= readCodexCliModels(cachePath);
+      return cachedCliModels;
+    };
     const records: CcSwitchProviderRecord[] = [];
     for (const row of rows) {
       const id = String(row.id);
+      const appType = String(row.app_type ?? "codex").toLowerCase();
+      const isClaude = appType === "claude";
       const settings = parseJson(String(row.settings_config)) ?? null;
-      const fields = extractCodexFields(settings);
-      const apiFormat: ProviderFormat = fields.apiFormat ?? "openai-responses";
+      const fields = isClaude ? extractClaudeFields(settings) : extractCodexFields(settings);
+      const resolved = isClaude
+        ? { models: fields.models, defaultModel: fields.defaultModel }
+        : resolveOfficialModels(isOfficialCodexProvider(id, row.meta), fields, cliModels);
+      const { models, defaultModel } = resolved;
+      const apiFormat: ProviderFormat = isClaude
+        ? "anthropic"
+        : fields.apiFormat ?? "openai-responses";
       const authMode =
         fields.authMode ?? (apiFormat === "anthropic" ? "x-api-key" : "bearer");
       const version = computeConfigVersionWithModels(
         fields.baseUrl,
-        fields.defaultModel,
+        defaultModel,
         fields.apiKey,
-        fields.models,
+        models,
         `${apiFormat}:${authMode}`,
       );
       records.push({
@@ -225,12 +353,12 @@ function readFromSqlite(dbPath: string): CcSwitchProviderRecord[] {
           id: `ccswitch:${id}`,
           name: String(row.name),
           source: "ccswitch",
-          agentType: "codex",
+          agentType: isClaude ? "claude_code" : "codex",
           baseUrl: fields.baseUrl,
           credentialRef: `ccswitch:readonly:${id}`,
           hasCredential: Boolean(fields.apiKey && fields.apiKey.length > 0),
-          defaultModel: fields.defaultModel,
-          models: fields.models,
+          defaultModel,
+          models,
           icon: normalizeOptionalStr(row.icon),
           iconColor: normalizeOptionalStr(row.icon_color),
           configVersion: version,
@@ -249,7 +377,10 @@ function readFromSqlite(dbPath: string): CcSwitchProviderRecord[] {
   }
 }
 
-function readFromJson(jsonPath: string): CcSwitchProviderRecord[] {
+function readFromJson(
+  jsonPath: string,
+  options: CcSwitchLoadOptions = {},
+): CcSwitchProviderRecord[] {
   const raw = fs.readFileSync(jsonPath, "utf8");
   const root = parseJson<Record<string, unknown>>(raw);
   if (!root || typeof root !== "object") {
@@ -257,59 +388,72 @@ function readFromJson(jsonPath: string): CcSwitchProviderRecord[] {
   }
   const timestamp = now();
   const records: CcSwitchProviderRecord[] = [];
-  const direct = root.codex;
-  const nested = (root.apps as Record<string, unknown> | undefined)?.codex;
-  const section = (direct ?? nested) as Record<string, unknown> | undefined;
-  if (!section || typeof section !== "object" || Array.isArray(section)) {
-    return records;
-  }
-  const currentId = typeof section.current === "string" ? section.current : "";
-  const providers = section.providers;
-  if (!providers || typeof providers !== "object" || Array.isArray(providers)) {
-    return records;
-  }
-  for (const [id, entryRaw] of Object.entries(providers as Record<string, unknown>)) {
-    const entry =
-      entryRaw && typeof entryRaw === "object"
-        ? (entryRaw as Record<string, unknown>)
-        : {};
-    const name = typeof entry.name === "string" ? entry.name : id;
-    const settings = entry.settingsConfig ?? entry;
-    const icon = normalizeOptionalStr(entry.icon);
-    const iconColor = normalizeOptionalStr(entry.iconColor ?? entry.icon_color);
-    const fields = extractCodexFields(settings);
-    const apiFormat: ProviderFormat = fields.apiFormat ?? "openai-responses";
-    const authMode =
-      fields.authMode ?? (apiFormat === "anthropic" ? "x-api-key" : "bearer");
-    const version = computeConfigVersionWithModels(
-      fields.baseUrl,
-      fields.defaultModel,
-      fields.apiKey,
-      fields.models,
-      `${apiFormat}:${authMode}`,
-    );
-    records.push({
-      provider: {
-        id: `ccswitch:${id}`,
-        name,
-        source: "ccswitch",
-        agentType: "codex",
-        baseUrl: fields.baseUrl,
-        credentialRef: `ccswitch:readonly:${id}`,
-        hasCredential: Boolean(fields.apiKey && fields.apiKey.length > 0),
-        defaultModel: fields.defaultModel,
-        models: fields.models,
-        icon,
-        iconColor,
-        configVersion: version,
-        enabled: true,
-        updatedAt: timestamp,
-        apiFormat,
-        authMode,
-      },
-      apiKey: fields.apiKey,
-      isCurrent: currentId === id,
-    });
+  const cachePath = codexModelsCachePath(options);
+  for (const kind of ["codex", "claude"] as const) {
+    const direct = root[kind];
+    const nested = (root.apps as Record<string, unknown> | undefined)?.[kind];
+    const section = (direct ?? nested) as Record<string, unknown> | undefined;
+    if (!section || typeof section !== "object" || Array.isArray(section)) {
+      continue;
+    }
+    const currentId = typeof section.current === "string" ? section.current : "";
+    const providers = section.providers;
+    if (!providers || typeof providers !== "object" || Array.isArray(providers)) {
+      continue;
+    }
+    const isClaude = kind === "claude";
+    for (const [id, entryRaw] of Object.entries(providers as Record<string, unknown>)) {
+      const entry =
+        entryRaw && typeof entryRaw === "object"
+          ? (entryRaw as Record<string, unknown>)
+          : {};
+      const name = typeof entry.name === "string" ? entry.name : id;
+      const settings = entry.settingsConfig ?? entry;
+      const icon = normalizeOptionalStr(entry.icon);
+      const iconColor = normalizeOptionalStr(entry.iconColor ?? entry.icon_color);
+      const fields = isClaude ? extractClaudeFields(settings) : extractCodexFields(settings);
+      const { models, defaultModel } = isClaude
+        ? { models: fields.models, defaultModel: fields.defaultModel }
+        : resolveOfficialModels(
+            isOfficialCodexProvider(id, entry.meta),
+            fields,
+            () => readCodexCliModels(cachePath),
+          );
+      const apiFormat: ProviderFormat = isClaude
+        ? "anthropic"
+        : fields.apiFormat ?? "openai-responses";
+      const authMode =
+        fields.authMode ?? (apiFormat === "anthropic" ? "x-api-key" : "bearer");
+      const version = computeConfigVersionWithModels(
+        fields.baseUrl,
+        defaultModel,
+        fields.apiKey,
+        models,
+        `${apiFormat}:${authMode}`,
+      );
+      records.push({
+        provider: {
+          id: `ccswitch:${id}`,
+          name,
+          source: "ccswitch",
+          agentType: isClaude ? "claude_code" : "codex",
+          baseUrl: fields.baseUrl,
+          credentialRef: `ccswitch:readonly:${id}`,
+          hasCredential: Boolean(fields.apiKey && fields.apiKey.length > 0),
+          defaultModel,
+          models,
+          icon,
+          iconColor,
+          configVersion: version,
+          enabled: true,
+          updatedAt: timestamp,
+          apiFormat,
+          authMode,
+        },
+        apiKey: fields.apiKey,
+        isCurrent: currentId === id,
+      });
+    }
   }
   return records;
 }
@@ -334,6 +478,9 @@ function pushUniqueModel(models: ProviderModel[], candidate: ProviderModel): voi
     ) {
       existing.autoCompactTokenLimit = candidate.autoCompactTokenLimit;
     }
+    if (existing.source == null && candidate.source != null) {
+      existing.source = candidate.source;
+    }
     return;
   }
   models.push({
@@ -351,6 +498,7 @@ function pushUniqueModel(models: ProviderModel[], candidate: ProviderModel): voi
       candidate.autoCompactTokenLimit && candidate.autoCompactTokenLimit > 0
         ? candidate.autoCompactTokenLimit
         : null,
+    ...(candidate.source ? { source: candidate.source } : {}),
   });
 }
 
@@ -579,6 +727,162 @@ export function extractCodexFields(settings: unknown): ExtractedProviderFields {
     models,
     apiFormat: apiFormat ?? "openai-responses",
     authMode: authMode ?? "bearer",
+  };
+}
+
+export function parseClaudeModelSpec(raw: string): {
+  id: string;
+  contextWindow: number | null;
+} {
+  const trimmed = raw.trim();
+  const match = /^(.*?)\s*\[([^\]]+)\]\s*$/u.exec(trimmed);
+  if (!match) return { id: trimmed, contextWindow: null };
+  const id = match[1].trim() || trimmed;
+  const tag = match[2].trim().toLowerCase();
+  let contextWindow: number | null = null;
+  if (tag === "1m") {
+    contextWindow = 1_048_576;
+  } else {
+    const size = /^(\d+(?:\.\d+)?)\s*([km])$/u.exec(tag);
+    if (size) {
+      contextWindow = Math.round(
+        Number(size[1]) * (size[2] === "m" ? 1_048_576 : 1024),
+      );
+    }
+  }
+  return { id, contextWindow };
+}
+
+const CLAUDE_MODEL_ENV_KEYS = [
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL",
+  "ANTHROPIC_SMALL_FAST_MODEL",
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+] as const;
+
+const CLAUDE_MODEL_NAME_PAIRS: Array<[string, string]> = [
+  ["ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"],
+  ["ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME"],
+  ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME"],
+  ["ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME"],
+];
+
+function trimmedString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Extracts Claude Code (Anthropic Messages) provider fields and model list. */
+export function extractClaudeFields(settings: unknown): ExtractedProviderFields {
+  const object =
+    settings && typeof settings === "object" && !Array.isArray(settings)
+      ? (settings as Record<string, unknown>)
+      : {};
+  const env =
+    object.env && typeof object.env === "object" && !Array.isArray(object.env)
+      ? (object.env as Record<string, unknown>)
+      : {};
+  const rawUrl =
+    object.baseUrl ??
+    object.base_url ??
+    env.ANTHROPIC_BASE_URL ??
+    env.ANTHROPIC_BASEURL;
+  let baseUrl = trimmedString(rawUrl) ?? "";
+  let apiKey: string | null = null;
+  let authMode = normalizeAuthMode(object.authMode ?? object.authScheme);
+  const apiKeyValue = trimmedString(env.ANTHROPIC_API_KEY ?? env.apiKey);
+  const authTokenValue = trimmedString(
+    env.ANTHROPIC_AUTH_TOKEN ?? object.apiKey ?? object.api_key,
+  );
+  if (!authMode && apiKeyValue) {
+    apiKey = apiKeyValue;
+    authMode = "x-api-key";
+  } else if (authTokenValue) {
+    apiKey = authTokenValue;
+    if (!authMode) authMode = "bearer";
+  } else if (apiKeyValue) {
+    apiKey = apiKeyValue;
+  }
+
+  const nameByModel = new Map<string, string>();
+  for (const [modelKey, nameKey] of CLAUDE_MODEL_NAME_PAIRS) {
+    const rawModel = trimmedString(env[modelKey]);
+    const displayName = trimmedString(env[nameKey]);
+    if (rawModel && displayName) {
+      nameByModel.set(rawModel.toLowerCase(), displayName);
+    }
+  }
+
+  const declaredModels = collectModels(object);
+  const models: ProviderModel[] = [];
+  for (const model of declaredModels) pushUniqueModel(models, model);
+  const seenIds = new Set(models.map((model) => model.id.toLowerCase()));
+  const rawModelIds = new Map<string, string>();
+  const addModel = (rawId: string | null): void => {
+    if (!rawId) return;
+    const rawKey = rawId.toLowerCase();
+    const spec = parseClaudeModelSpec(rawId);
+    const key = spec.id.toLowerCase();
+    const displayName = nameByModel.get(rawKey) ?? null;
+    if (seenIds.has(key)) {
+      const existing = models.find((model) => model.id.toLowerCase() === key);
+      if (existing) {
+        if (existing.displayName == null && displayName) existing.displayName = displayName;
+        if (existing.contextWindow == null && spec.contextWindow != null) {
+          existing.contextWindow = spec.contextWindow;
+        }
+      }
+      return;
+    }
+    seenIds.add(key);
+    rawModelIds.set(key, spec.id);
+    pushUniqueModel(models, {
+      id: spec.id,
+      displayName,
+      reasoningLevels: [],
+      contextWindow: spec.contextWindow,
+      autoCompactTokenLimit: null,
+    });
+  };
+
+  const rawDefault =
+    trimmedString(object.defaultModel) ??
+    trimmedString(object.model) ??
+    trimmedString(env.ANTHROPIC_MODEL) ??
+    trimmedString(env.ANTHROPIC_DEFAULT_SONNET_MODEL);
+  addModel(rawDefault);
+  for (const key of CLAUDE_MODEL_ENV_KEYS) {
+    addModel(trimmedString(env[key]));
+  }
+  let defaultModel = rawDefault ? parseClaudeModelSpec(rawDefault).id : null;
+  if (defaultModel) {
+    if (!models.some((model) => model.id.toLowerCase() === defaultModel!.toLowerCase())) {
+      addModel(defaultModel);
+      defaultModel = parseClaudeModelSpec(defaultModel).id;
+    }
+    const index = models.findIndex(
+      (model) => model.id.toLowerCase() === defaultModel!.toLowerCase(),
+    );
+    if (index > 0) {
+      const [item] = models.splice(index, 1);
+      models.unshift(item);
+    }
+    defaultModel = models[0]?.id ?? defaultModel;
+  } else if (models.length > 0) {
+    defaultModel = models[0].id;
+  }
+  if (!baseUrl) baseUrl = "https://api.anthropic.com";
+  return {
+    baseUrl,
+    defaultModel,
+    apiKey,
+    models,
+    apiFormat: "anthropic",
+    authMode,
   };
 }
 

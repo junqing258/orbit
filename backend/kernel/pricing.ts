@@ -151,7 +151,9 @@ export const CONTEXT_WINDOWS: Record<string, number> = {
 };
 
 export function baseModel(model: unknown): string {
-  const name = String(model ?? "").split("@")[0];
+  const name = String(model ?? "")
+    .replace(/\s*\[[^\]]+\]\s*$/u, "")
+    .split("@")[0];
   const slug = name.split("/").pop()!.split(":")[0];
   const low = slug.toLowerCase();
   if (low in PRICING) return low;

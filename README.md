@@ -22,7 +22,7 @@
 
 - **项目与多会话管理**：添加本地项目，创建、切换和恢复会话。
 - **Agent 任务交互**：流式回复、Markdown、代码高亮、内置 bash 沙箱、工具执行与权限审批。
-- **多协议模型供应商**：读取 CC Switch 的 Codex 供应商配置（Responses / Chat Completions），支持会话中跨协议切换。
+- **多协议模型供应商**：读取 CC Switch 的 Codex 与 Claude Code 供应商配置（Responses / Chat Completions / Anthropic Messages），支持会话中跨模型与跨协议切换。
 - **工作区辅助面板**：查看文件、Git Diff 和运行状态，支持静态页面预览。
 - **本地存储**：通过 SQLite 保存项目、会话和配置。
 - **微信 Bot**：通过 Bot 连接与管理 Agent 任务。
