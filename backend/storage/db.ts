@@ -22,6 +22,7 @@ import {
   defaultAppSettings,
 } from "../types";
 import { defaultDbPath, now, parseJson, uuid, collapseWhitespace, takeChars, charCount } from "../util";
+import { normalizePromptManagementSettings } from "../kernel/context";
 import { MIGRATIONS } from "./migrations";
 
 type SqlRow = Record<string, unknown>;
@@ -1146,12 +1147,21 @@ export class OrbitDb {
     if (!parsed || typeof parsed !== "object") {
       throw new Error("invalid settings json");
     }
+    const defaults = defaultAppSettings();
+    const mergedKernel = {
+      ...(defaults.kernel ?? {}),
+      ...(parsed.kernel ?? {}),
+    };
     return {
-      ...defaultAppSettings(),
+      ...defaults,
       ...parsed,
       staticServer: {
-        ...defaultAppSettings().staticServer,
+        ...defaults.staticServer,
         ...(parsed.staticServer ?? {}),
+      },
+      kernel: {
+        ...mergedKernel,
+        prompts: normalizePromptManagementSettings(mergedKernel.prompts),
       },
     };
   }

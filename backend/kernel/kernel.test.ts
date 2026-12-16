@@ -206,6 +206,81 @@ describe("Orbit kernel", () => {
     },
   );
 
+  it("applies custom system prompt settings from settings_update on the next turn", async () => {
+    const ctx = await setup("openai-responses");
+    const session = await createOrbitSession(ctx);
+    const current = ctx.db.loadSettings();
+    await call(ctx.state, "settings_update", {
+      settings: {
+        ...current,
+        kernel: {
+          ...(current.kernel ?? {}),
+          systemPrompt: "CUSTOM_BASE_SYSTEM_PROMPT",
+          customInstructions: "CUSTOM_USER_RULES",
+          progressUpdates: true,
+          progressPrompt: "CUSTOM_PROGRESS_GUIDANCE",
+        },
+      },
+    });
+    const sent = await call<{ taskId: string }>(ctx.state, "agent_send_turn", {
+      input: { sessionId: session.id, prompt: "[REPLY]prompt applied" },
+    });
+    const result = await waitForTask(ctx.state, session.id, sent.taskId);
+    expect(result).toEqual({ status: "completed", error: null });
+    expect(ctx.mock.requests).toHaveLength(1);
+    const instructions = String(
+      (ctx.mock.requests[0].body as Record<string, unknown>).instructions ?? "",
+    );
+    expect(instructions).toContain("CUSTOM_BASE_SYSTEM_PROMPT");
+    expect(instructions).toContain("CUSTOM_USER_RULES");
+    expect(instructions).toContain("CUSTOM_PROGRESS_GUIDANCE");
+    expect(instructions).not.toContain("You are a coding agent working inside Orbit.");
+  });
+
+  it("applies active prompt preset and custom bot collaboration policy on the next turn", async () => {
+    const ctx = await setup("openai-responses");
+    const session = await createOrbitSession(ctx);
+    const current = ctx.db.loadSettings();
+    await call(ctx.state, "settings_update", {
+      settings: {
+        ...current,
+        kernel: {
+          ...(current.kernel ?? {}),
+          prompts: {
+            activePresetId: "preset-strict",
+            presets: [
+              {
+                id: "preset-strict",
+                name: "严格审查",
+                systemPrompt: "PRESET_BASE_PROMPT",
+                customInstructions: "PRESET_CUSTOM_RULE",
+                progressUpdates: true,
+                progressPrompt: "PRESET_PROGRESS_PROMPT",
+                botPolicies: {
+                  standard: "PRESET_STANDARD_BOT_POLICY",
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+    const sent = await call<{ taskId: string }>(ctx.state, "agent_send_turn", {
+      input: { sessionId: session.id, prompt: "[REPLY]preset applied" },
+    });
+    const result = await waitForTask(ctx.state, session.id, sent.taskId);
+    expect(result).toEqual({ status: "completed", error: null });
+    expect(ctx.mock.requests).toHaveLength(1);
+    const instructions = String(
+      (ctx.mock.requests[0].body as Record<string, unknown>).instructions ?? "",
+    );
+    expect(instructions).toContain("PRESET_BASE_PROMPT");
+    expect(instructions).toContain("PRESET_CUSTOM_RULE");
+    expect(instructions).toContain("PRESET_STANDARD_BOT_POLICY");
+    expect(instructions).toContain("PRESET_PROGRESS_PROMPT");
+    expect(instructions).not.toContain("You are a coding agent working inside Orbit.");
+  });
+
   it("handles half UTF-8 chunks and reasoning streams", async () => {
     const ctx = await setup("openai-responses");
     const session = await createOrbitSession(ctx);

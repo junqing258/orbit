@@ -21,7 +21,7 @@ import { MissingSessionError } from "./errors";
 import type { AgentEvent, AgentKernel, KernelStartHandle } from "./interface";
 import { AgentLoop, type TurnResult } from "./loop";
 import type { TurnRuntime } from "./adapter-types";
-import { buildSystemPrompt } from "./context";
+import { buildSystemPrompt, resolveEffectivePromptConfig } from "./context";
 import { contextWindowFor } from "./pricing";
 import { getProvider, isProviderFormat } from "./providers";
 import { TranscriptStore, defaultMeta } from "./transcript";
@@ -498,6 +498,7 @@ export class OrbitKernelAdapter implements AgentKernel {
       ...(spec.envOverrides ?? {}),
       ...((staticContext?.envOverrides as Record<string, string> | undefined) ?? {}),
     };
+    const resolvedPrompts = resolveEffectivePromptConfig(kernelSettings);
     const toolConfig = runtime.toolConfigs.get(req.sessionId);
     const scope = toolConfig?.scope;
     const toolInstructions = scope
@@ -507,6 +508,7 @@ export class OrbitKernelAdapter implements AgentKernel {
           scope.botCoordinator,
           scope.taskSession,
           scope.reportOnly,
+          resolvedPrompts.botPolicies,
         )
       : "";
     const derivedInstructions = [
@@ -517,10 +519,13 @@ export class OrbitKernelAdapter implements AgentKernel {
       .join("\n\n");
     const baseInstructions =
       toolConfig?.instructions ?? (derivedInstructions || null);
-    const progressUpdates = kernelSettings.progressUpdates !== false;
+    const progressUpdates = resolvedPrompts.progressUpdates;
     const systemPrompt = buildSystemPrompt({
+      systemPrompt: resolvedPrompts.systemPrompt,
+      customInstructions: resolvedPrompts.customInstructions,
       baseInstructions,
       progressUpdates,
+      progressPrompt: resolvedPrompts.progressPrompt,
       platform: process.platform,
     });
     const modelMeta = spec.models.find((item) => item.id === model);

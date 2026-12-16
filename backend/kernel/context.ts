@@ -4,7 +4,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import type { TurnAttachment } from "../types";
+import type {
+  BotPromptPolicies,
+  KernelSettings,
+  PromptManagementSettings,
+  PromptPreset,
+  SystemPromptDefaults,
+  TurnAttachment,
+} from "../types";
+import {
+  DEFAULT_BOT_PROMPT_POLICIES,
+  SESSION_TOOL_FOOTER_TEMPLATE,
+  SESSION_TOOL_HEADER_TEMPLATE,
+} from "../bot/tools-spec";
 import { discoverCustomSlashCommands } from "../workspace/composer";
 import { imageMime } from "./providers/base";
 import type { TranscriptItem } from "./types";
@@ -162,28 +174,165 @@ export async function buildContextBlock(
   return `<context>\n${parts.join("\n")}\n</context>\n\n`;
 }
 
-export function buildSystemPrompt(options: {
-  baseInstructions?: string | null;
-  toolInstructions?: string | null;
-  progressUpdates?: boolean;
-  platform?: string;
-}): string {
-  const base =
+export function defaultBaseSystemPrompt(platform?: string): string {
+  return (
     `You are a coding agent working inside Orbit. You run in a single loop: the framework sends this ` +
     `conversation to the model, executes the tools you call, and appends their results. Your goal is to ` +
     `complete the user's task as accurately and efficiently as possible.\n\n` +
     `Tools: bash, plus any additional tools listed in your tool definitions. Use bash to inspect and modify ` +
     `files and to run commands. Commands run in bash -lc in the session working directory` +
-    `${options.platform === "darwin" ? " inside a macOS sandbox unless explicitly escalated" : ""}. ` +
-    `Describe each command briefly in its description field so the person can follow what you are doing.\n\n` +
+    `${platform === "darwin" ? " inside a macOS sandbox unless explicitly escalated" : ""}. ` +
+    `Describe each command briefly in its description field so the person can follow what you are doing. ` +
+    `When a task needs a browser (opening or operating websites, filling forms, clicking, taking screenshots, ` +
+    `extracting page data, or testing web apps), use ego-browser by default: run \`ego-browser skill\` first ` +
+    `and follow its guide, invoking it through bash. Prefer ego-browser over other browsers or web tools ` +
+    `unless the person specifies otherwise.\n\n` +
     `When the task is done, reply without calling a tool: that reply ends your turn, so say what was produced ` +
-    `and where. Be concise and concrete.\n`;
+    `and where. Be concise and concrete.\n`
+  );
+}
+
+export interface ResolvedPromptConfig {
+  activePresetId: string | null;
+  systemPrompt: string | null;
+  customInstructions: string | null;
+  progressUpdates: boolean;
+  progressPrompt: string | null;
+  botPolicies: Required<BotPromptPolicies>;
+}
+
+function optionalPromptText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function normalizeBotPromptPolicies(
+  raw: unknown,
+): Required<BotPromptPolicies> {
+  const obj =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  return {
+    standard: optionalPromptText(obj.standard),
+    botCoordinator: optionalPromptText(obj.botCoordinator),
+    taskSession: optionalPromptText(obj.taskSession),
+    reportOnly: optionalPromptText(obj.reportOnly),
+  };
+}
+
+export function normalizePromptManagementSettings(
+  raw: unknown,
+): PromptManagementSettings {
+  const obj =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const rawPresets = Array.isArray(obj.presets) ? obj.presets : [];
+  const seen = new Set<string>();
+  const presets: PromptPreset[] = [];
+  for (const item of rawPresets) {
+    if (presets.length >= 50) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const id = optionalPromptText(record.id);
+    const name = optionalPromptText(record.name);
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    presets.push({
+      id,
+      name: name.slice(0, 80),
+      description: optionalPromptText(record.description)?.slice(0, 200) ?? null,
+      systemPrompt: optionalPromptText(record.systemPrompt),
+      customInstructions: optionalPromptText(record.customInstructions),
+      progressUpdates:
+        typeof record.progressUpdates === "boolean"
+          ? record.progressUpdates
+          : true,
+      progressPrompt: optionalPromptText(record.progressPrompt),
+      botPolicies: normalizeBotPromptPolicies(record.botPolicies),
+      updatedAt:
+        typeof record.updatedAt === "number" && Number.isFinite(record.updatedAt)
+          ? record.updatedAt
+          : undefined,
+    });
+  }
+  const activeCandidate = optionalPromptText(obj.activePresetId);
+  const activePresetId =
+    activeCandidate && seen.has(activeCandidate) ? activeCandidate : null;
+  return {
+    activePresetId,
+    presets,
+    botPolicies: normalizeBotPromptPolicies(obj.botPolicies),
+  };
+}
+
+export function resolveEffectivePromptConfig(
+  kernel?: KernelSettings | null,
+): ResolvedPromptConfig {
+  const prompts = normalizePromptManagementSettings(kernel?.prompts);
+  const activePreset = prompts.activePresetId
+    ? prompts.presets.find((item) => item.id === prompts.activePresetId) ?? null
+    : null;
+  if (activePreset) {
+    return {
+      activePresetId: activePreset.id,
+      systemPrompt: optionalPromptText(activePreset.systemPrompt),
+      customInstructions: optionalPromptText(activePreset.customInstructions),
+      progressUpdates: activePreset.progressUpdates !== false,
+      progressPrompt: optionalPromptText(activePreset.progressPrompt),
+      botPolicies: normalizeBotPromptPolicies(activePreset.botPolicies),
+    };
+  }
+  return {
+    activePresetId: null,
+    systemPrompt: optionalPromptText(kernel?.systemPrompt),
+    customInstructions: optionalPromptText(kernel?.customInstructions),
+    progressUpdates: kernel?.progressUpdates !== false,
+    progressPrompt: optionalPromptText(kernel?.progressPrompt),
+    botPolicies: normalizeBotPromptPolicies(prompts.botPolicies),
+  };
+}
+
+export function defaultSystemPromptTemplates(
+  platform: string = process.platform,
+  staticPreviewInstructions: string | null = null,
+): SystemPromptDefaults {
+  return {
+    systemPrompt: defaultBaseSystemPrompt(platform).trim(),
+    progressPrompt: PROGRESS_PROMPT.trim(),
+    botPolicies: { ...DEFAULT_BOT_PROMPT_POLICIES },
+    sessionToolHeader: SESSION_TOOL_HEADER_TEMPLATE,
+    sessionToolFooter: SESSION_TOOL_FOOTER_TEMPLATE,
+    staticPreviewInstructions,
+  };
+}
+
+export function buildSystemPrompt(options: {
+  systemPrompt?: string | null;
+  customInstructions?: string | null;
+  baseInstructions?: string | null;
+  toolInstructions?: string | null;
+  progressUpdates?: boolean;
+  progressPrompt?: string | null;
+  platform?: string;
+}): string {
+  const customBase = options.systemPrompt?.trim();
+  const base = customBase
+    ? customBase
+    : defaultBaseSystemPrompt(options.platform);
   const sections = [base];
+  const customInstructions = options.customInstructions?.trim();
+  if (customInstructions) sections.push(customInstructions);
   const extra = options.baseInstructions?.trim();
   if (extra) sections.push(extra);
   const toolInstructions = options.toolInstructions?.trim();
   if (toolInstructions) sections.push(toolInstructions);
-  if (options.progressUpdates) sections.push(PROGRESS_PROMPT);
+  if (options.progressUpdates) {
+    const customProgress = options.progressPrompt?.trim();
+    sections.push(customProgress ? customProgress : PROGRESS_PROMPT);
+  }
   return sections.join("\n\n");
 }
 

@@ -23,6 +23,7 @@ export const ALLOWED_RPC_COMMANDS = new Set<string>([
   "diff_workspace_status",
   "file_action",
   "file_copy",
+  "prompt_defaults_get",
   "provider_list",
   "provider_list_models",
   "provider_refresh",

@@ -11,6 +11,7 @@ import type {
 } from "./types";
 import { MissingSessionError } from "./kernel/errors";
 import { sessionToolInstructions } from "./bot/tools-spec";
+import { resolveEffectivePromptConfig } from "./kernel/context";
 import { serviceOf } from "./bot/session-tool-service";
 import { type AppState } from "./state";
 import { errorMessage, now, uuid } from "./util";
@@ -213,12 +214,14 @@ export async function sendTurn(
     const taskSession = state.db.isBotTaskSession(session.id);
     const botCoordinator =
       session.ownerKind === "bot" || fromBot || state.db.listBotBindingsForSession(session.id).length > 0;
+    const resolvedPrompts = resolveEffectivePromptConfig(settings.kernel);
     const toolInstructions = sessionToolInstructions(
       session.id,
       workspace?.id ?? "Bot 工作区",
       botCoordinator,
       taskSession,
       Boolean(input.taskReportId),
+      resolvedPrompts.botPolicies,
     );
     const staticInstructions = staticContext
       ? `${staticContext.developerInstructions}\n\n${toolInstructions}`

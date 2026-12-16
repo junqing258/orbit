@@ -25,6 +25,10 @@ import {
 } from "./agent-service";
 import { kernelCapabilities } from "./kernel/tools/bash";
 import {
+  defaultSystemPromptTemplates,
+  normalizePromptManagementSettings,
+} from "./kernel/context";
+import {
   isWebSearchProvider,
   normalizeWebSearchSettings,
   probeWebSearch,
@@ -214,6 +218,21 @@ function parseSettings(args: Record<string, unknown>): AppSettings {
           typeof kernelRaw.progressUpdates === "boolean"
             ? kernelRaw.progressUpdates
             : defaultKernel.progressUpdates,
+        systemPrompt:
+          typeof kernelRaw.systemPrompt === "string" && kernelRaw.systemPrompt.trim()
+            ? kernelRaw.systemPrompt.trim()
+            : null,
+        customInstructions:
+          typeof kernelRaw.customInstructions === "string" &&
+          kernelRaw.customInstructions.trim()
+            ? kernelRaw.customInstructions.trim()
+            : null,
+        progressPrompt:
+          typeof kernelRaw.progressPrompt === "string" &&
+          kernelRaw.progressPrompt.trim()
+            ? kernelRaw.progressPrompt.trim()
+            : null,
+        prompts: normalizePromptManagementSettings(kernelRaw.prompts),
         streamIdleTimeoutMs: numberOrUndefined(kernelRaw.streamIdleTimeoutMs) ?? defaultKernel.streamIdleTimeoutMs,
         connectTimeoutMs: numberOrUndefined(kernelRaw.connectTimeoutMs) ?? defaultKernel.connectTimeoutMs,
         firstByteTimeoutMs: numberOrUndefined(kernelRaw.firstByteTimeoutMs) ?? defaultKernel.firstByteTimeoutMs,
@@ -970,6 +989,19 @@ export async function dispatch(
       /* ---- settings / diagnostics ---- */
       case "settings_get":
         return { ok: true, data: state.db.loadSettings() };
+      case "prompt_defaults_get": {
+        let staticInstructions: string | null = null;
+        try {
+          const ctx = await state.staticServer.agentContext();
+          staticInstructions = ctx?.developerInstructions ?? null;
+        } catch {
+          staticInstructions = null;
+        }
+        return {
+          ok: true,
+          data: defaultSystemPromptTemplates(process.platform, staticInstructions),
+        };
+      }
       case "settings_update": {
         const settings = parseSettings(args);
         const previous = state.db.loadSettings();

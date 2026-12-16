@@ -1,7 +1,13 @@
 import { create } from "zustand";
 
 export type RightPanelTab = "diff" | "runtime" | "preview";
-export type SettingsTabKey = "providers" | "engine" | "preview" | "bot" | "appearance";
+export type SettingsTabKey =
+  | "providers"
+  | "engine"
+  | "prompts"
+  | "preview"
+  | "bot"
+  | "appearance";
 export type ThemeMode = "light" | "dark" | "system";
 
 const THEME_STORAGE_KEY = "orbit-theme";

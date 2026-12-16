@@ -38,6 +38,12 @@ import {
   isOverflowError,
   retryDelayMs,
 } from "./retry";
+import {
+  buildSystemPrompt,
+  defaultSystemPromptTemplates,
+  resolveEffectivePromptConfig,
+} from "./context";
+import { sessionToolInstructions } from "../bot/tools-spec";
 import { TranscriptStore, defaultMeta, NO_RESULT } from "./transcript";
 import type { ProviderHost, TranscriptItem } from "./types";
 
@@ -430,5 +436,107 @@ describe("compaction helpers", () => {
         model: "m",
       }),
     ).toContain("API key");
+  });
+});
+
+describe("system prompt", () => {
+  it("defaults browser work to ego-browser", () => {
+    const prompt = buildSystemPrompt({ platform: "darwin" });
+    expect(prompt).toContain("ego-browser skill");
+    expect(prompt).toContain("Prefer ego-browser");
+  });
+
+  it("supports custom base system prompt, custom instructions, and custom progress prompt", () => {
+    const prompt = buildSystemPrompt({
+      systemPrompt: "You are a concise Rust reviewer.",
+      customInstructions: "Always answer in Chinese.",
+      baseInstructions: "[Runtime Tool Policy]",
+      progressUpdates: true,
+      progressPrompt: "## Progress\nKeep updates short.",
+      platform: "darwin",
+    });
+    expect(prompt).not.toContain("ego-browser skill");
+    expect(prompt.indexOf("You are a concise Rust reviewer.")).toBe(0);
+    expect(prompt.indexOf("Always answer in Chinese.")).toBeGreaterThan(
+      prompt.indexOf("You are a concise Rust reviewer."),
+    );
+    expect(prompt.indexOf("[Runtime Tool Policy]")).toBeGreaterThan(
+      prompt.indexOf("Always answer in Chinese."),
+    );
+    expect(prompt).toContain("## Progress\nKeep updates short.");
+  });
+
+  it("falls back to built-in defaults when custom prompts are blank and omits progress prompt when disabled", () => {
+    const defaults = defaultSystemPromptTemplates("darwin");
+    expect(defaults.systemPrompt).toContain("You are a coding agent working inside Orbit.");
+    expect(defaults.progressPrompt).toContain("## Progress updates");
+
+    const prompt = buildSystemPrompt({
+      systemPrompt: "   \n  ",
+      customInstructions: "  ",
+      progressUpdates: false,
+      progressPrompt: "Should not appear",
+      platform: "darwin",
+    });
+    expect(prompt).toContain("You are a coding agent working inside Orbit.");
+    expect(prompt).not.toContain("Should not appear");
+    expect(prompt).not.toContain("## Progress updates");
+  });
+
+  it("resolves active preset over default kernel prompt config and applies bot policy overrides", () => {
+    const resolvedFromPreset = resolveEffectivePromptConfig({
+      systemPrompt: "Default override",
+      progressUpdates: true,
+      prompts: {
+        activePresetId: "preset-review",
+        presets: [
+          {
+            id: "preset-review",
+            name: "代码审查",
+            systemPrompt: "Preset base prompt",
+            customInstructions: "Focus on regressions",
+            progressUpdates: false,
+            botPolicies: {
+              botCoordinator: "Custom coordinator rule",
+            },
+          },
+        ],
+        botPolicies: {
+          standard: "Default standard policy",
+        },
+      },
+    });
+    expect(resolvedFromPreset.activePresetId).toBe("preset-review");
+    expect(resolvedFromPreset.systemPrompt).toBe("Preset base prompt");
+    expect(resolvedFromPreset.customInstructions).toBe("Focus on regressions");
+    expect(resolvedFromPreset.progressUpdates).toBe(false);
+    expect(resolvedFromPreset.botPolicies.botCoordinator).toBe("Custom coordinator rule");
+    expect(resolvedFromPreset.botPolicies.standard).toBeNull();
+
+    const coordinatorInstructions = sessionToolInstructions(
+      "sess-1",
+      "ws-1",
+      true,
+      false,
+      false,
+      resolvedFromPreset.botPolicies,
+    );
+    expect(coordinatorInstructions).toContain("当前会话 ID：sess-1");
+    expect(coordinatorInstructions).toContain("Custom coordinator rule");
+    expect(coordinatorInstructions).toContain("工具失败时报告真实原因");
+
+    const fallback = resolveEffectivePromptConfig({
+      systemPrompt: "Default override",
+      prompts: {
+        activePresetId: "missing-id",
+        presets: [],
+        botPolicies: {
+          standard: "Fallback standard policy",
+        },
+      },
+    });
+    expect(fallback.activePresetId).toBeNull();
+    expect(fallback.systemPrompt).toBe("Default override");
+    expect(fallback.botPolicies.standard).toBe("Fallback standard policy");
   });
 });

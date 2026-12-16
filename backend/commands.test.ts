@@ -222,6 +222,68 @@ describe("RPC dispatch", () => {
     expect(state.db.loadSettings().staticServer.enabled).toBe(false);
   });
 
+  it("returns default system prompts and persists custom prompt settings and presets", async () => {
+    const state = stateForTest();
+    const defaults = (await call(state, "prompt_defaults_get")) as import("./types").SystemPromptDefaults;
+    expect(defaults.systemPrompt).toContain("You are a coding agent working inside Orbit.");
+    expect(defaults.progressPrompt).toContain("## Progress updates");
+    expect(defaults.botPolicies.botCoordinator).toContain("Bot 主会话");
+    expect(defaults.sessionToolHeader).toContain("{{sessionId}}");
+    expect(defaults.sessionToolFooter).toContain("工具失败时报告真实原因");
+
+    const settings = (await call(state, "settings_get")) as import("./types").AppSettings;
+    const updated = (await call(state, "settings_update", {
+      settings: {
+        ...settings,
+        kernel: {
+          ...(settings.kernel ?? {}),
+          systemPrompt: "  Custom base prompt  ",
+          customInstructions: "Always reply in Chinese.",
+          progressUpdates: false,
+          progressPrompt: "   ",
+          prompts: {
+            activePresetId: "preset-cn",
+            presets: [
+              {
+                id: "preset-cn",
+                name: "  中文研发助手  ",
+                description: " 偏重中文简明输出 ",
+                systemPrompt: "Preset CN base",
+                customInstructions: "仅输出关键结论",
+                progressUpdates: true,
+                progressPrompt: "用一句话同步进度",
+                botPolicies: {
+                  standard: "  直接处理并输出结论  ",
+                  botCoordinator: "  ",
+                },
+              },
+            ],
+            botPolicies: {
+              reportOnly: "只做简短汇总",
+            },
+          },
+        },
+      },
+    })) as import("./types").AppSettings;
+    expect(updated.kernel?.systemPrompt).toBe("Custom base prompt");
+    expect(updated.kernel?.customInstructions).toBe("Always reply in Chinese.");
+    expect(updated.kernel?.progressUpdates).toBe(false);
+    expect(updated.kernel?.progressPrompt).toBeNull();
+    expect(updated.kernel?.prompts?.activePresetId).toBe("preset-cn");
+    expect(updated.kernel?.prompts?.presets).toHaveLength(1);
+    expect(updated.kernel?.prompts?.presets[0]?.name).toBe("中文研发助手");
+    expect(updated.kernel?.prompts?.presets[0]?.botPolicies?.standard).toBe(
+      "直接处理并输出结论",
+    );
+    expect(updated.kernel?.prompts?.presets[0]?.botPolicies?.botCoordinator).toBeNull();
+    expect(updated.kernel?.prompts?.botPolicies?.reportOnly).toBe("只做简短汇总");
+
+    const reloaded = (await call(state, "settings_get")) as import("./types").AppSettings;
+    expect(reloaded.kernel?.systemPrompt).toBe("Custom base prompt");
+    expect(reloaded.kernel?.prompts?.activePresetId).toBe("preset-cn");
+    expect(reloaded.kernel?.prompts?.presets[0]?.systemPrompt).toBe("Preset CN base");
+  });
+
   it("normalizes web search settings and manages its credential", async () => {
     const state = stateForTest();
     const ref = CredentialStore.makeWebSearchRef("tavily");

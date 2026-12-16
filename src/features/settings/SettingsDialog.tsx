@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from "react";
 import {
   Bot,
   ExternalLink,
+  FileText,
   FolderOpen,
   Globe,
   KeyRound,
@@ -39,6 +40,7 @@ import type {
   KernelSettings,
   ProviderTestResult,
   StaticServerSettings,
+  SystemPromptDefaults,
   WebSearchSettings,
   WebSearchStatus,
 } from "@/lib/ipc/types";
@@ -47,6 +49,7 @@ import { DEFAULT_STATIC_SERVER_SETTINGS, useSettingsStore } from "@/stores/setti
 import { useStaticServerStore } from "@/stores/staticServerStore";
 import { type SettingsTabKey, type ThemeMode, useUiStore } from "@/stores/uiStore";
 import { BotSettingsTab } from "./BotSettingsTab";
+import { PromptsSettingsTab } from "./PromptsSettingsTab";
 
 const THEME_OPTIONS: Array<{
   value: ThemeMode;
@@ -91,6 +94,11 @@ const SETTINGS_TAB_META: Record<SettingsTabKey, SettingsTabMeta> = {
     description: "配置独立 Agent 内核的审批、沙箱与上下文压缩。",
     icon: Layers,
   },
+  prompts: {
+    label: "提示词管理",
+    description: "管理多套系统提示词预设、内置模块策略与最终拼装预览。",
+    icon: FileText,
+  },
   preview: {
     label: "静态预览",
     description: "托管 Agent 生成的静态页面，并返回局域网访问地址。",
@@ -109,7 +117,7 @@ const SETTINGS_TAB_META: Record<SettingsTabKey, SettingsTabMeta> = {
 };
 
 const SETTINGS_TAB_GROUPS: Array<{ label?: string; tabs: SettingsTabKey[] }> = [
-  { tabs: ["providers", "engine", "appearance"] },
+  { tabs: ["providers", "engine", "prompts", "appearance"] },
   { label: "连接", tabs: ["preview", "bot"] },
 ];
 
@@ -133,6 +141,7 @@ export function SettingsDialog() {
 
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [kernelCaps, setKernelCaps] = useState<KernelCapabilities | null>(null);
+  const [promptDefaults, setPromptDefaults] = useState<SystemPromptDefaults | null>(null);
   const [testResults, setTestResults] = useState<
     Record<string, ProviderTestResult>
   >({});
@@ -180,7 +189,9 @@ export function SettingsDialog() {
   const activeMeta = SETTINGS_TAB_META[activeTab];
 
   useEffect(() => {
-    if (!settingsOpen) setNavQuery("");
+    if (!settingsOpen) {
+      setNavQuery("");
+    }
   }, [settingsOpen]);
 
   useEffect(() => {
@@ -201,6 +212,11 @@ export function SettingsDialog() {
         setKernelCaps(await ipc.kernelCapabilities());
       } catch {
         setKernelCaps(null);
+      }
+      try {
+        setPromptDefaults(await ipc.promptDefaultsGet());
+      } catch {
+        setPromptDefaults(null);
       }
       try {
         setWebSearchStatus(await ipc.webSearchStatus());
@@ -900,6 +916,18 @@ export function SettingsDialog() {
               </CardContent>
             </Card>
 
+          </TabsContent>
+
+          {/* Prompts Management Tab */}
+          <TabsContent value="prompts" className="mt-0 space-y-4">
+            <PromptsSettingsTab
+              settings={settings}
+              promptDefaults={promptDefaults}
+              onChangeSettings={(updater) =>
+                setSettings((prev) => (prev ? updater(prev) : prev))
+              }
+              onSaveSettings={handleSaveSettings}
+            />
           </TabsContent>
 
           {/* Static Preview Server Tab */}

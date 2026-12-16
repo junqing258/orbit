@@ -26,6 +26,19 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     shellEnvironmentPolicy: null,
     networkAccess: false,
     progressUpdates: true,
+    systemPrompt: null,
+    customInstructions: null,
+    progressPrompt: null,
+    prompts: {
+      activePresetId: null,
+      presets: [],
+      botPolicies: {
+        standard: null,
+        botCoordinator: null,
+        taskSession: null,
+        reportOnly: null,
+      },
+    },
     streamIdleTimeoutMs: 300000,
     webSearch: {
       enabled: false,

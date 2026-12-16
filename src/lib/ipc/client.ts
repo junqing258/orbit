@@ -35,6 +35,7 @@ import type {
   StaticSiteEntry,
   StreamDelta,
   StructuredFileDiff,
+  SystemPromptDefaults,
   TaskStatus,
   TurnAttachment,
   WebSearchStatus,
@@ -481,6 +482,7 @@ export const ipc = {
   settingsGet: () => call<AppSettings>("settings_get"),
   settingsUpdate: (settings: AppSettings) =>
     call<AppSettings>("settings_update", { settings }),
+  promptDefaultsGet: () => call<SystemPromptDefaults>("prompt_defaults_get"),
   kernelCapabilities: () => call<KernelCapabilities>("kernel_capabilities"),
   webSearchStatus: (provider?: string) =>
     call<WebSearchStatus>("web_search_status", provider ? { provider } : {}),

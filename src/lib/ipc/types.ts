@@ -294,6 +294,46 @@ export interface WebSearchTestResult {
   resultCount?: number;
 }
 
+export type PromptRoleScenario =
+  | "standard"
+  | "botCoordinator"
+  | "taskSession"
+  | "reportOnly";
+
+export interface BotPromptPolicies {
+  standard?: string | null;
+  botCoordinator?: string | null;
+  taskSession?: string | null;
+  reportOnly?: string | null;
+}
+
+export interface PromptPreset {
+  id: string;
+  name: string;
+  description?: string | null;
+  systemPrompt?: string | null;
+  customInstructions?: string | null;
+  progressUpdates?: boolean;
+  progressPrompt?: string | null;
+  botPolicies?: BotPromptPolicies;
+  updatedAt?: number;
+}
+
+export interface PromptManagementSettings {
+  activePresetId: string | null;
+  presets: PromptPreset[];
+  botPolicies?: BotPromptPolicies;
+}
+
+export interface SystemPromptDefaults {
+  systemPrompt: string;
+  progressPrompt: string;
+  botPolicies: Record<PromptRoleScenario, string>;
+  sessionToolHeader: string;
+  sessionToolFooter: string;
+  staticPreviewInstructions: string | null;
+}
+
 export interface KernelSettings {
   autoCompact?: boolean;
   compactThresholdTokens?: number | null;
@@ -301,6 +341,10 @@ export interface KernelSettings {
   shellEnvironmentPolicy?: Record<string, unknown> | null;
   networkAccess?: boolean;
   progressUpdates?: boolean;
+  systemPrompt?: string | null;
+  customInstructions?: string | null;
+  progressPrompt?: string | null;
+  prompts?: PromptManagementSettings;
   streamIdleTimeoutMs?: number;
   connectTimeoutMs?: number;
   firstByteTimeoutMs?: number;
