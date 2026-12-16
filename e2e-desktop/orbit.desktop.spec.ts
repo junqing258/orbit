@@ -50,6 +50,22 @@ test("启动 Electron 使用真实 daemon 加载历史会话并完成流式对�
   ).toBeVisible();
 });
 
+test("会话消息复制按钮写入系统剪贴板", async ({ desktop }) => {
+  const { page } = await openSeededSession(desktop);
+  await page.getByPlaceholder(INPUT).fill("[REPLY]复制消息验证");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(
+    page.getByText("复制消息验证", { exact: true }).last(),
+  ).toBeVisible({ timeout: 15_000 });
+
+  await desktop.app.evaluate(({ clipboard }) => clipboard.writeText(""));
+  await page.getByRole("button", { name: "复制消息" }).last().click();
+  await expect(page.getByRole("button", { name: "已复制消息" })).toBeVisible();
+  await expect
+    .poll(() => desktop.app.evaluate(({ clipboard }) => clipboard.readText()))
+    .toBe("复制消息验证");
+});
+
 test("审批请求与停止生成在 Electron 中可用", async ({ desktop }) => {
   const { page } = await openSeededSession(desktop);
 

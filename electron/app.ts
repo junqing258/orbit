@@ -13,6 +13,7 @@ import path from "node:path";
 import type { EventEnvelope } from "../src/lib/ipc/desktop-contract";
 import { DaemonTransport, type BackendRuntime } from "./daemon";
 import { createNativeAdapter, normalizeExternalUrl } from "./native";
+import { isPermissionGranted } from "./permissions";
 import { isAllowedRpcCommand } from "./rpc-allowlist";
 import { DaemonSupervisor } from "./supervisor";
 import {
@@ -109,9 +110,19 @@ function configureDevCsp() {
 }
 
 function hardenSession() {
-  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => {
-    callback(false);
-  });
+  const defaultSession = session.defaultSession;
+  defaultSession.setPermissionCheckHandler(
+    (contents, permission, _requestingOrigin, details) => {
+      const requestingUrl = details.requestingUrl ?? contents?.getURL();
+      return isPermissionGranted(permission, requestingUrl, isTrustedPageUrl);
+    },
+  );
+  defaultSession.setPermissionRequestHandler(
+    (contents, permission, callback, details) => {
+      const requestingUrl = details.requestingUrl || contents.getURL();
+      callback(isPermissionGranted(permission, requestingUrl, isTrustedPageUrl));
+    },
+  );
 }
 
 async function createWindow(): Promise<BrowserWindow> {
